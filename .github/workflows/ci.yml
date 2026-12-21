@@ -15,9 +15,10 @@ jobs:
           cache: pip
       - run: pip install -r requirements-dev.txt
       - run: ruff check app tests worker.py config.py
-      - run: pytest -q
+      - run: pytest --cov=app --cov-report=term-missing -q
         env:
           DATABASE_URL: sqlite:////tmp/ops-dras-ci.sqlite3
+          COVERAGE_FILE: /tmp/ops-dras-ci.coverage
       - name: Validate Docker Compose configuration
         run: |
           cp .env.example .env
