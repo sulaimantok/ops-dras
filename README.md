@@ -102,6 +102,7 @@ The application runs `alembic upgrade head` before Gunicorn starts.
 - [Deployment and Operations](docs/deployment.md)
 - [Versioning and Releases](docs/releases.md)
 - [Repository Structure](docs/repository-structure.md)
+- [Roadmap](docs/ROADMAP.md)
 - [Contribution Guide](docs/CONTRIBUTING.md)
 
 Runtime data such as `.env`, PostgreSQL backups, local databases, caches, and
