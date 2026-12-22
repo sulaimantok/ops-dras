@@ -107,3 +107,9 @@ The application runs `alembic upgrade head` before Gunicorn starts.
 
 Runtime data such as `.env`, PostgreSQL backups, local databases, caches, and
 OpenTofu deployment state are intentionally excluded from the repository.
+
+## License
+
+Copyright 2026 Sulaiman (Sulaiman Al Farisi)
+
+ops-dras is licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for the full text and [NOTICE](NOTICE) for attribution details.
