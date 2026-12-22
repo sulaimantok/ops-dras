@@ -30,6 +30,7 @@ class Config:
     OPENSTACK_TIMEOUT = int(os.environ.get("OPENSTACK_TIMEOUT", "30"))
     BACKUP_POLL_INTERVAL = int(os.environ.get("BACKUP_POLL_INTERVAL", "5"))
     BACKUP_POLL_TIMEOUT = int(os.environ.get("BACKUP_POLL_TIMEOUT", "1800"))
+    RESTORE_POLL_TIMEOUT = int(os.environ.get("RESTORE_POLL_TIMEOUT", "7200"))
     TASK_MAX_ATTEMPTS = int(os.environ.get("TASK_MAX_ATTEMPTS", "3"))
     TASK_RETRY_BASE_SECONDS = int(os.environ.get("TASK_RETRY_BASE_SECONDS", "5"))
     WORKER_POLL_INTERVAL = float(os.environ.get("WORKER_POLL_INTERVAL", "2"))

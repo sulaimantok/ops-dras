@@ -9,7 +9,7 @@ import logging
 import os
 
 from flask import current_app
-from sqlalchemy import create_engine, func, inspect, or_, select, text, update
+from sqlalchemy import case, create_engine, func, inspect, or_, select, text, update
 from sqlalchemy.engine import make_url
 from werkzeug.security import generate_password_hash
 
@@ -295,7 +295,13 @@ def delete_task(task_id):
 def cancel_task(task_id):
     with db_cursor() as conn:
         result = conn.execute(
-            update(tasks).where(tasks.c.id == task_id, tasks.c.status == "queued").values(
+            update(tasks)
+            .where(
+                tasks.c.id == task_id,
+                tasks.c.status == "queued",
+                tasks.c.restore_requested_at.is_(None),
+            )
+            .values(
                 status="cancelled", stage="cancelled", message="Cancelled by operator",
                 finished_at=text("CURRENT_TIMESTAMP"), updated_at=text("CURRENT_TIMESTAMP"),
             )
@@ -331,18 +337,92 @@ def claim_next_task():
         return dict(conn.execute(select(tasks).where(tasks.c.id == row["id"])).mappings().one())
 
 
+def _future_timestamp(conn, delay_seconds):
+    if conn.dialect.name == "postgresql":
+        return text(f"CURRENT_TIMESTAMP + INTERVAL '{int(delay_seconds)} seconds'")
+    return text(f"datetime(CURRENT_TIMESTAMP, '+{int(delay_seconds)} seconds')")
+
+
+def complete_task(task_id, audit_action, actor=None, audit_details=None, **fields):
+    allowed = {column.name for column in tasks.columns} - {"id", "created_at"}
+    values = {field: value for field, value in fields.items() if field in allowed}
+    with db_cursor() as conn:
+        result = conn.execute(
+            update(tasks)
+            .where(tasks.c.id == task_id, tasks.c.status != "succeeded")
+            .values(
+                **values,
+                status="succeeded",
+                stage="succeeded",
+                error_code=None,
+                error_detail=None,
+                finished_at=text("CURRENT_TIMESTAMP"),
+                updated_at=text("CURRENT_TIMESTAMP"),
+            )
+        )
+        if result.rowcount != 1:
+            return False
+        conn.execute(audit_logs.insert().values(
+            actor=actor or "system",
+            action=audit_action,
+            resource_type="task",
+            resource_id=str(task_id),
+            details=audit_details,
+        ))
+        return True
+
+
+def fail_task(task_id, stage, message, error_code=None, error_detail=None, audit_action="task.failed", actor=None):
+    with db_cursor() as conn:
+        result = conn.execute(
+            update(tasks)
+            .where(tasks.c.id == task_id, tasks.c.status != "succeeded")
+            .values(
+                status="failed",
+                stage=stage,
+                message=message,
+                error_code=error_code,
+                error_detail=error_detail,
+                finished_at=text("CURRENT_TIMESTAMP"),
+                updated_at=text("CURRENT_TIMESTAMP"),
+            )
+        )
+        if result.rowcount != 1:
+            return False
+        conn.execute(audit_logs.insert().values(
+            actor=actor or "system",
+            action=audit_action,
+            resource_type="task",
+            resource_id=str(task_id),
+            details=message,
+        ))
+        return True
+
+
+def requeue_restore_monitoring(task_id, message, delay_seconds=5):
+    with db_cursor() as conn:
+        result = conn.execute(
+            update(tasks)
+            .where(tasks.c.id == task_id, tasks.c.status != "succeeded")
+            .values(
+                status="queued",
+                stage="queued",
+                message=message,
+                attempts=case((tasks.c.attempts > 0, tasks.c.attempts - 1), else_=0),
+                available_at=_future_timestamp(conn, delay_seconds),
+                updated_at=text("CURRENT_TIMESTAMP"),
+            )
+        )
+        return result.rowcount == 1
+
+
 def retry_task(task_id, message, error_code=None, error_detail=None, delay_seconds=5):
     with db_cursor() as conn:
-        dialect = conn.dialect.name
-        if dialect == "postgresql":
-            available_at = text(f"CURRENT_TIMESTAMP + INTERVAL '{int(delay_seconds)} seconds'")
-        else:
-            available_at = text(f"datetime(CURRENT_TIMESTAMP, '+{int(delay_seconds)} seconds')")
         conn.execute(
             update(tasks).where(tasks.c.id == task_id).values(
                 status="queued", stage="queued", message=message,
                 error_code=error_code, error_detail=error_detail,
-                available_at=available_at, updated_at=text("CURRENT_TIMESTAMP"),
+                available_at=_future_timestamp(conn, delay_seconds), updated_at=text("CURRENT_TIMESTAMP"),
             )
         )
 
