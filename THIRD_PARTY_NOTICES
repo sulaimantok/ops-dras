@@ -1,0 +1,267 @@
+Third-Party Software Notices for ops-dras
+==========================================
+
+ops-dras itself is licensed under the Apache License, Version 2.0 (see LICENSE
+and NOTICE). The ops-dras container image also installs third-party Python
+packages from requirements.txt on top of python:3.12-slim (linux/amd64 and
+linux/arm64).
+
+Direct runtime packages (pinned in requirements.txt)
+----------------------------------------------------
+
+1. alembic 1.14.0
+   License: MIT
+   Source: https://github.com/sqlalchemy/alembic/tree/rel_1_14_0
+   PyPI:   https://pypi.org/project/alembic/1.14.0/
+
+2. cryptography 43.0.3
+   License: Apache-2.0 OR BSD-3-Clause
+   Source: https://github.com/pyca/cryptography/tree/43.0.3
+   PyPI:   https://pypi.org/project/cryptography/43.0.3/
+
+3. Flask 3.0.3
+   License: BSD-3-Clause
+   Source: https://github.com/pallets/flask/tree/3.0.3
+   PyPI:   https://pypi.org/project/Flask/3.0.3/
+
+4. gunicorn 22.0.0
+   License: MIT
+   Source: https://github.com/benoitc/gunicorn/tree/22.0.0
+   PyPI:   https://pypi.org/project/gunicorn/22.0.0/
+
+5. psycopg 3.2.10
+   License: LGPL-3.0-only (GNU Lesser General Public License v3)
+   Source: https://github.com/psycopg/psycopg/tree/3.2.10
+   PyPI:   https://pypi.org/project/psycopg/3.2.10/
+
+6. psycopg-binary 3.2.10 (installed via psycopg[binary]==3.2.10)
+   License: LGPL-3.0-only (GNU Lesser General Public License v3)
+   Source: https://github.com/psycopg/psycopg/tree/3.2.10/psycopg_c
+   PyPI:   https://pypi.org/project/psycopg-binary/3.2.10/
+
+7. python-dotenv 1.0.1
+   License: BSD-3-Clause
+   Source: https://github.com/theskumar/python-dotenv/tree/v1.0.1
+   PyPI:   https://pypi.org/project/python-dotenv/1.0.1/
+
+8. requests 2.32.3
+   License: Apache-2.0
+   Source: https://github.com/psf/requests/tree/v2.32.3
+   PyPI:   https://pypi.org/project/requests/2.32.3/
+
+9. SQLAlchemy 2.0.36
+   License: MIT
+   Source: https://github.com/sqlalchemy/sqlalchemy/tree/rel_2_0_36
+   PyPI:   https://pypi.org/project/SQLAlchemy/2.0.36/
+
+10. Werkzeug 3.0.3
+    License: BSD-3-Clause
+    Source: https://github.com/pallets/werkzeug/tree/3.0.3
+    PyPI:   https://pypi.org/project/Werkzeug/3.0.3/
+
+Transitive runtime packages
+---------------------------
+
+requirements.txt does not pin transitive dependencies; pip resolves the latest
+compatible releases when the container image is built. To inspect the exact
+versions installed in a published image, run:
+
+  docker run --rm --entrypoint python ghcr.io/sulaimantok/ops-dras:<tag> -m pip list
+
+Match any installed version at https://pypi.org/project/<package>/<version>/
+or on the upstream source tags page listed below.
+
+1. blinker (constraint: >=1.6.2; required by Flask)
+   License: MIT
+   Source tags: https://github.com/pallets-eco/blinker/tags
+   PyPI:        https://pypi.org/project/blinker/
+
+2. certifi (constraint: >=2017.4.17; required by requests)
+   License: MPL-2.0 (Mozilla Public License 2.0)
+   Source tags: https://github.com/certifi/python-certifi/tags
+   PyPI:        https://pypi.org/project/certifi/
+
+3. cffi (constraint: >=1.12; required by cryptography)
+   License: MIT (1.x) / MIT-0 (2.x)
+   Source tags: https://github.com/python-cffi/cffi/tags
+   PyPI:        https://pypi.org/project/cffi/
+
+4. charset-normalizer (constraint: >=2,<4; required by requests)
+   License: MIT
+   Source tags: https://github.com/jawah/charset_normalizer/tags
+   PyPI:        https://pypi.org/project/charset-normalizer/
+
+5. click (constraint: >=8.1.3; required by Flask)
+   License: BSD-3-Clause
+   Source tags: https://github.com/pallets/click/tags
+   PyPI:        https://pypi.org/project/click/
+
+6. greenlet (constraint: !=0.4.17; required by SQLAlchemy on Python <3.13 linux/amd64 and linux/arm64)
+   License: MIT AND PSF-2.0
+   Source tags: https://github.com/python-greenlet/greenlet/tags
+   PyPI:        https://pypi.org/project/greenlet/
+
+7. idna (constraint: >=2.5,<4; required by requests)
+   License: BSD-3-Clause
+   Source tags: https://github.com/kjd/idna/tags
+   PyPI:        https://pypi.org/project/idna/
+
+8. itsdangerous (constraint: >=2.1.2; required by Flask)
+   License: BSD-3-Clause
+   Source tags: https://github.com/pallets/itsdangerous/tags
+   PyPI:        https://pypi.org/project/itsdangerous/
+
+9. Jinja2 (constraint: >=3.1.2; required by Flask)
+   License: BSD-3-Clause
+   Source tags: https://github.com/pallets/jinja/tags
+   PyPI:        https://pypi.org/project/Jinja2/
+
+10. Mako (required by alembic)
+    License: MIT
+    Source tags: https://github.com/sqlalchemy/mako/tags
+    PyPI:        https://pypi.org/project/Mako/
+
+11. MarkupSafe (constraint: >=2.1.1; required by Werkzeug, Jinja2, and Mako)
+    License: BSD-3-Clause
+    Source tags: https://github.com/pallets/markupsafe/tags
+    PyPI:        https://pypi.org/project/MarkupSafe/
+
+12. packaging (required by gunicorn)
+    License: Apache-2.0 OR BSD-2-Clause
+    Source tags: https://github.com/pypa/packaging/tags
+    PyPI:        https://pypi.org/project/packaging/
+
+13. pycparser (required by cffi)
+    License: BSD-3-Clause
+    Source tags: https://github.com/eliben/pycparser/tags
+    PyPI:        https://pypi.org/project/pycparser/
+
+14. typing_extensions (constraint: >=4.6.0; required by SQLAlchemy, alembic, and psycopg)
+    License: PSF-2.0
+    Source tags: https://github.com/python/typing_extensions/tags
+    PyPI:        https://pypi.org/project/typing-extensions/
+
+15. urllib3 (constraint: >=1.21.1,<3; required by requests)
+    License: MIT
+    Source tags: https://github.com/urllib3/urllib3/tags
+    PyPI:        https://pypi.org/project/urllib3/
+
+Libraries bundled in binary wheels
+----------------------------------
+
+The precompiled Linux wheels installed on python:3.12-slim (linux/amd64 and
+linux/arm64) bundle native shared libraries in addition to the Python package
+code.
+
+Bundled in psycopg-binary 3.2.10 (psycopg_binary.libs/, 14 libraries):
+
+1. libpq (PostgreSQL client library)
+   License: PostgreSQL
+   Source:  https://github.com/postgres/postgres
+
+2. libssl (OpenSSL 3.5.0)
+   License: Apache-2.0
+   Source:  https://github.com/openssl/openssl/tree/openssl-3.5.0
+
+3. libcrypto (OpenSSL 3.5.0)
+   License: Apache-2.0
+   Source:  https://github.com/openssl/openssl/tree/openssl-3.5.0
+
+4. libkrb5 (MIT Kerberos)
+   License: MIT (plus permissive component licenses listed in upstream NOTICE)
+   Source:  https://github.com/krb5/krb5
+
+5. libk5crypto (MIT Kerberos)
+   License: MIT (plus permissive component licenses listed in upstream NOTICE)
+   Source:  https://github.com/krb5/krb5
+
+6. libkrb5support (MIT Kerberos)
+   License: MIT (plus permissive component licenses listed in upstream NOTICE)
+   Source:  https://github.com/krb5/krb5
+
+7. libgssapi_krb5 (MIT Kerberos)
+   License: MIT (plus permissive component licenses listed in upstream NOTICE)
+   Source:  https://github.com/krb5/krb5
+
+8. libcom_err (e2fsprogs lib/et)
+   License: MIT
+   Source:  https://github.com/tytso/e2fsprogs
+
+9. libkeyutils (Linux keyutils 1.5.8)
+   License: LGPL-2.0-or-later
+   Source:  https://git.kernel.org/pub/scm/linux/kernel/git/dhowells/keyutils.git (tag v1.5.8)
+
+10. libldap (OpenLDAP)
+    License: OLDAP-2.8 (OpenLDAP Public License Version 2.8)
+    Source:  https://git.openldap.org/openldap/openldap
+
+11. liblber (OpenLDAP)
+    License: OLDAP-2.8 (OpenLDAP Public License Version 2.8)
+    Source:  https://git.openldap.org/openldap/openldap
+
+12. libsasl2 (Cyrus SASL)
+    License: BSD-Attribution-HPND-disclaimer (CMU Cyrus SASL license)
+    Notice:  This product includes software developed by Computing Services
+             at Carnegie Mellon University (http://www.cmu.edu/computing/).
+    Source:  https://github.com/cyrusimap/cyrus-sasl
+
+13. libselinux (SELinux userspace)
+    License: Public Domain
+    Source:  https://github.com/SELinuxProject/selinux
+
+14. libpcre (PCRE 8.x)
+    License: BSD-3-Clause
+    Source:  https://sourceforge.net/projects/pcre/files/pcre/
+    License text: https://www.pcre.org/original/licence.txt
+
+Bundled in cryptography 43.0.3 (_rust.abi3.so):
+
+1. OpenSSL 3.3.2
+   License: Apache-2.0
+   Source:  https://github.com/openssl/openssl/tree/openssl-3.3.2
+
+Bundled in cffi (_cffi_backend):
+
+1. libffi
+   License: MIT
+   Source:  https://github.com/libffi/libffi
+
+Weak-copyleft source availability notes
+---------------------------------------
+
+psycopg and psycopg-binary (LGPL-3.0-only):
+  Both packages are installed unmodified from PyPI at version 3.2.10 as
+  separately replaceable Python packages. Complete corresponding source code
+  for the psycopg and psycopg-binary (psycopg_c) Python/C code at version
+  3.2.10 is available from the upstream repository tags above:
+    https://github.com/psycopg/psycopg/tree/3.2.10
+    https://github.com/psycopg/psycopg/tree/3.2.10/psycopg_c
+  These tags do not contain source code for the native libraries bundled
+  inside psycopg_binary.libs/; see the bundled libraries section above for
+  each library's upstream source repository. psycopg's dist-info directory
+  ships the LGPL-3 text only (without the referenced GPL-3 text). Full license
+  texts are present in the container base image at
+  /usr/share/common-licenses/GPL-3 and /usr/share/common-licenses/LGPL-3.
+
+libkeyutils 1.5.8 (LGPL-2.0-or-later, bundled in psycopg_binary.libs/):
+  Source code is available from tag v1.5.8 of:
+    https://git.kernel.org/pub/scm/linux/kernel/git/dhowells/keyutils.git
+  The LGPL-2.1 license text, a later version this license permits, is present in the container base image at
+  /usr/share/common-licenses/LGPL-2.1.
+
+certifi (MPL-2.0):
+  certifi is installed unmodified from PyPI as a replaceable Python package.
+  Source code matching the version installed in any image is available from:
+    https://github.com/certifi/python-certifi/tags
+    https://pypi.org/project/certifi/<version>/
+  certifi's dist-info LICENSE file contains a short MPL-2.0 notice and URL
+  rather than the full license text. The full MPL-2.0 license text is present
+  in the container base image at /usr/share/common-licenses/MPL-2.0 (and at
+  https://www.mozilla.org/en-US/MPL/2.0/).
+
+Base image notice
+-----------------
+
+The container image builds on python:3.12-slim, which includes CPython
+(PSF-2.0) and Debian OS packages. Copyright and license notices for Debian
+packages reside under /usr/share/doc/*/copyright inside the container image.

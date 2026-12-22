@@ -4,11 +4,17 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -19,8 +25,110 @@ jobs:
         env:
           DATABASE_URL: sqlite:////tmp/ops-dras-ci.sqlite3
           COVERAGE_FILE: /tmp/ops-dras-ci.coverage
-      - name: Validate Docker Compose configuration
+      - name: Validate Docker Compose configurations
+        timeout-minutes: 2
         run: |
-          cp .env.example .env
+          set -euo pipefail
           trap 'rm -f .env' EXIT
-          docker compose config -q
+          cp .env.example .env
+          docker compose -f docker-compose.yml config -q
+          docker compose -f docker-compose.quickstart.yml config -q
+          rm -f .env
+          sh scripts/init_env.sh .env
+          docker compose -f docker-compose.yml config -q
+          docker compose -f docker-compose.quickstart.yml config -q
+
+  compose-smoke:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image without pushing
+        uses: docker/build-push-action@v6
+        timeout-minutes: 10
+        with:
+          context: .
+          file: docker/Dockerfile
+          load: true
+          push: false
+          tags: ops-dras:ci-smoke
+
+      - name: Verify image notices and OCI labels
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint sh ops-dras:ci-smoke -c 'test -s /app/LICENSE && test -s /app/NOTICE && test -s /app/THIRD_PARTY_NOTICES'
+          source_label=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.source" }}' ops-dras:ci-smoke)
+          license_label=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.licenses" }}' ops-dras:ci-smoke)
+          test "$source_label" = "https://github.com/sulaimantok/ops-dras"
+          test "$license_label" = "Apache-2.0"
+
+      - name: Generate .env and validate Compose files
+        timeout-minutes: 2
+        env:
+          OPS_DRAS_IMAGE: ops-dras
+          OPS_DRAS_IMAGE_TAG: ci-smoke
+        run: |
+          set -euo pipefail
+          sh scripts/init_env.sh .env
+          test "$(stat -c '%a' .env)" = "600"
+          docker compose -f docker-compose.yml config -q
+          docker compose -f docker-compose.quickstart.yml config -q
+          docker compose -f docker-compose.quickstart.yml config | grep -q 'image: ops-dras:ci-smoke'
+
+      - name: Start quick-start stack and run smoke checks
+        timeout-minutes: 5
+        env:
+          OPS_DRAS_IMAGE: ops-dras
+          OPS_DRAS_IMAGE_TAG: ci-smoke
+        run: |
+          set -euo pipefail
+          docker compose -f docker-compose.quickstart.yml up -d --pull missing
+
+          ready=0
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/readyz | jq -e '.status == "ready" and .database == "ok"' >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "ops-dras did not become ready within timeout" >&2
+            exit 1
+          fi
+
+          login_body=$(curl -fsS http://127.0.0.1:8080/login)
+          printf '%s' "$login_body" | grep -q 'name="csrf_token"'
+          printf '%s' "$login_body" | grep -q 'Sign in'
+
+          root_status=$(curl -sS -L -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)
+          test "$root_status" = "200"
+
+      - name: Show Compose logs on failure
+        if: failure()
+        timeout-minutes: 1
+        env:
+          OPS_DRAS_IMAGE: ops-dras
+          OPS_DRAS_IMAGE_TAG: ci-smoke
+        run: |
+          docker compose -f docker-compose.quickstart.yml ps || true
+          docker compose -f docker-compose.quickstart.yml logs --no-color --tail=100 || true
+
+      - name: Clean up Compose stack
+        if: always()
+        timeout-minutes: 2
+        env:
+          OPS_DRAS_IMAGE: ops-dras
+          OPS_DRAS_IMAGE_TAG: ci-smoke
+        run: |
+          docker compose -f docker-compose.quickstart.yml down -v --remove-orphans || true
+          rm -f .env
