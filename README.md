@@ -72,29 +72,83 @@ backup permissions.
 
 ## Quick start
 
-```bash
-git clone git@github.com:sulaimantok/ops-dras.git
-cd ops-dras
-cp .env.example .env
-```
+This quick start runs the published GHCR image on `localhost` only
+(`127.0.0.1:8080`). Network or remote access requires HTTPS in front of the
+portal.
 
-Set at least `SECRET_KEY`, `DEFAULT_ADMIN_PASSWORD`,
-`CLUSTER_CREDENTIALS_KEY`, and `POSTGRES_PASSWORD` in `.env`. OpenStack
-credentials are entered later from the Clusters page.
+1. Download the quick-start Compose file and secret generator:
 
-```bash
-docker compose up --build
-```
+   ```bash
+   mkdir ops-dras && cd ops-dras
+   curl -fsSLO https://raw.githubusercontent.com/sulaimantok/ops-dras/main/docker-compose.quickstart.yml
+   curl -fsSLO https://raw.githubusercontent.com/sulaimantok/ops-dras/main/scripts/init_env.sh
+   ```
 
-Open `http://localhost:8080`, sign in with the configured admin credentials,
-then:
+2. Create `.env` with random secrets (no Python required on the host):
 
-1. Add OpenStack clusters from **Clusters**.
-2. Use **Protection** to create backups or restore recovery points.
-3. Use **Volumes** for inventory and native quick actions.
-4. Use **Tasks** to monitor operations.
+   ```bash
+   sh init_env.sh
+   ```
 
-The application runs `alembic upgrade head` before Gunicorn starts.
+   `init_env.sh` uses `openssl` (falling back to `/dev/urandom`), writes `.env`
+   with mode `0600`, refuses to overwrite an existing `.env`, and prints no
+   secret values.
+
+3. Start PostgreSQL, the web app, and the worker:
+
+   ```bash
+   docker compose -f docker-compose.quickstart.yml up -d
+   ```
+
+   The Compose file pins `ghcr.io/sulaimantok/ops-dras:0.2.0` by default via
+   `OPS_DRAS_IMAGE_TAG` (not `latest`). The app runs `alembic upgrade head`
+   before Gunicorn starts.
+
+4. Sign in at `http://localhost:8080` using `DEFAULT_ADMIN_USERNAME` (`admin`)
+   and `DEFAULT_ADMIN_PASSWORD` from `.env`:
+
+   - Add OpenStack clusters from **Clusters**.
+   - Use **Protection** to create backups or restore recovery points.
+   - Use **Volumes** for inventory and native quick actions.
+   - Use **Tasks** to monitor operations.
+
+   `SESSION_COOKIE_SECURE` defaults to `1`. Current browsers accept this cookie
+   on `localhost`. If login returns `400 "Invalid or missing CSRF token"` (for
+   example, in older Safari versions), set `SESSION_COOKIE_SECURE=0` in `.env`
+   for localhost-only testing and recreate the stack with
+   `docker compose -f docker-compose.quickstart.yml up -d`. For remote or
+   network access, put ops-dras behind HTTPS and keep
+   `SESSION_COOKIE_SECURE=1`.
+
+5. Check readiness:
+
+   ```bash
+   curl -fsS http://127.0.0.1:8080/readyz
+   ```
+
+   Expect HTTP 200 with `"status":"ready"` and `"database":"ok"`.
+
+6. Stop the stack:
+
+   ```bash
+   docker compose -f docker-compose.quickstart.yml down
+   ```
+
+   Add `-v` only if you also want to delete the local PostgreSQL and app data
+   volumes.
+
+7. Upgrade to a newer published image version:
+
+   Check published image tags on GitHub Releases or GHCR, update
+   `OPS_DRAS_IMAGE_TAG=<new-version>` in `.env`, then pull and recreate:
+
+   ```bash
+   docker compose -f docker-compose.quickstart.yml pull
+   docker compose -f docker-compose.quickstart.yml up -d
+   ```
+
+To build and run from source during development, use `docker-compose.yml`
+(`docker compose up --build`); see [Deployment and Operations](docs/deployment.md).
 
 ## Documentation
 
@@ -112,4 +166,4 @@ OpenTofu deployment state are intentionally excluded from the repository.
 
 Copyright 2026 Sulaiman (Sulaiman Al Farisi)
 
-ops-dras is licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for the full text and [NOTICE](NOTICE) for attribution details.
+ops-dras is licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for the full text, [NOTICE](NOTICE) for attribution details, and [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) for bundled Python runtime package notices.

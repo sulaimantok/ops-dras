@@ -272,8 +272,9 @@ Merge the Release Pull Request after CI succeeds:
 gh pr merge RELEASE_PR_NUMBER --merge --delete-branch
 ```
 
-Release Please then creates the `vX.Y.Z` tag and GitHub Release. Publishing the
-GitHub Release triggers the multi-architecture GHCR image workflow.
+Release Please then creates the `vX.Y.Z` tag and GitHub Release, and
+`release-please.yml` calls `release-image.yml` via `workflow_call` to publish
+the multi-architecture GHCR image.
 
 ## Required GitHub Actions permissions
 

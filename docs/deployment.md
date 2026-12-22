@@ -2,15 +2,85 @@
 
 ## Run with Docker Compose
 
+ops-dras ships two Compose files:
+
+- `docker-compose.quickstart.yml` runs the published GHCR image
+  (`ghcr.io/sulaimantok/ops-dras`) on `127.0.0.1` with named Docker volumes.
+- `docker-compose.yml` builds from the local checkout for development and
+  source-based deployments.
+
+### Quick start with GHCR
+
+Generate `.env` without requiring Python on the host:
+
 ```bash
-cp .env.example .env
-# Set SECRET_KEY, DEFAULT_ADMIN_PASSWORD, CLUSTER_CREDENTIALS_KEY,
-# and POSTGRES_PASSWORD in .env.
+sh scripts/init_env.sh
+```
+
+`scripts/init_env.sh` uses `openssl` (or falls back to `/dev/urandom`), writes
+`.env` with mode `0600`, refuses to overwrite an existing `.env` or symlink, and
+prints no secret values. It populates `SECRET_KEY`, `POSTGRES_PASSWORD`,
+`CLUSTER_CREDENTIALS_KEY`, `DEFAULT_ADMIN_PASSWORD`, and
+`OPS_DRAS_IMAGE_TAG=0.2.0`.
+
+Start the stack:
+
+```bash
+docker compose -f docker-compose.quickstart.yml up -d
+```
+
+The default image tag is pinned to `0.2.0` (a verified published tag on GHCR,
+not `latest`). Override the tag via `OPS_DRAS_IMAGE_TAG` in `.env` and
+optionally override the host port via `OPS_DRAS_PORT`. The published port binds
+to `127.0.0.1` only, and PostgreSQL exposes no host port.
+
+Check readiness and stop the stack:
+
+```bash
+curl -fsS http://127.0.0.1:8080/readyz
+docker compose -f docker-compose.quickstart.yml down
+```
+
+To upgrade to a newer published version, confirm the tag exists on GHCR, update
+`OPS_DRAS_IMAGE_TAG=<new-version>` in `.env`, and recreate the containers:
+
+```bash
+docker compose -f docker-compose.quickstart.yml pull
+docker compose -f docker-compose.quickstart.yml up -d
+```
+
+### Cookies, localhost, and HTTPS
+
+`SESSION_COOKIE_SECURE` defaults to `1`. Current browsers accept this cookie
+over HTTP on `localhost`. If login returns `400 "Invalid or missing CSRF token"`
+(for example, in older Safari versions), the browser did not send the session
+cookie carrying the CSRF token.
+
+- The quick-start Compose file binds to `127.0.0.1` for trying ops-dras on
+  `localhost` only.
+- Set `SESSION_COOKIE_SECURE=0` in `.env` and recreate the stack only when
+  needed for local HTTP testing on `localhost`.
+- For network or remote access, terminate TLS at an HTTPS reverse proxy and
+  keep `SESSION_COOKIE_SECURE=1`.
+
+### Build from source
+
+```bash
+sh scripts/init_env.sh
+# Or copy .env.example to .env and replace all placeholder secrets manually.
 docker compose up --build
 ```
 
-The application runs Alembic migrations before Gunicorn starts. The Compose
-stack contains PostgreSQL, the web service, and a persistent queue worker.
+The application runs Alembic migrations before Gunicorn starts. Both Compose
+stacks contain PostgreSQL, the web service, and a persistent queue worker.
+
+### Container notices and OCI labels
+
+Images built from `docker/Dockerfile` include `/app/LICENSE`, `/app/NOTICE`,
+and `/app/THIRD_PARTY_NOTICES` (covering Python runtime packages including
+`psycopg`, `psycopg-binary`, and `certifi`) and set
+`org.opencontainers.image.source` and `org.opencontainers.image.licenses`
+labels.
 
 ## Health checks
 
