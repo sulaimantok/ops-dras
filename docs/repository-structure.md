@@ -1,15 +1,17 @@
 # Repository Structure
 
 ```text
-app/             Flask application, routes, services, templates, and static files
-migrations/      Alembic database migrations
-scripts/         PostgreSQL backup and legacy SQLite migration tools
-docker/          Dockerfile and entrypoint
-tests/           Unit and integration tests
-worker.py        Persistent database queue worker entrypoint
-wsgi.py          Gunicorn/Flask entrypoint
-config.py        Environment-backed application configuration
-docker-compose.yml
+app/                          Flask application, routes, services, templates, and static files
+migrations/                   Alembic database migrations
+scripts/                      init_env.sh (.env generator), PostgreSQL backup, and legacy SQLite migration
+docker/                       Dockerfile and entrypoint
+tests/                        Unit and integration tests
+worker.py                     Persistent database queue worker entrypoint
+wsgi.py                       Gunicorn/Flask entrypoint
+config.py                     Environment-backed application configuration
+docker-compose.yml            Development Compose stack (builds from source)
+docker-compose.quickstart.yml Quick-start Compose stack (GHCR image, localhost bind)
+THIRD_PARTY_NOTICES           Third-party Python runtime package notices and source links
 ```
 
 Runtime data and deployment state are intentionally excluded from the
