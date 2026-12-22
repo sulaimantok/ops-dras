@@ -1,77 +1,104 @@
 # ops-dras Roadmap
 
-This document outlines the planned evolution of `ops-dras` (Ops-DRaaS: Operations Disaster Recovery as a Service) from an OpenStack Cinder DR portal (`v0.2.1`) into a multi-platform disaster recovery platform supporting OpenStack, Proxmox VE, and pluggable provider contracts for future platforms such as Kubernetes/Velero, libvirt/KVM, and VMware.
+`ops-dras` is an OpenStack disaster recovery portal (`v0.2.1`) built with Python 3.12, Flask, Gunicorn, SQLAlchemy, Alembic, PostgreSQL 16, and a persistent queue worker. Near-term releases focus exclusively on OpenStack backup, recovery, and lab validation rather than multi-platform expansion.
 
-## Vision and Evolution
+## MVP Goal and Validation Target
 
-The repository keeps the `ops-dras` name so release history, SemVer tags, and published container images remain continuous. Rather than rewriting from scratch, the platform evolves incrementally on its existing stack: Python 3.12, Flask, Gunicorn, SQLAlchemy, Alembic, PostgreSQL 16, and the persistent queue worker.
+- **MVP goal:** an OpenStack operator can schedule backups and prove one critical VM recovers on another cluster, with recorded recovery time.
+- **Validation target:** 3 OpenStack operators running `ops-dras` in their own labs.
 
-## Two-Layer Protection Architecture
+## Current Baseline
+
+Version `v0.2.1` already supports multi-cluster OpenStack configuration (password or Application Credential authentication), Full/Incremental/Automatic Cinder volume backups, same-cluster and cross-cluster volume restores (`export_record -> import_record -> restore` over a shared or compatible backup backend), encrypted cluster secrets, RBAC, CSRF protection, audit logging, retry backoff, and duplicate protection for active tasks.
+
+Known limitation: a restore task is currently marked `succeeded` when OpenStack accepts the restore request, not when the volume restore finishes. Check the destination volume status in OpenStack until this is fixed.
+
+Merged on `main` after `v0.2.1` (commit `74e8441`):
+
+- Mocked `_run_restore` integration tests for same-cluster and cross-cluster restore paths (`tests/integration/test_restore_worker.py`).
+- CI pytest coverage reporting via `pytest-cov` (`.github/workflows/ci.yml`).
+
+## Planned Architecture Through v0.4.0
 
 ```mermaid
 flowchart LR
-    ui[Operator Browser / Wizard] --> web[Flask / Gunicorn Web]
-    web <--> db[(PostgreSQL 16<br/>providers, tasks, task_events,<br/>recovery points, agents)]
-    worker[Persistent Queue Worker] <--> db
+    operator[Operator / Browser]
+    web[Flask / Gunicorn Web]
+    db[(PostgreSQL 16<br/>users, clusters, tasks,<br/>audit log<br/>planned: schedules, VM DR)]
+    worker[Persistent Queue Worker]
+    cinder[OpenStack Cluster<br/>Keystone + Cinder]
+    vm[OpenStack Nova + Neutron<br/>VM metadata, ports, security groups]
+    notify[Failure Notifications<br/>Webhook, Slack, email]
 
-    subgraph L1["Layer 1: Platform / Hypervisor DR (Agentless)"]
-        os[OpenStack Driver<br/>Keystone, Cinder, Nova, Neutron]
-        pve[Proxmox VE Driver<br/>PVE API, vzdump / PBS]
-        fut[Future Providers<br/>K8s / libvirt / VMware]
-    end
-
-    subgraph L2["Layer 2: In-Guest Plugin (Opt-in)"]
-        agent[ops-dras-agent<br/>DB dump, Docker volumes, files, hooks]
-        restic[(restic Repo<br/>S3 / R2 / SFTP / rest-server / PBS)]
-    end
-
-    worker --> os
-    worker --> pve
-    worker -.-> fut
-    worker -. "enroll / schedule / quiesce" .-> agent
-    agent -. "streaming backup" .-> restic
+    operator -->|HTTP| web
+    web <--> db
+    worker <--> db
+    web -->|Inventory and connection checks| cinder
+    worker -->|Current: volume backup and restore| cinder
+    worker -.->|Planned v0.4.0: VM recovery| vm
+    worker -.->|Planned v0.3.0: failure alerts| notify
 ```
 
-### Layer 1: Platform and Hypervisor-Level DR (Agentless)
+Solid arrows show functionality that exists today. Dashed arrows show planned OpenStack work for `v0.3.0` and `v0.4.0`.
 
-Layer 1 backs up and restores volumes and virtual machines directly through platform APIs without installing software inside guest operating systems.
+## Roadmap
 
-- **OpenStack Cinder volume-level DR:** supports Full, Incremental, and Automatic backups, same-cluster restore, and cross-cluster restore (`export_record -> import_record -> restore`, requiring a shared or compatible backup backend).
-- **OpenStack VM-level DR (boot-from-volume):** captures composite recovery points combining Nova metadata (flavor, availability zone, keypair, metadata, tags, config drive), Neutron network definitions (ports, subnets, security groups and rules without copying raw source UUIDs), and Cinder backups per attached volume (distinguishing root `boot_index=0` from data volumes). Recovery runs as a 9-stage idempotent composite workflow:
-  `queued -> validating_mappings -> restoring_root_volume -> restoring_data_volumes -> creating_security_groups -> creating_ports -> creating_server -> attaching_data_volumes -> validating_server -> succeeded`.
-  Each stage persists destination resource IDs so worker restarts avoid duplicates. Recovered VMs default to `SHUTOFF` without floating IPs, and overwriting an existing root volume requires explicit confirmation.
-- **Proxmox VE VM-level DR:** uses native `vzdump` and Proxmox Backup Server (PBS) for QEMU/LXC backup and restore with API token authentication and TLS SHA-256 certificate pinning. Cross-node and cross-cluster restores require explicit mapping for destination node, storage, bridge/VLAN, and VMID, with idempotent UPID polling and a default state of `SHUTOFF`.
-- **Pluggable provider contract:** new platforms implement a shared `PlatformProvider` interface and only the capability flags they support (`VolumeBackupCapable`, `VMBackupCapable`, `GuestPluginBridge`), verified by shared contract tests. Providers are not forced to expose identical features.
-
-### Layer 2: In-Guest Workload Plugin / Agent (`ops-dras-agent`, Opt-in)
-
-Layer 2 is an optional, lightweight `restic`-based plugin installed only in VMs that need application-level backups or application-consistent snapshots.
-
-- **Enrollment and authentication:** single-use scoped enrollment tokens, authenticated HTTPS transport, credential rotation and revocation from the portal, and hashed token storage in the database.
-- **Workload targets:** streaming database dumps (`pg_dump` for PostgreSQL, `mysqldump` for MySQL/MariaDB, `mongodump` for MongoDB, and SQLite via `restic --stdin-from-command`), Docker volumes (with optional per-target container pause or stop), and selected host folders.
-- **Backup destinations and host limits:** supports S3/S3-compatible storage, Cloudflare R2, SFTP/SSH, `rest-server` (`--append-only`), and isolated local storage, using serial queuing with `nice`, `ionice`, and optional upload/download bandwidth limits.
-- **Quiesce coordination:** before Layer 1 takes volume or VM snapshots, `ops-dras` can invoke `pre-freeze` (such as filesystem freeze or database flush) and `post-thaw` hooks on the plugin to produce application-consistent multi-volume snapshots.
-
-## DR Assurance and Operator Experience
-
-- **`3-2-1-1-0` compliance scorecard:** evaluates 3 copies (primary plus at least 2 backup copies), 2 media or storage types, 1 offsite copy, 1 verified immutable copy, and 0 unresolved backup, verification, or drill errors. Immutability is actively verified (for example, confirming delete rejection on S3 Object Lock, R2 bucket lock, `rest-server --append-only`, or permission-separated PBS datastores) rather than recorded as a manual checkbox. Automated `forget` and `prune` operations are never run against immutable storage.
-- **Offline Recovery Kit:** printable/text emergency export containing repository/datastore addresses, recovery point metadata, cluster/storage mappings, and recovery steps without storing secrets. Re-downloading requires admin re-authentication.
-- **Encrypted configuration snapshot:** automated encrypted export of provider metadata, schedules, and mappings so the `ops-dras` portal can be rebuilt at a DR site.
-- **3-step restore wizard:** `1. Select Recovery Point` -> `2. Map Destination & Validate` -> `3. Confirm & Restore`, showing overwrite and consistency warnings before execution.
-- **Automated DR drills:** scheduled test restores to isolated targets to confirm backups remain recoverable without affecting production workloads.
-
-## Phased Roadmap
-
-| Phase | Target Version | Focus and Key Deliverables |
+| Stage | Target | Focus |
 | --- | :---: | --- |
-| Phase 1: Solid Core & Multi-Platform Refactor | `v0.3.0` | Mocked `_run_restore` integration tests; `task_events` and structured error columns; CI coverage and dependency hardening; `app/providers/` and `app/domains/` modularization; backward-compatible `clusters` to `providers` schema migration; private CA bundle mounting; `MultiFernet` key rotation; HTTPS reverse-proxy template. |
-| Phase 2: Proxmox VE & OpenStack VM-Level DR | `v0.4.0` | Proxmox VE provider (`vzdump`/PBS, QEMU/LXC restore, TLS SHA-256 pinning); OpenStack VM-level DR (boot-from-volume, 9-stage idempotent workflow, default `SHUTOFF`); 3-step restore wizard. |
-| Phase 3: DR Assurance, Scheduler & Automation | `v0.5.0` | Cron backup scheduler; operational notifications (webhook, Slack, email); `3-2-1-1-0` scorecard with verified immutability; offline Recovery Kit; encrypted configuration snapshot; automated DR drills. |
-| Phase 4: In-Guest Plugin & Stabilization | `v0.6.0` - `v1.0.0` | Opt-in `ops-dras-agent` (`restic`-based) with enrollment tokens; streaming database, Docker volume, and host folder backups; `pre-freeze`/`post-thaw` quiesce hooks; unified restore UI; operational and drill stabilization for `v1.0.0`. |
-| Post-v1.0: Extensible Providers | `v1.x` | Additional `PlatformProvider` drivers (such as Kubernetes/Velero, libvirt/KVM, and VMware vSphere) added as operational demand requires. |
+| Now | Pre-`v0.3.0` | Apache-2.0 license, restore completion tracking, ready-to-run GHCR quick start, and real lab restore demo |
+| Automated backups and basics | `v0.3.0` | Backup schedules, retention policies, failure notifications, permanent private CA support, and an HTTPS deployment template |
+| OpenStack MVP | `v0.4.0` | Whole-VM boot-from-volume recovery and simple timed DR drills |
+| Post-MVP hardening and polish | `v0.5.0+` | Operator polish and hardening after validation with 3 OpenStack operators |
+| Deferred | Demand-driven | Proxmox VE, in-guest VM agent, `3-2-1-1-0` scorecard, and `app/providers/` refactor |
+
+### Now
+
+- Publish the repository under Apache-2.0 (`LICENSE`, `NOTICE`, and contributor terms).
+- Track restores to completion: mark a restore `succeeded` only after the destination volume is restored, and `failed` on an error or timeout. This comes before the lab demo.
+- Add a ready-to-run quick start using prebuilt GHCR images (`ghcr.io/sulaimantok/ops-dras`).
+- Record a real end-to-end backup and restore demo in a lab environment.
+
+### v0.3.0: Scheduled Backups, Retention, Alerts, Private CA, and HTTPS
+
+- Backup schedules using cron policies for OpenStack volumes.
+- Backup retention policies that prune expired scheduled backups by age or count.
+- Failure notifications via webhook, Slack, or email when backup or restore tasks fail.
+- Permanent private CA support (`REQUESTS_CA_BUNDLE` or host CA mount) that survives container rebuilds without disabling TLS verification.
+- HTTPS reverse-proxy deployment template with `SESSION_COOKIE_SECURE=1`.
+
+### v0.4.0: OpenStack VM Recovery and Timed DR Drills
+
+- OpenStack VM-level recovery for boot-from-volume VMs using composite recovery points: Nova metadata (flavor, availability zone, keypair, metadata, tags, config drive), Neutron definitions (ports, subnets, security groups, and rules without copying raw source UUIDs), and Cinder backups per attached volume (distinguishing root `boot_index=0` from data volumes).
+- Nine-stage idempotent recovery workflow that persists destination resource IDs after each stage so worker restarts do not create duplicates:
+  `queued -> validating_mappings -> restoring_root_volume -> restoring_data_volumes -> creating_security_groups -> creating_ports -> creating_server -> attaching_data_volumes -> validating_server -> succeeded`.
+- Recovered VMs default to `SHUTOFF` with no floating IP attached. Overwriting an existing root volume requires explicit operator confirmation.
+- Simple DR drill to an isolated target that verifies recovery end to end and records recovery duration.
+
+### Post-MVP Hardening and Operator Polish (v0.5.0+)
+
+Planned after 3 OpenStack operators validate the `v0.4.0` workflow in lab environments:
+
+- `task_events` history table and structured error columns on `tasks` (`failed_http_status`, `failed_cluster_id`, kept cluster-scoped until a second provider exists).
+- `MultiFernet` credential key rotation for `CLUSTER_CREDENTIALS_KEY`.
+- CI dependency hardening (`pip-audit` checks and pinned `requirements.lock`).
+- Three-step restore wizard (`1. Select recovery point` -> `2. Map destination and validate` -> `3. Confirm and restore`) with overwrite and consistency warnings.
+- Offline Recovery Kit export containing addresses, recovery point metadata, cluster mappings, and manual recovery steps without secrets, gated by admin re-authentication.
+- Encrypted configuration snapshot (`config.json`) to rebuild `ops-dras` at a DR site.
+- Scheduled recurring DR drills and operational stabilization toward `v1.0.0`.
+
+### Deferred Until There Is User Demand
+
+These items are not in active development and will be revisited only after real OpenStack usage confirms demand:
+
+- Proxmox VE support (`vzdump` and Proxmox Backup Server).
+- In-guest VM agent for application-level backups and quiesce hooks.
+- `3-2-1-1-0` compliance scorecard with active immutability verification.
+- `app/providers/` and `app/domains/` refactor, `clusters -> providers` schema migration, `PlatformProvider` capability contracts, and shared contract tests. Do this refactor only when a second platform provider is actually going to be built.
+- Unified multi-platform restore UI and additional platforms (such as Kubernetes/Velero, libvirt/KVM, or VMware vSphere).
 
 ## Security Principles
 
-- No secrets, credentials, private certificates, or deployment state are committed to the repository.
-- Agent tokens are minimally scoped, revocable, time-limited, and stored only as hashes.
-- Lifecycle cleanup for immutable storage stays on the storage provider side; workers and agents never run automated prune jobs against immutable destinations.
+- Never commit secrets, OpenStack credentials, private certificates, database dumps, or deployment state to the repository.
+- Keep cluster credentials encrypted in PostgreSQL and keep database backups separated from `.env`.
+- Keep TLS verification enabled; use mounted private CA bundles instead of disabling certificate checks.
+- Exclude secrets from offline recovery exports when that feature is added, and require admin re-authentication before re-downloading them.

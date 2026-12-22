@@ -14,6 +14,8 @@ Semantic Versioning, Release Please, GitHub Releases, and GHCR images.
 Do not commit `.env`, OpenStack credentials, certificates, private keys,
 database files, PostgreSQL dumps, or Terraform/OpenTofu state.
 
+Contributions to this repository are accepted under the [Apache License, Version 2.0](../LICENSE).
+
 ## Fork and clone
 
 Using GitHub CLI:
