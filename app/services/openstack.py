@@ -23,6 +23,13 @@ class OpenStackError(Exception):
 
 
 class OpenStackClient:
+    VOLUME_RESTORE_IN_PROGRESS_STATUSES = frozenset({"restoring-backup", "creating"})
+    VOLUME_RESTORE_FAILURE_STATUSES = frozenset({"error_restoring", "error", "error_deleting", "deleting"})
+    BACKUP_RESTORE_IN_PROGRESS_STATUSES = frozenset({"restoring", "creating"})
+    BACKUP_RESTORE_FAILURE_STATUSES = frozenset({"error", "error_deleting"})
+    BACKUP_RESTORE_REMOVED_STATUSES = frozenset({"deleting", "deleted"})
+    MAX_CONSECUTIVE_401_ERRORS = 5
+
     def __init__(self, cluster_cfg, timeout=30):
         """cluster_cfg is a dict as returned by db.get_cluster()."""
         self.name = cluster_cfg["name"]
@@ -103,12 +110,29 @@ class OpenStackClient:
         if resp.status_code != 201:
             raise OpenStackError(
                 f"[{self.name}] Keystone auth failed ({resp.status_code}) at {url}: {resp.text[:500]}",
-                code="keystone_auth", http_status=resp.status_code, retryable=resp.status_code >= 500,
+                code="keystone_auth", http_status=resp.status_code,
+                retryable=resp.status_code == 429 or resp.status_code >= 500,
             )
 
-        self._token = resp.headers.get("X-Subject-Token")
-        token_data = self._json(resp, url)["token"]
+        token = resp.headers.get("X-Subject-Token")
+        payload = self._json(resp, url)
+        if not isinstance(payload, dict) or not isinstance(payload.get("token"), dict):
+            raise OpenStackError(
+                f"[{self.name}] Keystone auth response missing token payload from {url}",
+                code="invalid_json",
+            )
+        token_data = payload["token"]
+        catalog = token_data.get("catalog", [])
+        cinder_endpoint = self._pick_endpoint(catalog)
+        if not cinder_endpoint:
+            raise OpenStackError(
+                f"[{self.name}] no volumev3/block-storage endpoint found in catalog",
+                code="cinder_catalog_missing",
+            )
+
+        self._token = token
         self._token_data = token_data
+        self._cinder_endpoint = cinder_endpoint
 
         if not self.project_id:
             # Application credentials (and some password setups) are
@@ -116,13 +140,6 @@ class OpenStackClient:
             # token itself instead of requiring it to be typed in Settings.
             self.project_id = (token_data.get("project") or {}).get("id", "")
 
-        catalog = token_data.get("catalog", [])
-        self._cinder_endpoint = self._pick_endpoint(catalog)
-
-        if not self._cinder_endpoint:
-            raise OpenStackError(
-                f"[{self.name}] no volumev3/block-storage endpoint found in catalog"
-            )
         return self._token
 
     def inspect_connection(self):
@@ -210,7 +227,8 @@ class OpenStackClient:
             return resp.json()
         except ValueError as exc:
             raise OpenStackError(
-                f"[{self.name}] expected JSON from {url} but got: {resp.text[:300]}"
+                f"[{self.name}] expected JSON from {url} but got: {resp.text[:300]}",
+                code="invalid_json",
             ) from exc
 
     def _request(self, method, path, retry_on_401=True, **kwargs):
@@ -247,11 +265,25 @@ class OpenStackClient:
 
     def get_volume(self, volume_id):
         resp = self._request("GET", f"/volumes/{volume_id}")
-        return self._json(resp, resp.url).get("volume", {})
+        payload = self._json(resp, resp.url)
+        volume = payload.get("volume") if isinstance(payload, dict) else None
+        if not isinstance(volume, dict):
+            raise OpenStackError(
+                f"[{self.name}] expected volume object from {resp.url}",
+                code="invalid_json",
+            )
+        return volume
 
     def get_backup(self, backup_id):
         resp = self._request("GET", f"/backups/{backup_id}")
-        return self._json(resp, resp.url).get("backup", {})
+        payload = self._json(resp, resp.url)
+        backup = payload.get("backup") if isinstance(payload, dict) else None
+        if not isinstance(backup, dict):
+            raise OpenStackError(
+                f"[{self.name}] expected backup object from {resp.url}",
+                code="invalid_json",
+            )
+        return backup
 
     def list_backups(self, volume_id=None):
         params = {"volume_id": volume_id} if volume_id else None
@@ -312,3 +344,164 @@ class OpenStackClient:
             body["restore"]["name"] = name
         resp = self._request("POST", f"/backups/{backup_id}/restore", json=body)
         return self._json(resp, resp.url).get("restore", {})
+
+    def wait_for_restore_status(
+        self,
+        volume_id,
+        backup_id=None,
+        interval=5,
+        timeout=7200,
+        confirm_available_polls=2,
+        on_poll=None,
+        on_transient_error=None,
+        max_error_backoff=60,
+        max_consecutive_401=MAX_CONSECUTIVE_401_ERRORS,
+    ):
+        """Poll destination volume and backup until restore completes or fails."""
+        effective_interval = max(interval, 0.1) if interval > 0 else 1
+        backoff_cap = max(effective_interval, max_error_backoff)
+        deadline = time.monotonic() + max(0, timeout)
+        saw_in_progress = False
+        consecutive_available = 0
+        required_confirmations = max(1, confirm_available_polls)
+        consecutive_errors = 0
+        consecutive_401 = 0
+        max_401 = max(1, max_consecutive_401)
+        last_error = None
+
+        def _is_retryable_poll_error(exc):
+            return exc.retryable or exc.http_status == 401 or exc.code in {"invalid_json", "cinder_catalog_missing"}
+
+        def _handle_transient_error(exc):
+            nonlocal consecutive_errors, consecutive_401, last_error
+            consecutive_errors += 1
+            last_error = exc
+            if exc.http_status == 401 or exc.code in {"invalid_json", "cinder_catalog_missing"}:
+                self._token = None
+                self._cinder_endpoint = None
+            if exc.http_status == 401:
+                consecutive_401 += 1
+                if consecutive_401 >= max_401:
+                    raise OpenStackError(
+                        f"[{self.name}] stopped monitoring restore of volume {volume_id} after "
+                        f"{consecutive_401} consecutive 401 authentication errors (last error: {exc}). "
+                        "Restore request was already accepted; check the destination volume and restore result "
+                        "in OpenStack.",
+                        code="restore_auth_failed",
+                    ) from exc
+            if on_transient_error is not None:
+                on_transient_error(exc, consecutive_errors)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise OpenStackError(
+                    f"[{self.name}] timed out waiting for restore of volume {volume_id} "
+                    f"after repeated temporary API errors (last error: {last_error}). "
+                    "Restore request was already accepted; the restore may still be running in OpenStack. "
+                    "Check the destination volume and restore result in OpenStack.",
+                    code="restore_timeout",
+                ) from last_error
+            delay = min(effective_interval * (2 ** min(consecutive_errors - 1, 6)), backoff_cap)
+            time.sleep(min(delay, remaining))
+
+        # Cinder writes volume=available before backup=available on completion.
+        # Consecutive available polls guard against stale reads when no in-progress state was seen.
+        while True:
+            try:
+                volume = self.get_volume(volume_id)
+            except OpenStackError as exc:
+                if not _is_retryable_poll_error(exc):
+                    raise
+                _handle_transient_error(exc)
+                continue
+
+            volume_status = volume.get("status")
+            if volume_status in self.VOLUME_RESTORE_FAILURE_STATUSES or (
+                isinstance(volume_status, str) and volume_status.startswith("error")
+            ):
+                raise OpenStackError(
+                    f"[{self.name}] destination volume {volume_id} entered failure status '{volume_status}'",
+                    code="restore_failed",
+                )
+
+            if backup_id:
+                try:
+                    backup = self.get_backup(backup_id)
+                except OpenStackError as exc:
+                    if _is_retryable_poll_error(exc):
+                        _handle_transient_error(exc)
+                        continue
+                    if exc.http_status == 404 and volume_status == "available":
+                        raise OpenStackError(
+                            f"[{self.name}] destination volume {volume_id} is 'available', "
+                            f"but backup {backup_id} returned 404; restore request was already accepted, "
+                            "so completion could not be verified. Check the destination volume and restore result "
+                            "in OpenStack.",
+                            code="restore_backup_missing",
+                        ) from exc
+                    raise
+            else:
+                backup = None
+
+            consecutive_errors = 0
+            consecutive_401 = 0
+            last_error = None
+
+            backup_status = backup.get("status") if backup is not None else None
+            if backup_status is not None and (
+                backup_status in self.BACKUP_RESTORE_FAILURE_STATUSES
+                or (isinstance(backup_status, str) and backup_status.startswith("error"))
+            ):
+                raise OpenStackError(
+                    f"[{self.name}] backup {backup_id} entered failure status '{backup_status}' during restore",
+                    code="restore_failed",
+                )
+            if backup_status in self.BACKUP_RESTORE_REMOVED_STATUSES:
+                raise OpenStackError(
+                    f"[{self.name}] destination volume {volume_id} is '{volume_status}', "
+                    f"but backup {backup_id} is '{backup_status}'; restore request was already accepted, "
+                    "so completion could not be verified. Check the destination volume and restore result "
+                    "in OpenStack.",
+                    code="restore_backup_missing",
+                )
+
+            backup_note = f" (backup status: '{backup_status}')" if backup_status is not None else ""
+            if volume_status == "in-use":
+                raise OpenStackError(
+                    f"[{self.name}] destination volume {volume_id} is currently 'in-use'{backup_note}; "
+                    "restore completion could not be verified because the volume may already have been "
+                    "restored and attached in OpenStack. Check the destination volume and restore result in OpenStack.",
+                    code="restore_volume_in_use",
+                )
+
+            volume_in_progress = volume_status in self.VOLUME_RESTORE_IN_PROGRESS_STATUSES
+            backup_in_progress = backup_status in self.BACKUP_RESTORE_IN_PROGRESS_STATUSES
+            if volume_in_progress or backup_in_progress:
+                saw_in_progress = True
+                consecutive_available = 0
+            elif volume_status == "available" and (backup_status is None or backup_status == "available"):
+                if saw_in_progress:
+                    return volume
+                consecutive_available += 1
+                if consecutive_available >= required_confirmations:
+                    return volume
+            else:
+                raise OpenStackError(
+                    f"[{self.name}] destination volume {volume_id} is in status '{volume_status}'{backup_note}; "
+                    "restore completion could not be verified automatically. "
+                    "Check the destination volume and restore result in OpenStack.",
+                    code="restore_status_ambiguous",
+                )
+
+            if on_poll is not None:
+                on_poll(volume, backup)
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise OpenStackError(
+                    f"[{self.name}] timed out waiting for restore of volume {volume_id} "
+                    f"(last status: volume='{volume_status}', backup='{backup_status}'). "
+                    "Restore request was already accepted; the restore may still be running in OpenStack. "
+                    "Check the destination volume status in OpenStack.",
+                    code="restore_timeout",
+                )
+            time.sleep(min(effective_interval, remaining))

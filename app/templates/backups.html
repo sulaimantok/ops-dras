@@ -73,7 +73,7 @@
       {% if t.error_code %}<div class="task-error" role="alert"><strong>{{ t.error_code }}</strong><p>{{ t.error_detail }}</p></div>{% endif %}
     </details>
 
-    {% if t.status == 'queued' and session.get('role') in ('admin', 'operator') %}
+    {% if t.status == 'queued' and not t.restore_requested_at and session.get('role') in ('admin', 'operator') %}
     <form method="post" action="{{ url_for('backups.cancel_task', task_id=t.id) }}" class="inline-action">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-danger btn-xs" type="submit">Cancel queued task</button>
     </form>
