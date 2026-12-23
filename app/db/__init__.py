@@ -239,6 +239,10 @@ def _task_query():
     ).outerjoin(source, source.c.id == tasks.c.source_cluster_id).outerjoin(destination, destination.c.id == tasks.c.dest_cluster_id)
 
 
+def _escape_like(value):
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def list_tasks(limit=100, offset=0, status=None, task_type=None, search=None):
     query = _task_query()
     if status:
@@ -246,8 +250,12 @@ def list_tasks(limit=100, offset=0, status=None, task_type=None, search=None):
     if task_type:
         query = query.where(tasks.c.task_type == task_type)
     if search:
-        pattern = f"%{search}%"
-        query = query.where(or_(tasks.c.volume_name.ilike(pattern), tasks.c.volume_id.ilike(pattern), tasks.c.message.ilike(pattern)))
+        pattern = f"%{_escape_like(search)}%"
+        query = query.where(or_(
+            tasks.c.volume_name.ilike(pattern, escape="\\"),
+            tasks.c.volume_id.ilike(pattern, escape="\\"),
+            tasks.c.message.ilike(pattern, escape="\\"),
+        ))
     with db_cursor() as conn:
         rows = conn.execute(query.order_by(tasks.c.id.desc()).limit(limit).offset(offset)).mappings()
         return [dict(row) for row in rows]
@@ -260,10 +268,57 @@ def count_tasks(status=None, task_type=None, search=None):
     if task_type:
         query = query.where(tasks.c.task_type == task_type)
     if search:
-        pattern = f"%{search}%"
-        query = query.where(or_(tasks.c.volume_name.ilike(pattern), tasks.c.volume_id.ilike(pattern), tasks.c.message.ilike(pattern)))
+        pattern = f"%{_escape_like(search)}%"
+        query = query.where(or_(
+            tasks.c.volume_name.ilike(pattern, escape="\\"),
+            tasks.c.volume_id.ilike(pattern, escape="\\"),
+            tasks.c.message.ilike(pattern, escape="\\"),
+        ))
     with db_cursor() as conn:
         return conn.execute(query).scalar_one()
+
+
+def _recovery_points_filters(query, search=None, cluster_id=None):
+    query = query.where(
+        tasks.c.task_type == "backup",
+        tasks.c.status == "succeeded",
+        tasks.c.source_backup_id.is_not(None),
+        tasks.c.source_backup_id != "",
+    )
+    if cluster_id:
+        query = query.where(tasks.c.source_cluster_id == cluster_id)
+    if search:
+        pattern = f"%{_escape_like(search)}%"
+        query = query.where(or_(
+            tasks.c.volume_name.ilike(pattern, escape="\\"),
+            tasks.c.volume_id.ilike(pattern, escape="\\"),
+            tasks.c.source_backup_id.ilike(pattern, escape="\\"),
+        ))
+    return query
+
+
+def count_recovery_points(search=None, cluster_id=None):
+    source = clusters.alias("source_cluster")
+    query = select(func.count()).select_from(
+        tasks.join(source, source.c.id == tasks.c.source_cluster_id)
+    )
+    query = _recovery_points_filters(query, search=search, cluster_id=cluster_id)
+    with db_cursor() as conn:
+        return conn.execute(query).scalar_one()
+
+
+def list_recovery_points(limit=10, offset=0, search=None, cluster_id=None):
+    source = clusters.alias("source_cluster")
+    query = select(
+        tasks,
+        source.c.name.label("source_cluster_name"),
+    ).select_from(
+        tasks.join(source, source.c.id == tasks.c.source_cluster_id)
+    )
+    query = _recovery_points_filters(query, search=search, cluster_id=cluster_id)
+    with db_cursor() as conn:
+        rows = conn.execute(query.order_by(tasks.c.id.desc()).limit(limit).offset(offset)).mappings()
+        return [dict(row) for row in rows]
 
 
 def dashboard_stats():
@@ -287,9 +342,16 @@ def get_task(task_id):
 
 
 def delete_task(task_id):
-    """Remove history only; no real Cinder backup or volume is deleted."""
+    """Remove history only; never delete active tasks or succeeded backups."""
     with db_cursor() as conn:
-        conn.execute(tasks.delete().where(tasks.c.id == task_id))
+        result = conn.execute(
+            tasks.delete().where(
+                tasks.c.id == task_id,
+                tasks.c.status.notin_(["queued", "running"]),
+                ~((tasks.c.task_type == "backup") & (tasks.c.status == "succeeded")),
+            )
+        )
+        return result.rowcount == 1
 
 
 def cancel_task(task_id):

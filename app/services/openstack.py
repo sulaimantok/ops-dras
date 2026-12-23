@@ -30,7 +30,7 @@ class OpenStackClient:
     BACKUP_RESTORE_REMOVED_STATUSES = frozenset({"deleting", "deleted"})
     MAX_CONSECUTIVE_401_ERRORS = 5
 
-    def __init__(self, cluster_cfg, timeout=30):
+    def __init__(self, cluster_cfg, timeout=30, deadline=None, retry_on_401=True):
         """cluster_cfg is a dict as returned by db.get_cluster()."""
         self.name = cluster_cfg["name"]
         self.auth_url = cluster_cfg["auth_url"].rstrip("/")
@@ -46,9 +46,25 @@ class OpenStackClient:
         self.region = cluster_cfg["region"] or None
         self.verify_ssl = bool(cluster_cfg["verify_ssl"])
         self.timeout = timeout
+        self._deadline = deadline
+        self._retry_on_401 = retry_on_401
 
         self._token = None
         self._cinder_endpoint = None
+
+    def _effective_timeout(self):
+        if self._deadline is None:
+            return self.timeout
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise OpenStackError(
+                f"[{self.name}] timed out after {self.timeout}s",
+                code="timeout",
+                retryable=True,
+            )
+        connect_timeout = min(remaining * 0.4, 2.0)
+        read_timeout = max(remaining - connect_timeout, 0.001)
+        return (connect_timeout, read_timeout)
 
     # ------------------------------------------------------------------
     # Authentication
@@ -94,11 +110,12 @@ class OpenStackClient:
     def authenticate(self):
         """Fetch a scoped Keystone token and locate the volumev3 endpoint."""
         url = f"{self.auth_url}/auth/tokens"
+        timeout = self._effective_timeout()
         try:
             resp = requests.post(
                 url,
                 json=self._build_auth_payload(),
-                timeout=self.timeout,
+                timeout=timeout,
                 verify=self.verify_ssl,
             )
         except requests.RequestException as exc:
@@ -231,11 +248,15 @@ class OpenStackClient:
                 code="invalid_json",
             ) from exc
 
-    def _request(self, method, path, retry_on_401=True, **kwargs):
+    def _request(self, method, path, retry_on_401=None, **kwargs):
+        if retry_on_401 is None:
+            retry_on_401 = self._retry_on_401
         url = f"{self._base_url()}{path}"
+        headers = self._headers()
+        timeout = self._effective_timeout()
         try:
             resp = requests.request(
-                method, url, headers=self._headers(), timeout=self.timeout,
+                method, url, headers=headers, timeout=timeout,
                 verify=self.verify_ssl, **kwargs,
             )
         except requests.RequestException as exc:
