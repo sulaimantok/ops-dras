@@ -103,7 +103,11 @@ def delete_task(task_id):
 @roles_required("admin", "operator")
 def cancel_task(task_id):
     if not db.cancel_task(task_id):
-        flash("Only queued tasks can be cancelled", "error")
+        task = db.get_task(task_id)
+        if task and task.get("restore_requested_at") is not None:
+            flash("Cannot cancel task: OpenStack already accepted the restore request", "error")
+        else:
+            flash("Only queued tasks can be cancelled", "error")
     else:
         db.create_audit_log(session.get("username"), "task.cancelled", "task", task_id, ip_address=request.remote_addr)
         flash(f"Task #{task_id} cancelled", "success")

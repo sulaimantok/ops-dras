@@ -62,14 +62,86 @@ flowchart TD
     select[Select recovery point] --> verify[Verify against source Cinder]
     verify --> destination[Choose destination]
     destination --> queue[Enqueue PostgreSQL task]
-    queue --> same{Same cluster?}
-    same -->|Yes| direct[Restore backup directly]
-    same -->|No| export[Export source record]
+    queue --> claim[Worker claims task]
+    claim --> resumed{restore_requested_at set?}
+    resumed -->|Yes| poll[Poll volume and backup status<br/>waiting_restore]
+    resumed -->|No| same{Same cluster?}
+    same -->|Yes| direct[POST restore directly]
+    same -->|No| destbkp{dest_backup_id set?}
+    destbkp -->|No| export[Export source record]
     export --> import[Import destination record]
-    import --> restore[Restore destination backup]
-    direct --> result[Record result and audit event]
-    restore --> result
+    import --> restore[POST restore destination backup]
+    destbkp -->|Yes| restore
+    direct -->|Transient error before accepted| pre_retry[Retry task with backoff<br/>consumes TASK_MAX_ATTEMPTS]
+    restore -->|Transient error before accepted| pre_retry
+    pre_retry --> queue
+    direct --> persist[Persist dest_volume_id and<br/>restore_requested_at]
+    restore --> persist
+    persist --> poll
+    poll -->|Retryable poll error<br/>within RESTORE_POLL_TIMEOUT| poll_backoff[Wait with backoff<br/>does not consume attempts]
+    poll_backoff --> poll
+    poll --> outcome{Final status}
+    outcome -->|Volume and backup available| succeed[Mark succeeded and log<br/>restore.succeeded]
+    outcome -->|Volume in-use, backup missing, ambiguous,<br/>non-retryable API error, or timeout| unverified[Mark status=failed, stage=unverified<br/>log task.unverified for operator check]
+    outcome -->|Explicit Cinder failure status| fail[Mark failed and log<br/>task.failed]
 ```
+
+Before Cinder accepts a restore request (`restore_requested_at` is still null),
+transient failures during export, import, or `POST /backups/{id}/restore` use
+the normal task retry queue and count toward `TASK_MAX_ATTEMPTS`. If the
+database or connection fails in the gap after Cinder returns HTTP 202 and
+before `restore_requested_at` is saved, the task may end as `failed`, or worker
+restart recovery may re-send `POST /backups/{id}/restore`; operators must
+inspect OpenStack before retrying. After Cinder accepts the request and
+`restore_requested_at` is saved, the worker stores `dest_volume_id`, clears any
+prior `error_code`/`error_detail`, moves the task to `waiting_restore`, and
+polls both the destination volume and backup until Cinder finishes.
+
+`RESTORE_POLL_TIMEOUT` (default `7200` seconds) is measured from
+`restore_requested_at`, including any time spent while the worker is down. On
+resume near or past that deadline, the worker still grants a minimum grace
+window of `OPENSTACK_TIMEOUT + 3 * BACKUP_POLL_INTERVAL` (capped by
+`RESTORE_POLL_TIMEOUT`) so a single HTTP timeout or temporary error immediately
+after restart does not prematurely time out. During polling, retryable API
+errors, non-JSON responses, and empty catalogs are retried inside the polling
+loop with capped exponential backoff and do not consume `TASK_MAX_ATTEMPTS`.
+HTTP `401` errors trigger re-authentication up to `5` consecutive times
+(`MAX_CONSECUTIVE_401_ERRORS = 5`); after the fifth consecutive `401`, polling
+stops as `stage=unverified` (`error_code=restore_auth_failed`, audit
+`task.unverified`). Any successful poll cycle (`get_volume` + `get_backup`)
+resets the consecutive `401` counter to `0`. Database errors while writing
+progress messages are logged and ignored so polling continues; `succeeded` and
+`restore.succeeded` are committed atomically with retries, and persistent DB
+errors re-queue monitoring without consuming `attempts` or overwriting an
+already `succeeded` task. If requeueing itself fails due to a DB error, the
+worker raises so startup recovery (`recover_interrupted_tasks`) requeues the
+task on restart.
+
+Once `restore_requested_at` is set, the task can no longer be cancelled.
+Duplicate restore tasks are blocked only while the existing task is active
+(`queued` or `running`); once it ends as `stage=unverified` (`status=failed`),
+a new restore task is allowed again, so operators must check OpenStack before
+starting another restore. For tasks whose `restore_requested_at` marker has
+already been persisted, only an explicit Cinder failure status
+(`error_restoring`, `error`, `error_deleting`, `deleting` on volume or `error`
+on backup) records `stage=failed` and `task.failed`. Uncertain outcomes
+(`restore_timeout`, `restore_auth_failed`, `restore_volume_in_use`,
+`restore_status_ambiguous`, `restore_backup_missing` when backup is
+`404`/`deleting`/`deleted` while volume is `available`, or non-retryable
+post-POST API errors) end with `stage=unverified`, `status=failed`, audit
+`task.unverified`, and a message stating that the restore request was already
+accepted so the operator should check OpenStack.
+
+### Restore worker operational limits
+
+- Only a single worker instance is supported; running multiple workers is unsafe
+  because startup recovery requeues all `running` tasks globally without
+  leases or heartbeats.
+- Because the single worker handles one task at a time, a long restore holds
+  the queue for up to `RESTORE_POLL_TIMEOUT` (default 2 hours).
+- Before running `alembic downgrade` below revision `20261222_04`, stop the
+  worker and wait for all active restore tasks to finish, because downgrading
+  drops the `restore_requested_at` column.
 
 ### Protection at scale
 
