@@ -1,0 +1,55 @@
+name: ops-dras-quickstart
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ops_dras}
+      POSTGRES_USER: ${POSTGRES_USER:-ops_dras}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - ops_dras_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  ops-dras:
+    image: ${OPS_DRAS_IMAGE:-ghcr.io/sulaimantok/ops-dras}:${OPS_DRAS_IMAGE_TAG:-0.2.0}
+    ports:
+      - "127.0.0.1:${OPS_DRAS_PORT:-8080}:8080"
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-ops_dras}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-ops_dras}}
+    volumes:
+      - ops_dras_app_data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+
+  worker:
+    image: ${OPS_DRAS_IMAGE:-ghcr.io/sulaimantok/ops-dras}:${OPS_DRAS_IMAGE_TAG:-0.2.0}
+    command: ["python", "worker.py"]
+    entrypoint: []
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-ops_dras}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-ops_dras}}
+    depends_on:
+      ops-dras:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  ops_dras_postgres_data:
+  ops_dras_app_data:

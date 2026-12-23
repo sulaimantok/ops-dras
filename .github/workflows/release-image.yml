@@ -3,32 +3,145 @@ name: Publish Release Image
 on:
   release:
     types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (for example, v0.2.1)"
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (for example, v0.2.1)"
+        required: true
+        type: string
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
-  image:
+  prepare:
+    # Skip release events from github-actions[bot] so Release Please never double-publishes.
+    if: ${{ github.event_name != 'release' || github.actor != 'github-actions[bot]' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.validate.outputs.tag }}
+      version: ${{ steps.validate.outputs.version }}
+      is_prerelease: ${{ steps.validate.outputs.is_prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Validate release tag
+        id: validate
+        shell: bash
+        env:
+          RAW_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+          EVENT_PRERELEASE: ${{ github.event_name == 'release' && github.event.release.prerelease || false }}
+        run: |
+          set -euo pipefail
+          tag="${RAW_TAG:-}"
+          if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "Invalid release tag format (expected vX.Y.Z or vX.Y.Z-prerelease): $tag" >&2
+            exit 1
+          fi
+          version="${tag#v}"
+          is_prerelease="false"
+          if [[ "$tag" == *-* || "${EVENT_PRERELEASE:-false}" == "true" ]]; then
+            is_prerelease="true"
+          fi
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "is_prerelease=$is_prerelease"
+          } >> "$GITHUB_OUTPUT"
+
+  image:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: release-image-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout validated release tag and fetch repository tags
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Resolve tag commit and floating tag eligibility
+        id: resolve
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          tag_commit="$(git rev-parse --verify "refs/tags/${TAG}^{commit}")"
+          commit_sha="$(git rev-parse HEAD)"
+          if [[ "$commit_sha" != "$tag_commit" ]]; then
+            echo "Checked-out HEAD ($commit_sha) does not match tag $TAG ($tag_commit)" >&2
+            exit 1
+          fi
+          short_sha="$(git rev-parse --short=7 HEAD)"
+
+          publish_latest="false"
+          publish_minor="false"
+
+          if [[ "$IS_PRERELEASE" != "true" ]]; then
+            stable_versions="$(git tag -l 'v*' | sed -nE 's/^v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$/\1/p')"
+            highest_stable="$(printf '%s\n' "$stable_versions" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
+            if [[ -n "$highest_stable" && "$VERSION" == "$highest_stable" ]]; then
+              publish_latest="true"
+            fi
+
+            minor_series="${VERSION%.*}"
+            highest_in_minor="$(printf '%s\n' "$stable_versions" | awk -F. -v m="${minor_series%%.*}" -v n="${minor_series#*.}" '$1 == m && $2 == n' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
+            if [[ -n "$highest_in_minor" && "$VERSION" == "$highest_in_minor" ]]; then
+              publish_minor="true"
+            fi
+          fi
+
+          {
+            echo "commit_sha=$commit_sha"
+            echo "short_sha=$short_sha"
+            echo "publish_latest=$publish_latest"
+            echo "publish_minor=$publish_minor"
+          } >> "$GITHUB_OUTPUT"
+
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
+
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
       - id: meta
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=false
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=sha
-            type=raw,value=latest,enable=${{ !github.event.release.prerelease }}
+            type=semver,pattern={{version}},value=${{ needs.prepare.outputs.tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.prepare.outputs.tag }},enable=${{ steps.resolve.outputs.publish_minor == 'true' }}
+            type=raw,value=sha-${{ steps.resolve.outputs.short_sha }}
+            type=raw,value=latest,enable=${{ steps.resolve.outputs.publish_latest == 'true' }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.revision=${{ steps.resolve.outputs.commit_sha }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+
       - uses: docker/build-push-action@v6
         with:
           context: .
