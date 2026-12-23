@@ -1,6 +1,6 @@
 # ops-dras Roadmap
 
-`ops-dras` is an OpenStack disaster recovery portal (`v0.2.1`) built with Python 3.12, Flask, Gunicorn, SQLAlchemy, Alembic, PostgreSQL 16, and a persistent queue worker. Near-term releases focus exclusively on OpenStack backup, recovery, and lab validation rather than multi-platform expansion.
+`ops-dras` is an OpenStack disaster recovery portal (`v0.2.2`) built with Python 3.12, Flask, Gunicorn, SQLAlchemy, Alembic, PostgreSQL 16, and a persistent queue worker. Near-term releases focus exclusively on OpenStack backup, recovery, and lab validation rather than multi-platform expansion.
 
 ## MVP Goal and Validation Target
 
@@ -9,12 +9,13 @@
 
 ## Current Baseline
 
-Version `v0.2.1` already supports multi-cluster OpenStack configuration (password or Application Credential authentication), Full/Incremental/Automatic Cinder volume backups, same-cluster and cross-cluster volume restores (`export_record -> import_record -> restore` over a shared or compatible backup backend), encrypted cluster secrets, RBAC, CSRF protection, audit logging, retry backoff, and duplicate protection for active tasks.
+Version `v0.2.2` supports multi-cluster OpenStack configuration (password or Application Credential authentication), Full/Incremental/Automatic Cinder volume backups, same-cluster and cross-cluster volume restores (`export_record -> import_record -> restore` over a shared or compatible backup backend), encrypted cluster secrets, RBAC, CSRF protection, audit logging, retry backoff, and duplicate protection for active tasks.
 
-Merged on `main` after `v0.2.1`:
+Added in `v0.2.2`:
 
 - Mocked `_run_restore` integration tests for same-cluster and cross-cluster restore paths (`tests/integration/test_restore_worker.py`, commit `74e8441`).
 - CI pytest coverage reporting via `pytest-cov` (`.github/workflows/ci.yml`, commit `74e8441`).
+- Apache-2.0 license, third-party notices, and a quick start using published GHCR images.
 - Restore completion tracking (`waiting_restore` stage, destination volume and backup status polling, `RESTORE_POLL_TIMEOUT` default `7200`s counted from `restore_requested_at` with resume grace window `OPENSTACK_TIMEOUT + 3 * BACKUP_POLL_INTERVAL`, max 5 consecutive HTTP `401` retries before `restore_auth_failed`, delayed `restore.succeeded` audit log, `task.unverified` for uncertain outcomes, cancel guard after acceptance, and atomic completion writes). Operational limits: single-worker only (long restores hold the queue up to `RESTORE_POLL_TIMEOUT`), and stop the worker plus finish active restores before `alembic downgrade` below `20261222_04`.
 
 ## Planned Architecture Through v0.4.0
@@ -44,7 +45,7 @@ Solid arrows show functionality that exists today. Dashed arrows show planned Op
 
 | Stage | Target | Focus |
 | --- | :---: | --- |
-| Now | Pre-`v0.3.0` | Apache-2.0 license, ready-to-run GHCR quick start, and real lab restore demo |
+| Now | Pre-`v0.3.0` | Real lab restore demo |
 | Automated backups and basics | `v0.3.0` | Backup schedules, retention policies, failure notifications, permanent private CA support, and an HTTPS deployment template |
 | OpenStack MVP | `v0.4.0` | Whole-VM boot-from-volume recovery and simple timed DR drills |
 | Post-MVP hardening and polish | `v0.5.0+` | Operator polish and hardening after validation with 3 OpenStack operators |
@@ -52,8 +53,6 @@ Solid arrows show functionality that exists today. Dashed arrows show planned Op
 
 ### Now
 
-- Publish the repository under Apache-2.0 (`LICENSE`, `NOTICE`, and contributor terms).
-- Add a ready-to-run quick start using prebuilt GHCR images (`ghcr.io/sulaimantok/ops-dras`).
 - Record a real end-to-end backup and restore demo in a lab environment.
 
 ### v0.3.0: Scheduled Backups, Retention, Alerts, Private CA, and HTTPS

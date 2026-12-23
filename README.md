@@ -100,7 +100,7 @@ portal.
    docker compose -f docker-compose.quickstart.yml up -d
    ```
 
-   The Compose file pins `ghcr.io/sulaimantok/ops-dras:0.2.0` by default via
+   The Compose file pins `ghcr.io/sulaimantok/ops-dras:0.2.2` by default via
    `OPS_DRAS_IMAGE_TAG` (not `latest`). The app runs `alembic upgrade head`
    before Gunicorn starts.
 

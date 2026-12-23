@@ -21,7 +21,7 @@ sh scripts/init_env.sh
 `.env` with mode `0600`, refuses to overwrite an existing `.env` or symlink, and
 prints no secret values. It populates `SECRET_KEY`, `POSTGRES_PASSWORD`,
 `CLUSTER_CREDENTIALS_KEY`, `DEFAULT_ADMIN_PASSWORD`, and
-`OPS_DRAS_IMAGE_TAG=0.2.0`.
+`OPS_DRAS_IMAGE_TAG=0.2.2`.
 
 Start the stack:
 
@@ -29,7 +29,7 @@ Start the stack:
 docker compose -f docker-compose.quickstart.yml up -d
 ```
 
-The default image tag is pinned to `0.2.0` (a verified published tag on GHCR,
+The default image tag is pinned to `0.2.2` (a verified published tag on GHCR,
 not `latest`). Override the tag via `OPS_DRAS_IMAGE_TAG` in `.env` and
 optionally override the host port via `OPS_DRAS_PORT`. The published port binds
 to `127.0.0.1` only, and PostgreSQL exposes no host port.

@@ -17,7 +17,7 @@ services:
     restart: unless-stopped
 
   ops-dras:
-    image: ${OPS_DRAS_IMAGE:-ghcr.io/sulaimantok/ops-dras}:${OPS_DRAS_IMAGE_TAG:-0.2.0}
+    image: ${OPS_DRAS_IMAGE:-ghcr.io/sulaimantok/ops-dras}:${OPS_DRAS_IMAGE_TAG:-0.2.2}
     ports:
       - "127.0.0.1:${OPS_DRAS_PORT:-8080}:8080"
     env_file:
@@ -38,7 +38,7 @@ services:
     restart: unless-stopped
 
   worker:
-    image: ${OPS_DRAS_IMAGE:-ghcr.io/sulaimantok/ops-dras}:${OPS_DRAS_IMAGE_TAG:-0.2.0}
+    image: ${OPS_DRAS_IMAGE:-ghcr.io/sulaimantok/ops-dras}:${OPS_DRAS_IMAGE_TAG:-0.2.2}
     command: ["python", "worker.py"]
     entrypoint: []
     env_file:
