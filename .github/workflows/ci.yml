@@ -65,7 +65,23 @@ jobs:
         timeout-minutes: 1
         run: |
           set -euo pipefail
-          docker run --rm --entrypoint sh ops-dras:ci-smoke -c 'test -s /app/LICENSE && test -s /app/NOTICE && test -s /app/THIRD_PARTY_NOTICES'
+          docker run --rm --entrypoint sh ops-dras:ci-smoke -c '
+            test -s /app/LICENSE &&
+            test -s /app/NOTICE &&
+            test -s /app/THIRD_PARTY_NOTICES &&
+            test -d /app/third_party_licenses &&
+            for f in \
+              postgresql-COPYRIGHT.txt \
+              krb5-NOTICE.txt \
+              openldap-LICENSE.txt \
+              openldap-COPYRIGHT.txt \
+              cyrus-sasl-COPYING.txt \
+              pcre-LICENCE.txt \
+              libcom_err-NOTICE.txt \
+              libffi-LICENSE.txt; do
+              test -s "/app/third_party_licenses/$f" || exit 1
+            done
+          '
           source_label=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.source" }}' ops-dras:ci-smoke)
           license_label=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.licenses" }}' ops-dras:ci-smoke)
           test "$source_label" = "https://github.com/sulaimantok/ops-dras"

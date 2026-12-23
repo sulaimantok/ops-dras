@@ -12,6 +12,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY LICENSE NOTICE THIRD_PARTY_NOTICES ./
+COPY third_party_licenses ./third_party_licenses
 COPY . .
 
 RUN mkdir -p /app/data
