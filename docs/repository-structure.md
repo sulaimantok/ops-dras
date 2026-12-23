@@ -11,7 +11,8 @@ wsgi.py                       Gunicorn/Flask entrypoint
 config.py                     Environment-backed application configuration
 docker-compose.yml            Development Compose stack (builds from source)
 docker-compose.quickstart.yml Quick-start Compose stack (GHCR image, localhost bind)
-THIRD_PARTY_NOTICES           Third-party Python runtime package notices and source links
+THIRD_PARTY_NOTICES           Third-party runtime package and bundled library notices
+third_party_licenses/         Verbatim upstream license and copyright texts for bundled libraries
 ```
 
 Runtime data and deployment state are intentionally excluded from the

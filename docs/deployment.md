@@ -77,10 +77,11 @@ stacks contain PostgreSQL, the web service, and a persistent queue worker.
 ### Container notices and OCI labels
 
 Images built from `docker/Dockerfile` include `/app/LICENSE`, `/app/NOTICE`,
-and `/app/THIRD_PARTY_NOTICES` (covering Python runtime packages including
-`psycopg`, `psycopg-binary`, and `certifi`) and set
-`org.opencontainers.image.source` and `org.opencontainers.image.licenses`
-labels.
+`/app/THIRD_PARTY_NOTICES` (covering Python runtime packages including
+`psycopg`, `psycopg-binary`, and `certifi`, plus bundled native libraries), and
+`/app/third_party_licenses/` (verbatim upstream copyright and permission texts
+for bundled libraries), and set `org.opencontainers.image.source` and
+`org.opencontainers.image.licenses` labels.
 
 ## Health checks
 

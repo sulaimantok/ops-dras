@@ -50,6 +50,10 @@ cleanup_partial() {
     exec 3>&- 2>/dev/null || true
     rm -f -- "$target"
   fi
+  # ksh93 enters EXIT trap with rc=0 on failed exec redirection; any trap firing here is an error.
+  if [ "$rc" -eq 0 ]; then
+    rc=1
+  fi
   exit "$rc"
 }
 

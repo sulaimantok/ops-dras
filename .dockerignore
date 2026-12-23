@@ -13,6 +13,7 @@ tests/
 .DS_Store
 .git/
 .gitignore
+.gitattributes
 README.md
 requirements-dev.txt
 pyproject.toml
