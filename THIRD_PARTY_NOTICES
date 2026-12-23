@@ -151,13 +151,16 @@ Libraries bundled in binary wheels
 
 The precompiled Linux wheels installed on python:3.12-slim (linux/amd64 and
 linux/arm64) bundle native shared libraries in addition to the Python package
-code.
+code. Verbatim upstream copyright and permission texts for bundled libraries
+requiring binary redistribution notices are shipped in third_party_licenses/
+(/app/third_party_licenses/ inside the container image).
 
 Bundled in psycopg-binary 3.2.10 (psycopg_binary.libs/, 14 libraries):
 
-1. libpq (PostgreSQL client library)
+1. libpq (PostgreSQL 17.5 client library)
    License: PostgreSQL
-   Source:  https://github.com/postgres/postgres
+   Source:  https://github.com/postgres/postgres/tree/REL_17_5
+   License text: third_party_licenses/postgresql-COPYRIGHT.txt (COPYRIGHT at tag REL_17_5)
 
 2. libssl (OpenSSL 3.5.0)
    License: Apache-2.0
@@ -167,52 +170,62 @@ Bundled in psycopg-binary 3.2.10 (psycopg_binary.libs/, 14 libraries):
    License: Apache-2.0
    Source:  https://github.com/openssl/openssl/tree/openssl-3.5.0
 
-4. libkrb5 (MIT Kerberos)
+4. libkrb5 (MIT Kerberos 1.15.1)
    License: MIT (plus permissive component licenses listed in upstream NOTICE)
-   Source:  https://github.com/krb5/krb5
+   Source:  https://github.com/krb5/krb5/tree/krb5-1.15.1-final
+   License text: third_party_licenses/krb5-NOTICE.txt (NOTICE at tag krb5-1.15.1-final)
 
-5. libk5crypto (MIT Kerberos)
+5. libk5crypto (MIT Kerberos 1.15.1)
    License: MIT (plus permissive component licenses listed in upstream NOTICE)
-   Source:  https://github.com/krb5/krb5
+   Source:  https://github.com/krb5/krb5/tree/krb5-1.15.1-final
+   License text: third_party_licenses/krb5-NOTICE.txt (NOTICE at tag krb5-1.15.1-final)
 
-6. libkrb5support (MIT Kerberos)
+6. libkrb5support (MIT Kerberos 1.15.1)
    License: MIT (plus permissive component licenses listed in upstream NOTICE)
-   Source:  https://github.com/krb5/krb5
+   Source:  https://github.com/krb5/krb5/tree/krb5-1.15.1-final
+   License text: third_party_licenses/krb5-NOTICE.txt (NOTICE at tag krb5-1.15.1-final)
 
-7. libgssapi_krb5 (MIT Kerberos)
+7. libgssapi_krb5 (MIT Kerberos 1.15.1)
    License: MIT (plus permissive component licenses listed in upstream NOTICE)
-   Source:  https://github.com/krb5/krb5
+   Source:  https://github.com/krb5/krb5/tree/krb5-1.15.1-final
+   License text: third_party_licenses/krb5-NOTICE.txt (NOTICE at tag krb5-1.15.1-final)
 
-8. libcom_err (e2fsprogs lib/et)
-   License: MIT
-   Source:  https://github.com/tytso/e2fsprogs
+8. libcom_err (e2fsprogs lib/et; version not verified)
+   Version: Not verified (exact version bundled in psycopg-binary could not be confirmed)
+   License: MIT/HPND-style (M.I.T. SIPB permission notice; com_right.c under BSD-3-Clause)
+   Source:  https://github.com/tytso/e2fsprogs/tree/master/lib/et (no version tag pinned because bundled version could not be confirmed)
+   License text: third_party_licenses/libcom_err-NOTICE.txt (from e2fsprogs tag v1.47.4, lib/et/com_err.c, lib/et/init_et.c, and lib/et/com_right.c)
 
 9. libkeyutils (Linux keyutils 1.5.8)
    License: LGPL-2.0-or-later
-   Source:  https://git.kernel.org/pub/scm/linux/kernel/git/dhowells/keyutils.git (tag v1.5.8)
+   Source:  https://git.kernel.org/pub/scm/linux/kernel/git/dhowells/keyutils.git/tree/?h=v1.5.8 (tag v1.5.8)
 
-10. libldap (OpenLDAP)
+10. libldap (OpenLDAP 2.6.9)
     License: OLDAP-2.8 (OpenLDAP Public License Version 2.8)
-    Source:  https://git.openldap.org/openldap/openldap
+    Source:  https://git.openldap.org/openldap/openldap/-/tree/OPENLDAP_REL_ENG_2_6_9
+    License text: third_party_licenses/openldap-LICENSE.txt and third_party_licenses/openldap-COPYRIGHT.txt (LICENSE and COPYRIGHT at tag OPENLDAP_REL_ENG_2_6_9)
 
-11. liblber (OpenLDAP)
+11. liblber (OpenLDAP 2.6.9)
     License: OLDAP-2.8 (OpenLDAP Public License Version 2.8)
-    Source:  https://git.openldap.org/openldap/openldap
+    Source:  https://git.openldap.org/openldap/openldap/-/tree/OPENLDAP_REL_ENG_2_6_9
+    License text: third_party_licenses/openldap-LICENSE.txt and third_party_licenses/openldap-COPYRIGHT.txt (LICENSE and COPYRIGHT at tag OPENLDAP_REL_ENG_2_6_9)
 
-12. libsasl2 (Cyrus SASL)
+12. libsasl2 (Cyrus SASL 2.1.28)
     License: BSD-Attribution-HPND-disclaimer (CMU Cyrus SASL license)
     Notice:  This product includes software developed by Computing Services
              at Carnegie Mellon University (http://www.cmu.edu/computing/).
-    Source:  https://github.com/cyrusimap/cyrus-sasl
+    Source:  https://github.com/cyrusimap/cyrus-sasl/tree/cyrus-sasl-2.1.28
+    License text: third_party_licenses/cyrus-sasl-COPYING.txt (COPYING at tag cyrus-sasl-2.1.28)
 
-13. libselinux (SELinux userspace)
+13. libselinux (SELinux userspace; version not verified)
+    Version: Not verified (exact version bundled in psycopg-binary could not be confirmed)
     License: Public Domain
-    Source:  https://github.com/SELinuxProject/selinux
+    Source:  https://github.com/SELinuxProject/selinux (no version tag pinned because bundled version could not be confirmed)
 
-14. libpcre (PCRE 8.x)
+14. libpcre (PCRE 8.32)
     License: BSD-3-Clause
-    Source:  https://sourceforge.net/projects/pcre/files/pcre/
-    License text: https://www.pcre.org/original/licence.txt
+    Source:  https://sourceforge.net/projects/pcre/files/pcre/8.32/
+    License text: third_party_licenses/pcre-LICENCE.txt (pcre-8.32/LICENCE from pcre-8.32.tar.gz)
 
 Bundled in cryptography 43.0.3 (_rust.abi3.so):
 
@@ -222,9 +235,15 @@ Bundled in cryptography 43.0.3 (_rust.abi3.so):
 
 Bundled in cffi (_cffi_backend):
 
-1. libffi
+cffi is an unpinned transitive dependency (observed at cffi 2.1.0 on
+python:3.12-slim) whose official Linux wheels (cffi 2.1.0 and 2.1.1) statically
+link libffi 3.4.6.
+
+1. libffi 3.4.6 (statically linked in cffi 2.1.0 / 2.1.1 Linux wheels)
    License: MIT
-   Source:  https://github.com/libffi/libffi
+   Source:  https://github.com/libffi/libffi/tree/v3.4.6
+   Build reference: https://github.com/python-cffi/cffi/blob/v2.1.0/.github/workflows/ci.yaml
+   License text: third_party_licenses/libffi-LICENSE.txt (LICENSE at tag v3.4.6)
 
 Weak-copyleft source availability notes
 ---------------------------------------
@@ -245,7 +264,8 @@ psycopg and psycopg-binary (LGPL-3.0-only):
 
 libkeyutils 1.5.8 (LGPL-2.0-or-later, bundled in psycopg_binary.libs/):
   Source code is available from tag v1.5.8 of:
-    https://git.kernel.org/pub/scm/linux/kernel/git/dhowells/keyutils.git
+    https://git.kernel.org/pub/scm/linux/kernel/git/dhowells/keyutils.git/tree/?h=v1.5.8
+    (Git clone URL: https://git.kernel.org/pub/scm/linux/kernel/git/dhowells/keyutils.git, tag v1.5.8)
   The LGPL-2.1 license text, a later version this license permits, is present in the container base image at
   /usr/share/common-licenses/LGPL-2.1.
 
