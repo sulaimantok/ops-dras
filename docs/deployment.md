@@ -1,5 +1,21 @@
 # Deployment and Operations
 
+## Requirements
+
+| | Minimum | Recommended |
+| --- | --- | --- |
+| vCPU | 2 | 4 |
+| RAM | 2 GB | 4 GB |
+| Disk | 10 GB free | 20 GB+ |
+| OS | Linux with Docker Engine 24+ | same |
+| Architecture | amd64 or arm64 | same |
+| Network | Outbound HTTPS to Keystone/Cinder; inbound port `8080` or TLS proxy | Restrict inbound CIDRs and use HTTPS |
+
+OpenStack clusters must be reachable and have Cinder Backup enabled. For
+cross-cluster restore, both clusters must access compatible backup storage.
+The configured OpenStack user or Application Credential needs volume and
+backup permissions.
+
 ## Run with Docker Compose
 
 ops-dras ships two Compose files:
@@ -10,6 +26,10 @@ ops-dras ships two Compose files:
   source-based deployments.
 
 ### Quick start with GHCR
+
+To run without cloning the repository, download the two files from the
+[README quick start](../README.md#quick-start) and use `sh init_env.sh` in place
+of `sh scripts/init_env.sh` below.
 
 Generate `.env` without requiring Python on the host:
 
@@ -34,12 +54,24 @@ not `latest`). Override the tag via `OPS_DRAS_IMAGE_TAG` in `.env` and
 optionally override the host port via `OPS_DRAS_PORT`. The published port binds
 to `127.0.0.1` only, and PostgreSQL exposes no host port.
 
+Sign in at `http://localhost:8080` using `DEFAULT_ADMIN_USERNAME` (`admin`) and
+`DEFAULT_ADMIN_PASSWORD` from `.env`:
+
+- Add OpenStack clusters from **Clusters**.
+- Use **Protection** to create backups or restore recovery points.
+- Use **Volumes** for inventory and native quick actions.
+- Use **Tasks** to monitor operations.
+
 Check readiness and stop the stack:
 
 ```bash
 curl -fsS http://127.0.0.1:8080/readyz
 docker compose -f docker-compose.quickstart.yml down
 ```
+
+Readiness returns HTTP 200 with `"status":"ready"` and `"database":"ok"`. Add
+`-v` to `down` only if you also want to delete the local PostgreSQL and app data
+volumes.
 
 To upgrade to a newer published version, confirm the tag exists on GHCR, update
 `OPS_DRAS_IMAGE_TAG=<new-version>` in `.env`, and recreate the containers:

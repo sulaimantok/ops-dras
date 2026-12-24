@@ -1,28 +1,76 @@
-# ops-dras
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+    <img src="docs/images/logo-light.svg" alt="ops-dras" width="420">
+  </picture>
+</p>
 
-OpenStack Disaster Recovery as a Service portal for orchestrating Cinder
-volume backups and restores across one or more OpenStack clusters.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/sulaimantok/ops-dras" alt="License: Apache-2.0"></a>
+  <a href="https://github.com/sulaimantok/ops-dras/releases/latest"><img src="https://img.shields.io/github/v/release/sulaimantok/ops-dras" alt="Latest release"></a>
+  <a href="https://github.com/sulaimantok/ops-dras/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/sulaimantok/ops-dras/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status on main"></a>
+  <img src="https://img.shields.io/badge/python-3.12-3776AB?logo=python&amp;logoColor=white" alt="Python 3.12">
+  <a href="https://github.com/sulaimantok/ops-dras/pkgs/container/ops-dras"><img src="https://img.shields.io/badge/image-amd64%20%7C%20arm64-555555?logo=docker&amp;logoColor=white" alt="Container image for amd64 and arm64"></a>
+</p>
+
+<p align="center">
+  <b>A self-hosted web portal that backs up OpenStack Cinder volumes and restores them to the same cluster or another one.</b>
+</p>
+
+<p align="center">
+  <img src="docs/images/demo.gif" alt="Demo: on the Protection page, pick the db-primary backup from region-a, choose region-b as the destination, overwrite the db-standby volume by typing its name, then follow the restore on the Tasks page until it succeeds" width="840">
+</p>
+
+<p align="center">
+  <sub>The real app, running against a mock OpenStack API with made-up data. Real restores take longer.</sub>
+</p>
+
+## Why ops-dras
+
+Cinder can already back up a volume and restore it on another cluster. Doing it
+by hand means exporting a backup record from one cluster, importing it into the
+other, starting the restore, and checking until it finishes.
+
+ops-dras does those steps from one page and keeps a record of each run:
+
+- **One place for every cluster.** Pick a volume in one cluster and a
+  destination in another. No switching between credential files.
+- **Success means finished.** A restore is marked `succeeded` only after Cinder
+  reports both the volume and the backup as available. If the result is unclear,
+  Tasks shows `Result unknown` and names what to check in OpenStack.
+- **Work survives a restart.** Tasks are stored in PostgreSQL. After a worker
+  restart, an accepted restore goes back to being monitored.
+
+## Features
+
+- **Backups:** Automatic by default, which uses incremental when a parent backup
+  exists and full when it does not. You can also choose Full or Incremental.
+- **Restores:** start from the Protection page. Pick a recovery point, then a
+  destination: the same cluster or another one, a new volume or an existing one.
+- **Overwrite checks:** to replace an existing volume, you type its name. The
+  volume must be available, and it is refused if it is known to be smaller than
+  the backup.
+- **Recovery points:** search by volume or backup ID and filter by cluster. The
+  ones on the current page are checked against the source Cinder. Deleted backups
+  stay listed but cannot be restored. If a cluster cannot be reached, its backups
+  are marked `Not checked`.
+- **Tasks:** separate tabs for what needs attention, what is in progress, and
+  what has finished. Queued tasks can be cancelled, temporary errors are retried,
+  and a second identical task is blocked while the first is active.
+- **Clusters:** sign in with a password or an Application Credential. Cluster
+  secrets are encrypted in the database.
+- **Access:** admin, operator, and viewer roles, CSRF protection, and an audit
+  log.
 
 ## High-level design
 
-ops-dras separates interactive requests from long-running OpenStack
-operations. The Flask web application validates access and stores a task in
-PostgreSQL; a dedicated worker claims that task and calls Keystone/Cinder.
+The web app checks access and saves a task. A separate worker picks the task up
+and calls OpenStack, so a long backup never blocks the page.
 
-```mermaid
-flowchart LR
-    operator[Operator / Browser]
-    web[Flask / Gunicorn Web<br/>Auth, RBAC, CSRF, UI]
-    database[(PostgreSQL 16<br/>Users, clusters, tasks, audit log)]
-    worker[Persistent Worker<br/>Retry and task stages]
-    openstack[OpenStack Cluster<br/>Keystone + Cinder]
-
-    operator -->|HTTP| web
-    web <-->|Configuration and task records| database
-    worker <-->|Claim and update tasks| database
-    web -->|Inventory and connection checks| openstack
-    worker -->|Backup and restore APIs| openstack
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/architecture-dark.svg">
+  <img src="docs/diagrams/architecture-light.svg" alt="Architecture: the operator's browser talks to the web app over HTTP. The web app and the worker share PostgreSQL. The web app reads inventory from OpenStack and runs checks there, and the worker runs backups and restores through Keystone and Cinder.">
+</picture>
 
 | Component | Responsibility |
 | --- | --- |
@@ -31,70 +79,24 @@ flowchart LR
 | Worker | Claims queued jobs, executes backup/restore stages, retries transient failures, and records results |
 | OpenStack | Keystone authentication and Cinder volume/backup operations |
 
-## About the application
-
-ops-dras provides:
-
-- Multi-cluster OpenStack configuration with password or Application Credential authentication.
-- Native Cinder volume inventory and quick backup actions.
-- Full, Incremental, and Automatic backup modes.
-- Same-cluster and cross-cluster volume restore.
-- Protection workflow for creating backups and restoring verified recovery points.
-- Tasks workflow for queue progress, errors, cancellation, and history.
-- Encrypted cluster secrets, RBAC, CSRF protection, audit logging, retry, and idempotency.
-
-Cross-cluster restore transfers backup metadata, not backup payload data. The
-source and destination Cinder services must access a compatible or shared
-backup backend.
-
-### Operations dashboard
-
-The dashboard summarizes registered clusters, active tasks, successful and
-failed operations, and recent backup/restore activity.
-
-![ops-dras operations dashboard showing cluster and task summaries](docs/images/dashboard.png)
-
-## Requirements
-
-| | Minimum | Recommended |
-| --- | --- | --- |
-| vCPU | 2 | 4 |
-| RAM | 2 GB | 4 GB |
-| Disk | 10 GB free | 20 GB+ |
-| OS | Linux with Docker Engine 24+ | same |
-| Architecture | amd64 or arm64 | same |
-| Network | Outbound HTTPS to Keystone/Cinder; inbound port `8080` or TLS proxy | Restrict inbound CIDRs and use HTTPS |
-
-OpenStack clusters must be reachable and have Cinder Backup enabled. For
-cross-cluster restore, both clusters must access compatible backup storage.
-The configured OpenStack user or Application Credential needs volume and
-backup permissions.
+See [Operations and Protection](docs/operations.md) for the backup and restore
+flows step by step.
 
 ## Quick start
 
-This quick start runs the published GHCR image on `localhost` only
-(`127.0.0.1:8080`). Network or remote access requires HTTPS in front of the
-portal.
+You need Docker with Compose. This runs the published image on
+`127.0.0.1:8080`, reachable only from the same machine.
 
-1. Download the quick-start Compose file and secret generator:
+1. Download the Compose file and the secret generator, then create `.env`:
 
    ```bash
    mkdir ops-dras && cd ops-dras
    curl -fsSLO https://raw.githubusercontent.com/sulaimantok/ops-dras/main/docker-compose.quickstart.yml
    curl -fsSLO https://raw.githubusercontent.com/sulaimantok/ops-dras/main/scripts/init_env.sh
-   ```
-
-2. Create `.env` with random secrets (no Python required on the host):
-
-   ```bash
    sh init_env.sh
    ```
 
-   `init_env.sh` uses `openssl` (falling back to `/dev/urandom`), writes `.env`
-   with mode `0600`, refuses to overwrite an existing `.env`, and prints no
-   secret values.
-
-3. Start PostgreSQL, the web app, and the worker:
+2. Start PostgreSQL, the web app, and the worker:
 
    ```bash
    docker compose -f docker-compose.quickstart.yml up -d
@@ -104,51 +106,45 @@ portal.
    `OPS_DRAS_IMAGE_TAG` (not `latest`). The app runs `alembic upgrade head`
    before Gunicorn starts.
 
-4. Sign in at `http://localhost:8080` using `DEFAULT_ADMIN_USERNAME` (`admin`)
-   and `DEFAULT_ADMIN_PASSWORD` from `.env`:
+   The pictures and features on this page come from `main`, so the release this
+   quick start installs may be older and lack some of them.
 
-   - Add OpenStack clusters from **Clusters**.
-   - Use **Protection** to create backups or restore recovery points.
-   - Use **Volumes** for inventory and native quick actions.
-   - Use **Tasks** to monitor operations.
+3. Open `http://localhost:8080` and sign in as `admin` with
+   `DEFAULT_ADMIN_PASSWORD` from `.env`.
 
-   `SESSION_COOKIE_SECURE` defaults to `1`. Current browsers accept this cookie
-   on `localhost`. If login returns `400 "Invalid or missing CSRF token"` (for
-   example, in older Safari versions), set `SESSION_COOKIE_SECURE=0` in `.env`
-   for localhost-only testing and recreate the stack with
-   `docker compose -f docker-compose.quickstart.yml up -d`. For remote or
-   network access, put ops-dras behind HTTPS and keep
-   `SESSION_COOKIE_SECURE=1`.
+4. Add a cluster under **Clusters**, then create a backup under **Protection**.
 
-5. Check readiness:
+[Deployment and Operations](docs/deployment.md) covers health checks, stopping,
+upgrading, login problems on `localhost`, HTTPS, and building from source.
 
-   ```bash
-   curl -fsS http://127.0.0.1:8080/readyz
-   ```
+## Requirements
 
-   Expect HTTP 200 with `"status":"ready"` and `"database":"ok"`.
+- Linux with Docker Engine 24 or newer, on amd64 or arm64.
+- At least 2 vCPU, 2 GB RAM, and 10 GB of free disk.
+- OpenStack clusters that this host can reach, with **Cinder Backup enabled**.
+- An OpenStack user or Application Credential with volume and backup
+  permissions.
+- HTTPS in front of the portal for any access beyond `localhost`.
 
-6. Stop the stack:
+Recommended sizes and network rules are in
+[Deployment and Operations](docs/deployment.md#requirements).
 
-   ```bash
-   docker compose -f docker-compose.quickstart.yml down
-   ```
+## Known limits
 
-   Add `-v` only if you also want to delete the local PostgreSQL and app data
-   volumes.
-
-7. Upgrade to a newer published image version:
-
-   Check published image tags on GitHub Releases or GHCR, update
-   `OPS_DRAS_IMAGE_TAG=<new-version>` in `.env`, then pull and recreate:
-
-   ```bash
-   docker compose -f docker-compose.quickstart.yml pull
-   docker compose -f docker-compose.quickstart.yml up -d
-   ```
-
-To build and run from source during development, use `docker-compose.yml`
-(`docker compose up --build`); see [Deployment and Operations](docs/deployment.md).
+- **One worker only.** It runs one task at a time, so a long restore holds the
+  queue for up to `RESTORE_POLL_TIMEOUT` (2 hours by default). Running a second
+  worker is unsafe.
+- **Cinder Backup is required.** ops-dras calls the Cinder backup API and has no
+  storage of its own.
+- **Restoring to another cluster needs shared backup storage.** Only the backup
+  record is transferred, not the data. Both Cinder services must use the same or
+  a compatible backup backend.
+- **Volumes only.** It does not recover whole VMs, and it does not pause
+  applications before backing up an attached volume.
+- **Backups start by hand.** There are no schedules, retention rules, or failure
+  alerts yet.
+- **Tested against a mocked OpenStack API.** Try a full backup and restore in
+  your own lab before you depend on it.
 
 ## Documentation
 
@@ -158,6 +154,25 @@ To build and run from source during development, use `docker-compose.yml`
 - [Repository Structure](docs/repository-structure.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Contribution Guide](docs/CONTRIBUTING.md)
+
+## Roadmap
+
+None of this is available yet:
+
+- **v0.3.0:** backup schedules, retention, failure alerts, permanent private CA
+  support, and an HTTPS deployment template.
+- **v0.4.0:** recovery of whole boot-from-volume VMs and simple timed recovery
+  drills.
+
+The [full roadmap](docs/ROADMAP.md) lists what comes after that and what is on
+hold.
+
+## Contributing
+
+Bug reports and pull requests are welcome. Start with the
+[Contribution Guide](docs/CONTRIBUTING.md) for local setup, tests, and commit
+style. Reports from people running ops-dras in an OpenStack lab are especially
+useful right now.
 
 Runtime data such as `.env`, PostgreSQL backups, local databases, caches, and
 OpenTofu deployment state are intentionally excluded from the repository.

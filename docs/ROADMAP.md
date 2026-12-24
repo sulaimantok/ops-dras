@@ -21,24 +21,10 @@ Merged on `main` after `v0.2.1`:
 
 ## Planned Architecture Through v0.4.0
 
-```mermaid
-flowchart LR
-    operator[Operator / Browser]
-    web[Flask / Gunicorn Web]
-    db[(PostgreSQL 16<br/>users, clusters, tasks,<br/>audit log<br/>planned: schedules, VM DR)]
-    worker[Persistent Queue Worker]
-    cinder[OpenStack Cluster<br/>Keystone + Cinder]
-    vm[OpenStack Nova + Neutron<br/>VM metadata, ports, security groups]
-    notify[Failure Notifications<br/>Webhook, Slack, email]
-
-    operator -->|HTTP| web
-    web <--> db
-    worker <--> db
-    web -->|Inventory and connection checks| cinder
-    worker -->|Current: volume backup and restore| cinder
-    worker -.->|Planned v0.4.0: VM recovery| vm
-    worker -.->|Planned v0.3.0: failure alerts| notify
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="diagrams/roadmap-architecture-dark.svg">
+  <img src="diagrams/roadmap-architecture-light.svg" alt="Planned architecture: today the web app and worker share PostgreSQL and talk to Keystone and Cinder. Dashed boxes show planned work: failure alerts by webhook, Slack, or email in v0.3.0, and VM recovery through Nova and Neutron in v0.4.0. PostgreSQL will also store schedules and VM recovery data.">
+</picture>
 
 Solid arrows show functionality that exists today. Dashed arrows show planned OpenStack work for `v0.3.0` and `v0.4.0`.
 

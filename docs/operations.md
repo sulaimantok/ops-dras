@@ -4,7 +4,7 @@
 
 ```text
 Volumes     Cinder inventory and native quick backup action
-Protection Create backups and restore verified recovery points
+Protection  Create backups and restore recovery points
 Tasks       Queue progress, results, errors, cancellation, and history
 ```
 
@@ -35,6 +35,13 @@ to stream `/volumes/detail`. On failure, Protection shows a plain error message,
 collapsible technical details, and a `Try again` control instead of leaving an
 empty picker. Late responses for a previously selected cluster are ignored.
 
+## Operations dashboard
+
+The dashboard summarizes registered clusters, active tasks, successful and
+failed operations, and recent backup/restore activity.
+
+![ops-dras operations dashboard showing cluster and task summaries](images/dashboard.png)
+
 ## Volume inventory
 
 The Volumes page provides the native Cinder inventory and a quick backup action
@@ -46,67 +53,43 @@ bootability, then choose a backup mode.
 ## Protection workspace
 
 The Protection page is the primary workspace for creating backups and
-restoring verified recovery points. Backup creation and recovery are presented
-as separate full-width operations so large inventories remain readable.
+restoring recovery points. The Restore tab shows the recovery points next to a
+Restore plan panel, and the Back up tab lists the volumes of one cluster.
 
-![Protection workspace with create backup and restore volume sections](images/protections.png)
+![Protection page on the Restore tab: a list of recovery points and a Restore plan that overwrites the db-standby volume after its name is typed](images/protections.png)
 
 ## Backup and restore details
 
-Detailed Mermaid flows and the incremental backup behavior are documented in
+Flow diagrams and the incremental backup behavior are documented in
 the sections below. Cross-cluster restore transfers backup metadata, not
 backup payload data; source and destination Cinder services must access a
 compatible/shared backup backend.
 
 ### Backup flow
 
-```mermaid
-flowchart TD
-    start[Select volume] --> validate[Validate cluster and mode]
-    validate --> queue[Enqueue PostgreSQL task]
-    queue --> claim[Worker claims task]
-    claim --> mode{Backup mode}
-    mode -->|Full| full[Create full backup]
-    mode -->|Incremental or Automatic| lookup[Find available parent]
-    lookup --> found{Parent found?}
-    found -->|Yes| incremental[Create incremental backup]
-    found -->|No, Automatic| full
-    found -->|No, Incremental| fail[Fail task]
-    full --> poll[Poll Cinder status]
-    incremental --> poll
-    poll --> result[Record result and audit event]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="diagrams/backup-flow-dark.svg">
+  <img src="diagrams/backup-flow-light.svg" alt="Backup flow: the operator selects a volume, with Automatic as the default mode, ops-dras validates and queues the task, and the worker claims it. Full mode creates a full backup. Incremental and Automatic look for an available parent: if there is one, an incremental backup is created; if not, Automatic creates a full backup and Incremental fails. The worker then polls Cinder and records the result.">
+</picture>
 
 ### Restore flow
 
-```mermaid
-flowchart TD
-    select[Select recovery point] --> verify[Verify against source Cinder]
-    verify --> destination[Choose destination]
-    destination --> queue[Enqueue PostgreSQL task]
-    queue --> claim[Worker claims task]
-    claim --> resumed{restore_requested_at set?}
-    resumed -->|Yes| poll[Poll volume and backup status<br/>waiting_restore]
-    resumed -->|No| same{Same cluster?}
-    same -->|Yes| direct[POST restore directly]
-    same -->|No| destbkp{dest_backup_id set?}
-    destbkp -->|No| export[Export source record]
-    export --> import[Import destination record]
-    import --> restore[POST restore destination backup]
-    destbkp -->|Yes| restore
-    direct -->|Transient error before accepted| pre_retry[Retry task with backoff<br/>consumes TASK_MAX_ATTEMPTS]
-    restore -->|Transient error before accepted| pre_retry
-    pre_retry --> queue
-    direct --> persist[Persist dest_volume_id and<br/>restore_requested_at]
-    restore --> persist
-    persist --> poll
-    poll -->|Retryable poll error<br/>within RESTORE_POLL_TIMEOUT| poll_backoff[Wait with backoff<br/>does not consume attempts]
-    poll_backoff --> poll
-    poll --> outcome{Final status}
-    outcome -->|Volume and backup available| succeed[Mark succeeded and log<br/>restore.succeeded]
-    outcome -->|Volume in-use, backup missing, ambiguous,<br/>non-retryable API error, or timeout| unverified[Mark status=failed, stage=unverified<br/>log task.unverified for operator check]
-    outcome -->|Explicit Cinder failure status| fail[Mark failed and log<br/>task.failed]
-```
+The restore runs in two parts. The first ends when Cinder accepts the restore
+request. The second watches Cinder until the result is known.
+
+#### Part 1: request the restore
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="diagrams/restore-request-dark.svg">
+  <img src="diagrams/restore-request-light.svg" alt="Restore request: the operator picks a recovery point in Protection, ops-dras checks it in the source Cinder, and the operator chooses a destination cluster and target_mode. A new volume goes straight to the queue. For an existing volume, the operator types its name, and ops-dras checks that the ID is confirmed and the volume is available and large enough. If not, the request is rejected and the operator returns to Protection. The worker then claims the queued task. If restore_requested_at is already set, the worker goes straight to monitoring. Otherwise it restores the source backup directly on the same cluster, or exports and imports the backup record first for another cluster unless dest_backup_id is already set. A temporary error before Cinder accepts goes back to the queue and uses an attempt. After acceptance, restore_requested_at and dest_volume_id are saved and monitoring starts.">
+</picture>
+
+#### Part 2: monitor until finished
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="diagrams/restore-monitoring-dark.svg">
+  <img src="diagrams/restore-monitoring-light.svg" alt="Restore monitoring: the worker polls the destination volume and backup in stage waiting_restore. It waits and polls again while Cinder is still restoring, and waits with backoff after a temporary error without using an attempt. The task ends as succeeded when volume and backup are both available, as Result unknown (stage=unverified) when the result is unclear, or as failed when Cinder reports an explicit failure. When the result is unknown, the operator checks OpenStack before retrying.">
+</picture>
 
 Before Cinder accepts a restore request (`restore_requested_at` is still null),
 transient failures during export, import, or `POST /backups/{id}/restore` use
@@ -250,7 +233,7 @@ database-backed counts that work without JavaScript. Legacy query parameters
   downgrading drops the nullable `dest_volume_name` column (older rows fall back
   to displaying `dest_volume_id`).
 
-![Task monitoring page showing backup and restore task cards](images/tasks.png)
+![Tasks page overview: one failed backup needs attention, one restore is in progress, and finished tasks are listed in a table](images/tasks.png)
 
 ### Incremental backup behavior
 

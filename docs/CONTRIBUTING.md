@@ -141,6 +141,38 @@ from app.version import __version__
 Release Please updates `app/version.py`; hard-coded expectations will cause a
 release Pull Request to fail after a version bump.
 
+## Change the UI
+
+Read [DESIGN.md](../DESIGN.md) before changing a page. It lists the colors,
+components, and wording the UI uses.
+
+## Update a diagram
+
+Diagrams live in `docs/diagrams/`. Each has an editable source,
+`NAME.excalidraw`, and two exports, `NAME-light.svg` and `NAME-dark.svg`.
+
+1. Open [excalidraw.com](https://excalidraw.com), choose **Open**, and pick the
+   `.excalidraw` file. Your drawing stays in the browser.
+2. Edit it. Keep the hand-drawn font (Excalifont) and the color meanings below.
+3. Save it over the same `.excalidraw` file.
+4. Choose **Export image** with **Background** and **Embed scene** off. Export
+   SVG once with **Dark mode** off as `NAME-light.svg` and once with it on as
+   `NAME-dark.svg`. The export embeds the font.
+5. Update the `alt` text next to the image when the meaning changes, then check
+   the page in both GitHub themes.
+
+| Color | Meaning |
+| --- | --- |
+| Gray | A person |
+| Blue | ops-dras, or GitHub Actions in the release flow |
+| Purple | The database |
+| Orange | OpenStack |
+| Green | Success, or a published result |
+| Red | Failure, or something to check |
+
+A dashed outline or arrow means planned work. Use made-up names in diagrams and
+screenshots, never real cluster names, addresses, or IDs.
+
 ## Review changes before committing
 
 ```bash

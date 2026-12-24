@@ -6,6 +6,8 @@ migrations/                   Alembic database migrations
 scripts/                      init_env.sh (.env generator), PostgreSQL backup, and legacy SQLite migration
 docker/                       Dockerfile and entrypoint
 tests/                        Unit and integration tests
+docs/                         Guides, screenshots, and diagrams (not copied into the container image)
+docs/diagrams/                Excalidraw sources and exported light/dark SVG files
 worker.py                     Persistent database queue worker entrypoint
 wsgi.py                       Gunicorn/Flask entrypoint
 config.py                     Environment-backed application configuration
