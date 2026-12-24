@@ -25,7 +25,7 @@ def test_authenticated_pages_render(client):
 
 
 @patch("app.routes.protection.OpenStackClient")
-def test_protection_hides_backups_deleted_from_cinder(openstack_client, client):
+def test_protection_marks_deleted_cinder_backup_not_found_without_restore(openstack_client, client):
     token = csrf_token(client)
     client.post("/login", data={"username": "admin", "password": "test-password", "csrf_token": token})
     with client.application.app_context():
@@ -43,7 +43,9 @@ def test_protection_hides_backups_deleted_from_cinder(openstack_client, client):
     response = client.get("/protection")
 
     assert response.status_code == 200
-    assert b"deleted-backup" not in response.data
+    assert b"deleted-backup" in response.data
+    assert b"Not found" in response.data
+    assert f'action="/backups/{task_id}/restore"'.encode() not in response.data
 
 
 @patch("app.routes.protection.OpenStackClient")

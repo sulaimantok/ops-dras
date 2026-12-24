@@ -8,10 +8,18 @@ Protection Create backups and restore verified recovery points
 Tasks       Queue progress, results, errors, cancellation, and history
 ```
 
-Protection supports Full, Incremental, and Automatic backup modes. Recovery
-points are checked against `GET /backups/{backup_id}` in source Cinder whenever
-the page loads. Backups deleted in OpenStack or no longer `available` are not
-offered for restore, while their local task history remains visible in Tasks.
+Protection supports Full, Incremental, and Automatic backup modes. Search
+(with literal `%` and `_`), source-cluster filtering, and pagination run in
+the database across all succeeded backup tasks. Only the recovery points shown
+on the current page are checked against `GET /backups/{backup_id}` in source
+Cinder, bounded per cluster by `RECOVERY_CHECK_TIMEOUT` (default `5` seconds)
+across connect, read, and authentication with no retries or re-auth on the same
+request. If a cluster cannot be reached, its remaining points on that page are
+marked `Not checked` with one warning naming the failed cluster; those points
+remain restorable with an unverified notice, while healthy clusters are still
+checked. Backups returning `404` (`Not found`) or a status other than
+`available` remain visible in the list without a Restore button so totals and
+page numbers stay accurate.
 
 ## Volume inventory
 
@@ -147,14 +155,24 @@ accepted so the operator should check OpenStack.
 
 - Volume search works by name or ID without a page reload.
 - The volume table has bounded scrolling and a sticky header.
-- Recovery points support search by volume name, volume ID, or backup ID.
-- Recovery points support source-cluster filtering and pagination.
+- Recovery points support database-backed search by volume name, volume ID, or
+  backup ID (treating `%` and `_` literally).
+- Recovery points support source-cluster filtering and pagination across all
+  succeeded backups, checking only the current page against source Cinder
+  under `RECOVERY_CHECK_TIMEOUT`.
+- Restores are started from Protection rather than Tasks; Tasks links directly
+  to the backup ID on Protection. Overwriting an existing volume requires
+  exact `dest_volume_id` confirmation (`confirm_overwrite_volume_id`), checked
+  on the server before contacting OpenStack and recorded in the audit log.
 
 ## Task monitoring
 
 The Tasks page separates operation monitoring from resource selection. It
 shows task type, route, stage, result, timestamps, backup IDs, error detail,
-and permitted actions such as cancellation or history deletion.
+and permitted actions such as cancellation, linking succeeded backups to
+Protection, or deleting non-recovery history entries. Succeeded backup tasks
+cannot be deleted from Tasks (in the UI or via direct `POST`) because they
+back the recovery-point list in Protection.
 
 ![Task monitoring page showing backup and restore task cards](images/tasks.png)
 

@@ -1,5 +1,4 @@
-// Poll /api/tasks and refresh status/message cells in place so backup and
-// restore progress shows up without a full page reload.
+// Poll /api/tasks and refresh task cards in place without reloading.
 (function () {
   const list = document.getElementById("tasks-table");
   if (!list) return;
@@ -20,7 +19,11 @@
 
       const statusCell = card.querySelector(".task-status");
       if (statusCell) {
-        statusCell.innerHTML = `<span class="badge badge-${t.status}">${t.status}</span>`;
+        const badge = document.createElement("span");
+        const safeStatus = String(t.status || "").replace(/[^a-z0-9_-]/gi, "");
+        badge.className = `badge badge-${safeStatus}`;
+        badge.textContent = t.status || "";
+        statusCell.replaceChildren(badge);
       }
       const stageBadge = card.querySelector(".badge-stage");
       if (stageBadge) stageBadge.textContent = t.stage || t.status;
@@ -30,17 +33,21 @@
         messageCell.title = t.message || "";
       }
 
-      const restoreForm = card.querySelector('form[action*="restore"]');
-      if (restoreForm) {
-        const enabled = t.status === "succeeded";
-        restoreForm.querySelectorAll("button, select").forEach((el) => {
-          el.disabled = !enabled;
-        });
+      const cancelForm = card.querySelector('.task-cancel-form, form[action$="/cancel"]');
+      if (cancelForm && (t.status !== "queued" || Boolean(t.restore_requested_at))) {
+        cancelForm.remove();
       }
 
-      const deleteBtn = card.querySelector(".task-delete-form button");
-      if (deleteBtn) {
-        deleteBtn.disabled = t.status === "queued" || t.status === "running";
+      const deleteForm = card.querySelector(".task-delete-form");
+      if (deleteForm) {
+        if (t.task_type === "backup" && t.status === "succeeded") {
+          deleteForm.remove();
+        } else {
+          const deleteBtn = deleteForm.querySelector("button");
+          if (deleteBtn) {
+            deleteBtn.disabled = t.status === "queued" || t.status === "running";
+          }
+        }
       }
     });
   }

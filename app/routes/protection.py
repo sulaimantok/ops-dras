@@ -1,3 +1,5 @@
+import time
+
 from flask import Blueprint, current_app, render_template, request
 
 from app import db
@@ -28,25 +30,20 @@ def index():
     recovery_cluster_id = request.args.get("recovery_cluster_id", type=int)
     recovery_page = max(1, request.args.get("recovery_page", 1, type=int))
     recovery_per_page = 10
-    restore_candidates = _available_recovery_points(clusters)
-    if recovery_query:
-        needle = recovery_query.lower()
-        restore_candidates = [
-            task for task in restore_candidates
-            if needle in (task.get("volume_name") or "").lower()
-            or needle in (task.get("volume_id") or "").lower()
-            or needle in (task.get("source_backup_id") or "").lower()
-        ]
-    if recovery_cluster_id:
-        restore_candidates = [
-            task for task in restore_candidates
-            if task.get("source_cluster_id") == recovery_cluster_id
-        ]
-    recovery_total = len(restore_candidates)
+    recovery_total = db.count_recovery_points(
+        search=recovery_query or None,
+        cluster_id=recovery_cluster_id,
+    )
     recovery_pages = max(1, (recovery_total + recovery_per_page - 1) // recovery_per_page)
     recovery_page = min(recovery_page, recovery_pages)
     recovery_start = (recovery_page - 1) * recovery_per_page
-    restore_candidates = restore_candidates[recovery_start:recovery_start + recovery_per_page]
+    page_tasks = db.list_recovery_points(
+        limit=recovery_per_page,
+        offset=recovery_start,
+        search=recovery_query or None,
+        cluster_id=recovery_cluster_id,
+    )
+    restore_candidates, unreachable_clusters = _check_recovery_points(page_tasks, clusters)
     return render_template(
         "protection.html",
         clusters=clusters,
@@ -54,6 +51,7 @@ def index():
         volumes=volumes,
         error=error,
         restore_candidates=restore_candidates,
+        unreachable_clusters=unreachable_clusters,
         recovery_filters={"q": recovery_query, "cluster_id": recovery_cluster_id},
         recovery_page=recovery_page,
         recovery_pages=recovery_pages,
@@ -61,32 +59,77 @@ def index():
     )
 
 
-def _available_recovery_points(clusters):
-    """Return successful local backups that still exist in source Cinder."""
+def _mark_not_checked(task, cluster_name):
+    task["live_status"] = "not_checked"
+    task["live_label"] = "Not checked"
+    task["live_note"] = (
+        f"Status not verified: source cluster {cluster_name} could not be reached. "
+        "Restore is still allowed, but verify this backup in OpenStack."
+    )
+    task["can_restore"] = True
+
+
+def _check_recovery_points(page_tasks, clusters):
+    """Check only the current page of backups against source Cinder."""
+    recovery_timeout = max(0.1, float(current_app.config.get("RECOVERY_CHECK_TIMEOUT", 5)))
     cluster_by_id = {cluster["id"]: cluster for cluster in clusters}
     clients = {}
+    failed_clusters = set()
+    unreachable_clusters = []
     candidates = []
-    for task in db.list_tasks(limit=100, status="succeeded", task_type="backup"):
+
+    for task in page_tasks:
         backup_id = task.get("source_backup_id")
         cluster = cluster_by_id.get(task.get("source_cluster_id"))
         if not backup_id or not cluster:
             continue
+        if cluster["id"] in failed_clusters:
+            _mark_not_checked(task, cluster["name"])
+            candidates.append(task)
+            continue
         try:
-            client = clients.setdefault(
-                cluster["id"],
-                OpenStackClient(cluster, timeout=current_app.config["OPENSTACK_TIMEOUT"]),
-            )
+            client = clients.get(cluster["id"])
+            if client is None:
+                # Share one deadline per cluster so auth and checks cannot stack retries.
+                client = OpenStackClient(
+                    cluster,
+                    timeout=recovery_timeout,
+                    deadline=time.monotonic() + recovery_timeout,
+                    retry_on_401=False,
+                )
+                clients[cluster["id"]] = client
             backup = client.get_backup(backup_id)
         except OpenStackError as exc:
             if exc.http_status == 404:
-                continue
-            current_app.logger.warning("Unable to reconcile backup %s: %s", backup_id, exc)
-            task["live_status"] = "unverified"
+                task["live_status"] = "not_found"
+                task["live_label"] = "Not found"
+                task["live_note"] = "Backup was not found in OpenStack (404). Restore is unavailable."
+                task["can_restore"] = False
+            else:
+                current_app.logger.warning("Unable to reconcile backup %s on %s: %s", backup_id, cluster["name"], exc)
+                failed_clusters.add(cluster["id"])
+                if cluster["name"] not in unreachable_clusters:
+                    unreachable_clusters.append(cluster["name"])
+                _mark_not_checked(task, cluster["name"])
             candidates.append(task)
             continue
-        if backup.get("status") != "available":
-            continue
-        task["live_status"] = backup["status"]
-        task["live_backup"] = backup
+
+        status = backup.get("status")
+        if status == "available":
+            task["live_status"] = "available"
+            task["live_label"] = "available"
+            task["live_note"] = ""
+            task["live_backup"] = backup
+            task["can_restore"] = True
+        else:
+            status_label = status or "unavailable"
+            task["live_status"] = status_label
+            task["live_label"] = status_label
+            task["live_note"] = (
+                f"Backup status in OpenStack is '{status_label}'. Only 'available' backups can be restored."
+            )
+            task["live_backup"] = backup
+            task["can_restore"] = False
         candidates.append(task)
-    return candidates
+
+    return candidates, unreachable_clusters

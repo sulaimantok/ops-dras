@@ -602,3 +602,62 @@ def test_wait_for_restore_status_backup_deleting_or_deleted_when_volume_availabl
     assert "already accepted" in message.lower()
     assert "OpenStack" in message
     assert "failed" not in message.lower()
+
+
+@patch("app.services.openstack.time.monotonic")
+@patch("app.services.openstack.requests.request")
+@patch("app.services.openstack.requests.post")
+def test_client_deadline_splits_connect_and_read_timeouts(post, request, monotonic):
+    now = [100.0]
+    monotonic.side_effect = lambda: now[0]
+
+    def fake_post(*args, **kwargs):
+        now[0] += 1.5
+        return _auth_ok_resp("tok-1")
+
+    post.side_effect = fake_post
+    request.return_value = _http_resp(
+        200,
+        "https://cinder.example/v3/project-id/backups/bkp-1",
+        payload={"backup": {"id": "bkp-1", "status": "available"}},
+    )
+
+    client = OpenStackClient(config(), timeout=5, deadline=105.0, retry_on_401=False)
+    backup = client.get_backup("bkp-1")
+
+    assert backup["status"] == "available"
+    auth_timeout = post.call_args.kwargs["timeout"]
+    assert isinstance(auth_timeout, tuple) and len(auth_timeout) == 2
+    assert sum(auth_timeout) <= 5.001
+
+    cinder_timeout = request.call_args.kwargs["timeout"]
+    assert isinstance(cinder_timeout, tuple) and len(cinder_timeout) == 2
+    assert sum(cinder_timeout) <= 3.501
+
+
+@patch("app.services.openstack.time.monotonic")
+@patch("app.services.openstack.requests.post")
+def test_client_deadline_expired_raises_without_http_call(post, monotonic):
+    monotonic.return_value = 200.0
+    client = OpenStackClient(config(), timeout=5, deadline=199.0, retry_on_401=False)
+
+    with pytest.raises(OpenStackError) as error:
+        client.authenticate()
+
+    assert error.value.code == "timeout"
+    post.assert_not_called()
+
+
+@patch("app.services.openstack.requests.request")
+@patch("app.services.openstack.requests.post")
+def test_client_retry_on_401_false_does_not_reauthenticate(post, request):
+    post.return_value = _auth_ok_resp("tok-1")
+    request.return_value = _http_resp(401, "https://cinder.example/v3/project-id/backups/bkp-1", text="expired")
+
+    client = OpenStackClient(config(), timeout=5, retry_on_401=False)
+    with pytest.raises(OpenStackError) as error:
+        client.get_backup("bkp-1")
+
+    assert error.value.http_status == 401
+    assert post.call_count == 1
+    assert request.call_count == 1
