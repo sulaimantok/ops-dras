@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
-    <img src="docs/images/logo-light.svg" alt="ops-dras" width="420">
-  </picture>
+  <img src="docs/images/logo.svg" alt="ops-dras" width="420">
 </p>
 
 <p align="center">
@@ -67,10 +64,7 @@ ops-dras does those steps from one page and keeps a record of each run:
 The web app checks access and saves a task. A separate worker picks the task up
 and calls OpenStack, so a long backup never blocks the page.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/architecture-dark.svg">
-  <img src="docs/diagrams/architecture-light.svg" alt="Architecture: the operator's browser talks to the web app over HTTP. The web app and the worker share PostgreSQL. The web app reads inventory from OpenStack and runs checks there, and the worker runs backups and restores through Keystone and Cinder.">
-</picture>
+<img src="docs/diagrams/architecture.svg" alt="Architecture: the operator's browser talks to the web app over HTTP. The web app and the worker share PostgreSQL. The web app reads inventory from OpenStack and runs checks there, and the worker runs backups and restores through Keystone and Cinder.">
 
 | Component | Responsibility |
 | --- | --- |

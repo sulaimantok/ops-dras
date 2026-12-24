@@ -149,15 +149,15 @@ components, and wording the UI uses.
 ## Update a diagram
 
 Diagrams live in `docs/diagrams/`. Each has an editable source,
-`NAME.excalidraw`, and two exports, `NAME-light.svg` and `NAME-dark.svg`.
+`NAME.excalidraw`, and one export, `NAME.svg`, used in both GitHub themes.
 
 1. Open [excalidraw.com](https://excalidraw.com), choose **Open**, and pick the
    `.excalidraw` file. Your drawing stays in the browser.
 2. Edit it. Keep the hand-drawn font (Excalifont) and the color meanings below.
 3. Save it over the same `.excalidraw` file.
-4. Choose **Export image** with **Background** and **Embed scene** off. Export
-   SVG once with **Dark mode** off as `NAME-light.svg` and once with it on as
-   `NAME-dark.svg`. The export embeds the font.
+4. Choose **Export image** with **Background** on and **Dark mode** and **Embed
+   scene** off, then export SVG as `NAME.svg`. The white background keeps the
+   text readable in both themes. The export embeds the font.
 5. Update the `alt` text next to the image when the meaning changes, then check
    the page in both GitHub themes.
 

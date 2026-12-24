@@ -22,10 +22,7 @@ Added from `v0.2.2` to `v0.2.4`:
 
 ## Planned Architecture Through v0.4.0
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="diagrams/roadmap-architecture-dark.svg">
-  <img src="diagrams/roadmap-architecture-light.svg" alt="Planned architecture: today the web app and worker share PostgreSQL and talk to Keystone and Cinder. Dashed boxes show planned work: failure alerts by webhook, Slack, or email in v0.3.0, and VM recovery through Nova and Neutron in v0.4.0. PostgreSQL will also store schedules and VM recovery data.">
-</picture>
+<img src="diagrams/roadmap-architecture.svg" alt="Planned architecture: today the web app and worker share PostgreSQL and talk to Keystone and Cinder. Dashed boxes show planned work: failure alerts by webhook, Slack, or email in v0.3.0, and VM recovery through Nova and Neutron in v0.4.0. PostgreSQL will also store schedules and VM recovery data.">
 
 Solid arrows show functionality that exists today. Dashed arrows show planned OpenStack work for `v0.3.0` and `v0.4.0`.
 
