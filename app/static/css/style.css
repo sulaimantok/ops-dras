@@ -94,6 +94,7 @@ h1 { margin-top: 0; }
 .flash-success { background: rgba(34, 197, 139, 0.15); border: 1px solid var(--accent-2); color: var(--accent-2); }
 .flash-error { background: rgba(239, 90, 111, 0.15); border: 1px solid var(--danger); color: var(--danger); }
 .flash-info { background: rgba(77, 124, 254, 0.15); border: 1px solid var(--accent); color: var(--accent); }
+.flash-warning { background: rgba(224, 168, 62, 0.14); border: 1px solid var(--warn); color: #f3c969; }
 
 .table-scroll { overflow-x: auto; border-radius: 8px; }
 .data-table { width: 100%; border-collapse: collapse; background: var(--panel); border-radius: 8px; overflow: hidden; }
@@ -108,6 +109,8 @@ code { background: var(--panel-2); padding: 2px 6px; border-radius: 4px; font-si
 .badge-creating, .badge-running, .badge-pending, .badge-queued, .badge-restoring { background: rgba(224, 168, 62, 0.18); color: var(--warn); }
 .badge-in-use { background: rgba(77, 124, 254, 0.18); color: var(--accent); }
 .badge-cancelled { background: rgba(138, 146, 170, 0.18); color: var(--muted); }
+.badge-not-checked { background: rgba(224, 168, 62, 0.18); color: #f0be5c; text-transform: none; }
+.badge-not-found { background: rgba(239, 90, 111, 0.18); color: #ff8a99; text-transform: none; }
 .badge-stage, .badge-role { background: rgba(77, 124, 254, 0.15); color: #9bb4ff; }
 
 .btn {
@@ -197,6 +200,7 @@ code { background: var(--panel-2); padding: 2px 6px; border-radius: 4px; font-si
 .recovery-item { border: 1px solid var(--border); border-radius: 7px; padding: 12px; }
 .recovery-main { display: flex; flex-direction: column; gap: 3px; }
 .recovery-meta { display: flex; gap: 6px; margin-top: 8px; }
+.recovery-note { margin: 8px 0 0; }
 .protection-restore-form { margin-top: 12px; flex-wrap: wrap; }
 
 /* --- Clusters: expandable list instead of a grid of always-open cards --- */
@@ -356,6 +360,15 @@ code { background: var(--panel-2); padding: 2px 6px; border-radius: 4px; font-si
 .modal-summary-grid dt { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; margin: 0; }
 .modal-summary-grid dd { margin: 0; font-size: 0.88rem; overflow-wrap: anywhere; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+.modal-notice-warn {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: rgba(224, 168, 62, 0.14);
+  border: 1px solid var(--warn);
+  color: #f3c969;
+  font-size: 0.86rem;
+}
 
 /* --- Cluster Test Results Panel --- */
 .test-result-box {

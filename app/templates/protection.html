@@ -23,7 +23,7 @@
     <div class="local-filter"><label class="sr-only" for="volume-filter">Filter volumes</label><input id="volume-filter" type="search" placeholder="Filter volumes by name or ID..."><span class="muted small"><span id="volume-visible-count">{{ volumes|length }}</span> of {{ volumes|length }} volumes</span></div>
     <div class="table-scroll bounded-table"><table class="data-table protection-table" id="protection-volume-table"><thead><tr><th>Volume</th><th>Size</th><th>State</th><th>Last action</th><th></th></tr></thead><tbody>
       {% for v in volumes %}<tr data-volume-search="{{ (v.name or '')|lower }} {{ v.id|lower }}">
-        <td><strong>{{ v.name or '(unnamed)' }}</strong><small class="table-subtext"><code>{{ v.id[:12] }}...</code>{% if v.bootable %} · bootable{% endif %}</small></td>
+        <td><strong>{{ v.name or '(unnamed)' }}</strong><small class="table-subtext"><code>{{ v.id[:12] }}...</code>{% if v.bootable|string|lower == 'true' %} · bootable{% endif %}</small></td>
         <td>{{ v.size }} GiB</td><td><span class="badge badge-{{ v.status }}">{{ v.status }}</span></td>
         <td class="muted">Use latest available</td>
         <td>{% if session.get('role') in ('admin', 'operator') %}<form method="post" action="{{ url_for('volumes.backup_volume') }}" class="protection-action">
@@ -36,19 +36,32 @@
 
   <section class="operation-panel" aria-labelledby="restore-heading">
     <div class="panel-heading"><div><span class="eyebrow">02 / Recover</span><h2 id="restore-heading">Restore volume</h2></div><span class="panel-mark">RECOVERY POINTS</span></div>
-    <p class="muted small">Recovery points are checked against the source Cinder API whenever this page loads.</p>
+    <p class="muted small">Recovery points on this page are checked against the source Cinder API when the page loads.</p>
     <form method="get" class="filter-bar recovery-filter" aria-label="Recovery point filters">
       {% if selected_cluster %}<input type="hidden" name="cluster_id" value="{{ selected_cluster.id }}">{% endif %}
       <input type="search" name="recovery_q" value="{{ recovery_filters.q }}" placeholder="Search volume or backup ID" aria-label="Search recovery points">
       <select name="recovery_cluster_id" aria-label="Source cluster"><option value="">All source clusters</option>{% for c in clusters %}<option value="{{ c.id }}" {{ 'selected' if recovery_filters.cluster_id == c.id else '' }}>{{ c.name }}</option>{% endfor %}</select>
       <button class="btn btn-secondary" type="submit">Filter</button><a class="btn btn-secondary" href="{{ url_for('protection.index', cluster_id=selected_cluster.id if selected_cluster else None) }}">Reset</a>
     </form>
-    <div class="section-count muted small">{{ recovery_total }} available recovery point{{ '' if recovery_total == 1 else 's' }}</div>
-    {% if not restore_candidates %}<div class="operation-empty">No available recovery points yet. Create a backup first.</div>
+    {% if unreachable_clusters %}
+    <div class="flash flash-warning" role="status">
+      Could not verify recovery points on unreachable cluster{{ '' if unreachable_clusters|length == 1 else 's' }}:
+      <strong>{{ unreachable_clusters|join(', ') }}</strong>.
+      Affected recovery points are marked "Not checked" and can still be restored, but their OpenStack status is unverified.
+    </div>
+    {% endif %}
+    <div class="section-count muted small">{{ recovery_total }} recovery point{{ '' if recovery_total == 1 else 's' }}</div>
+    {% if not restore_candidates %}<div class="operation-empty">{% if recovery_filters.q or recovery_filters.cluster_id %}No recovery points match the current filters.{% else %}No recovery points yet. Create a backup first.{% endif %}</div>
     {% else %}<div class="recovery-list">{% for t in restore_candidates %}<article class="recovery-item">
-      <div class="recovery-main"><strong>{{ t.volume_name or t.volume_id }}</strong><span class="muted small">{{ t.source_cluster_name or 'unknown cluster' }} · {{ t.finished_at or t.updated_at }}</span></div>
-      <div class="recovery-meta"><span class="badge badge-{{ 'available' if t.live_status == 'available' else 'pending' }}">{{ t.live_status }}</span>{% if t.is_incremental %}<span class="badge badge-stage">Incremental</span>{% else %}<span class="badge badge-stage">Full</span>{% endif %}</div>
-      {% if session.get('role') in ('admin', 'operator') %}<form method="post" action="{{ url_for('backups.restore_backup', task_id=t.id) }}" class="restore-form protection-restore-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><select name="dest_cluster_id" required aria-label="Destination cluster for {{ t.volume_name or t.volume_id }}"><option value="">Destination cluster...</option>{% for c in clusters %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select><select name="dest_volume_id" class="restore-volume-select" disabled aria-label="Destination volume"><option value="">Create new volume</option></select><button class="btn btn-secondary" type="submit">Restore</button></form>{% endif %}
+      <div class="recovery-main"><strong>{{ t.volume_name or t.volume_id }}</strong><span class="muted small">{{ t.source_cluster_name or 'unknown cluster' }} · <code>{{ t.source_backup_id }}</code> · {{ t.finished_at or t.updated_at }}</span></div>
+      {% if t.live_status == 'available' %}{% set badge_class = 'badge-available' %}
+      {% elif t.live_status == 'not_checked' %}{% set badge_class = 'badge-not-checked' %}
+      {% elif t.live_status == 'not_found' %}{% set badge_class = 'badge-not-found' %}
+      {% elif 'error' in (t.live_status|lower) or 'delet' in (t.live_status|lower) %}{% set badge_class = 'badge-failed' %}
+      {% else %}{% set badge_class = 'badge-pending' %}{% endif %}
+      <div class="recovery-meta"><span class="badge {{ badge_class }}">{{ t.live_label }}</span>{% if t.is_incremental %}<span class="badge badge-stage">Incremental</span>{% else %}<span class="badge badge-stage">Full</span>{% endif %}</div>
+      {% if t.live_note %}<p class="recovery-note muted small">{{ t.live_note }}</p>{% endif %}
+      {% if t.can_restore and session.get('role') in ('admin', 'operator') %}<form method="post" action="{{ url_for('backups.restore_backup', task_id=t.id) }}" class="restore-form protection-restore-form" data-live-status="{{ t.live_status }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="confirm_overwrite_volume_id" value=""><select name="dest_cluster_id" required aria-label="Destination cluster for {{ t.volume_name or t.volume_id }}"><option value="">Destination cluster...</option>{% for c in clusters %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select><select name="dest_volume_id" class="restore-volume-select" disabled aria-label="Destination volume"><option value="">Create new volume</option></select><button class="btn btn-secondary" type="submit">Restore</button></form>{% endif %}
     </article>{% endfor %}</div>
     {% if recovery_pages > 1 %}<nav class="pagination" aria-label="Recovery point pages">
       {% if recovery_page > 1 %}<a class="btn btn-secondary" href="{{ url_for('protection.index', cluster_id=selected_cluster.id if selected_cluster else None, recovery_q=recovery_filters.q, recovery_cluster_id=recovery_filters.cluster_id, recovery_page=recovery_page-1) }}">Previous</a>{% endif %}
@@ -58,7 +71,7 @@
   </section>
 </div>
 
-<dialog id="restore-confirm-dialog" class="modal-dialog">
+<dialog id="restore-confirm-dialog" class="modal-dialog" aria-labelledby="modal-title">
   <div class="modal-header">
     <h3 id="modal-title">Confirm Volume Restore</h3>
     <button type="button" class="btn btn-secondary" id="modal-close-icon" aria-label="Close dialog">&times;</button>
@@ -73,6 +86,9 @@
       <dt>Target Action</dt>
       <dd id="modal-target-volume">-</dd>
     </dl>
+    <div id="modal-unverified-warning" class="modal-notice-warn" hidden>
+      This recovery point is marked "Not checked" because its source cluster was unreachable. Verify the backup still exists in OpenStack before relying on this restore.
+    </div>
     <div id="modal-overwrite-warning" style="display:none; margin: 14px 0; padding: 12px 14px; border-radius: 6px; background: rgba(239, 90, 111, 0.12); border: 1px solid var(--danger);">
       <strong style="color: var(--danger); display: flex; align-items: center; gap: 6px;">
         <span aria-hidden="true">&#9888;</span> CRITICAL: DATA OVERWRITE WARNING
@@ -99,24 +115,53 @@ if (volumeFilter) volumeFilter.addEventListener('input', () => {
   document.querySelectorAll('#protection-volume-table tbody tr').forEach((row) => { const match = row.dataset.volumeSearch.includes(needle); row.hidden = !match; if (match) visible += 1; });
   document.getElementById('volume-visible-count').textContent = visible;
 });
+
+function resetFormConfirmation(form) {
+  if (!form) return;
+  delete form.dataset.confirmed;
+  const confirmInput = form.querySelector('input[name="confirm_overwrite_volume_id"]');
+  if (confirmInput) confirmInput.value = '';
+}
+
 document.querySelectorAll('.protection-restore-form select[name="dest_cluster_id"]').forEach((select) => select.addEventListener('change', async () => {
-  const form = select.closest('form'); const target = form.querySelector('.restore-volume-select'); target.innerHTML = '<option value="">Create new volume</option>'; target.disabled = true;
+  const form = select.closest('form');
+  const target = form.querySelector('.restore-volume-select');
+  resetFormConfirmation(form);
+  target.innerHTML = '<option value="">Create new volume</option>';
+  target.disabled = true;
   if (!select.value) return;
-  try { const response = await fetch(`/api/clusters/${select.value}/volumes`); if (response.ok) (await response.json()).forEach((v) => { const option = document.createElement('option'); option.value = v.id; option.textContent = `${v.name} (${v.size} GiB, ${v.status})`; target.appendChild(option); }); } finally { target.disabled = false; }
+  try {
+    const response = await fetch(`/api/clusters/${select.value}/volumes`);
+    if (response.ok) (await response.json()).forEach((v) => {
+      const option = document.createElement('option');
+      option.value = v.id;
+      option.textContent = `${v.name} (${v.size} GiB, ${v.status})`;
+      target.appendChild(option);
+    });
+  } finally {
+    target.disabled = false;
+  }
 }));
 
-// Restore confirmation dialog & overwrite protection
+document.querySelectorAll('.protection-restore-form .restore-volume-select').forEach((select) => {
+  select.addEventListener('change', () => {
+    resetFormConfirmation(select.closest('form'));
+  });
+});
+
 const restoreDialog = document.getElementById('restore-confirm-dialog');
 const modalCloseIcon = document.getElementById('modal-close-icon');
 const modalSourceInfo = document.getElementById('modal-source-info');
 const modalDestCluster = document.getElementById('modal-dest-cluster');
 const modalTargetVolume = document.getElementById('modal-target-volume');
+const modalUnverifiedWarning = document.getElementById('modal-unverified-warning');
 const modalOverwriteWarning = document.getElementById('modal-overwrite-warning');
 const modalConfirmCheckbox = document.getElementById('modal-confirm-overwrite-checkbox');
 const modalConfirmBtn = document.getElementById('modal-confirm-btn');
 const modalCancelBtn = document.getElementById('modal-cancel-btn');
 
 let pendingRestoreForm = null;
+let pendingTriggerButton = null;
 
 function closeRestoreDialog() {
   if (restoreDialog) {
@@ -126,35 +171,60 @@ function closeRestoreDialog() {
       restoreDialog.removeAttribute('open');
     }
   }
-  pendingRestoreForm = null;
 }
 
-if (modalCloseIcon) modalCloseIcon.addEventListener('click', closeRestoreDialog);
-if (modalCancelBtn) modalCancelBtn.addEventListener('click', closeRestoreDialog);
+function cancelRestoreDialog() {
+  const trigger = pendingTriggerButton;
+  if (pendingRestoreForm) resetFormConfirmation(pendingRestoreForm);
+  if (modalConfirmCheckbox) modalConfirmCheckbox.checked = false;
+  closeRestoreDialog();
+  pendingRestoreForm = null;
+  pendingTriggerButton = null;
+  if (trigger && typeof trigger.focus === 'function') trigger.focus();
+}
+
+if (modalCloseIcon) modalCloseIcon.addEventListener('click', cancelRestoreDialog);
+if (modalCancelBtn) modalCancelBtn.addEventListener('click', cancelRestoreDialog);
+if (restoreDialog) {
+  restoreDialog.addEventListener('cancel', (e) => {
+    e.preventDefault();
+    cancelRestoreDialog();
+  });
+}
 
 document.querySelectorAll('.protection-restore-form').forEach((form) => {
   form.addEventListener('submit', (e) => {
-    if (form.dataset.confirmed === 'true') {
+    const destVolSelect = form.querySelector('.restore-volume-select');
+    const confirmInput = form.querySelector('input[name="confirm_overwrite_volume_id"]');
+    const destVolValue = destVolSelect ? destVolSelect.value : '';
+    const isConfirmed = form.dataset.confirmed === 'true' && (
+      !destVolValue || (confirmInput && confirmInput.value === destVolValue)
+    );
+    if (isConfirmed) {
       return;
     }
     e.preventDefault();
+    resetFormConfirmation(form);
     const destClusterSelect = form.querySelector('select[name="dest_cluster_id"]');
     if (!destClusterSelect || !destClusterSelect.value) {
       if (destClusterSelect) destClusterSelect.focus();
       return;
     }
     pendingRestoreForm = form;
+    pendingTriggerButton = form.querySelector('button[type="submit"]');
     const article = form.closest('.recovery-item');
     const sourceTitle = article ? article.querySelector('.recovery-main strong').textContent.trim() : 'Source Recovery Point';
     const sourceMeta = article ? article.querySelector('.recovery-main span').textContent.trim() : '';
     const destClusterText = destClusterSelect.options[destClusterSelect.selectedIndex].text;
-    const destVolSelect = form.querySelector('.restore-volume-select');
-    const isExistingVol = Boolean(destVolSelect && destVolSelect.value);
+    const isExistingVol = Boolean(destVolValue);
     const targetVolText = isExistingVol ? destVolSelect.options[destVolSelect.selectedIndex].text : 'Create new volume';
 
     modalSourceInfo.textContent = `${sourceTitle} (${sourceMeta})`;
     modalDestCluster.textContent = destClusterText;
     modalTargetVolume.textContent = targetVolText;
+    if (modalUnverifiedWarning) {
+      modalUnverifiedWarning.hidden = form.dataset.liveStatus !== 'not_checked';
+    }
 
     if (isExistingVol) {
       modalOverwriteWarning.style.display = 'block';
@@ -181,21 +251,42 @@ document.querySelectorAll('.protection-restore-form').forEach((form) => {
 if (modalConfirmCheckbox) {
   modalConfirmCheckbox.addEventListener('change', () => {
     modalConfirmBtn.disabled = !modalConfirmCheckbox.checked;
+    if (!pendingRestoreForm) return;
+    const destVolSelect = pendingRestoreForm.querySelector('.restore-volume-select');
+    const confirmInput = pendingRestoreForm.querySelector('input[name="confirm_overwrite_volume_id"]');
+    if (confirmInput) {
+      confirmInput.value = (modalConfirmCheckbox.checked && destVolSelect) ? destVolSelect.value : '';
+    }
   });
 }
 
 if (modalConfirmBtn) {
   modalConfirmBtn.addEventListener('click', () => {
-    if (pendingRestoreForm) {
-      pendingRestoreForm.dataset.confirmed = 'true';
-      const formToSubmit = pendingRestoreForm;
-      closeRestoreDialog();
-      if (typeof formToSubmit.requestSubmit === 'function') {
-        formToSubmit.requestSubmit();
-      } else {
-        formToSubmit.submit();
-      }
+    if (!pendingRestoreForm) return;
+    const formToSubmit = pendingRestoreForm;
+    const destVolSelect = formToSubmit.querySelector('.restore-volume-select');
+    const confirmInput = formToSubmit.querySelector('input[name="confirm_overwrite_volume_id"]');
+    const isExistingVol = Boolean(destVolSelect && destVolSelect.value);
+    if (isExistingVol && !modalConfirmCheckbox.checked) {
+      modalConfirmBtn.disabled = true;
+      return;
+    }
+    if (confirmInput) {
+      confirmInput.value = isExistingVol ? destVolSelect.value : '';
+    }
+    formToSubmit.dataset.confirmed = 'true';
+    closeRestoreDialog();
+    pendingRestoreForm = null;
+    pendingTriggerButton = null;
+    if (typeof formToSubmit.requestSubmit === 'function') {
+      formToSubmit.requestSubmit();
+    } else {
+      formToSubmit.submit();
     }
   });
 }
+
+window.addEventListener('pageshow', () => {
+  document.querySelectorAll('.protection-restore-form').forEach(resetFormConfirmation);
+});
 </script>{% endblock %}

@@ -25,12 +25,12 @@
       <span class="task-status"><span class="badge badge-{{ t.status }}">{{ t.status }}</span></span>
       <span class="badge badge-stage">{{ t.stage }}</span>
       <span class="task-updated muted" title="Last updated">{{ t.updated_at }}</span>
-      {% if session.get('role') == 'admin' %}<form method="post" action="{{ url_for('backups.delete_task', task_id=t.id) }}" class="task-delete-form">
+      {% if session.get('role') == 'admin' and not (t.task_type == 'backup' and t.status == 'succeeded') %}<form method="post" action="{{ url_for('backups.delete_task', task_id=t.id) }}" class="task-delete-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <button type="submit" class="btn btn-danger btn-xs" {{ 'disabled' if in_progress else '' }}
                 aria-label="Delete task #{{ t.id }} from history"
                 title="{{ 'Wait for the task to finish before deleting' if in_progress else 'Remove this task from history (does not touch the real cluster)' }}"
-                onclick="return confirm('Remove task #{{ t.id }} from history?\n\nThis only clears the record in ops-dras — it does not delete any real backup or volume on the OpenStack cluster.');">
+                onclick="return confirm('Remove task #{{ t.id }} from history?\n\nThis only clears the record in ops-dras; it does not delete any real backup or volume on the OpenStack cluster.');">
           Delete
         </button>
       </form>{% endif %}
@@ -74,28 +74,15 @@
     </details>
 
     {% if t.status == 'queued' and not t.restore_requested_at and session.get('role') in ('admin', 'operator') %}
-    <form method="post" action="{{ url_for('backups.cancel_task', task_id=t.id) }}" class="inline-action">
+    <form method="post" action="{{ url_for('backups.cancel_task', task_id=t.id) }}" class="inline-action task-cancel-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-danger btn-xs" type="submit">Cancel queued task</button>
     </form>
     {% endif %}
 
-    {% if t.task_type == 'backup' and session.get('role') in ('admin', 'operator') %}
-    <form method="post" action="{{ url_for('backups.restore_backup', task_id=t.id) }}" class="restore-form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <select name="dest_cluster_id" class="restore-cluster-select" aria-label="Restore to cluster"
-              {{ 'disabled' if t.status != 'succeeded' else '' }} required>
-        <option value="">Restore to&hellip;</option>
-        {% for c in clusters %}
-          <option value="{{ c.id }}">{{ c.name }}</option>
-        {% endfor %}
-      </select>
-      <select name="dest_volume_id" class="restore-volume-select" aria-label="Restore into volume" disabled>
-        <option value="">Create a New Volume</option>
-      </select>
-      <button type="submit" class="btn btn-secondary" {{ 'disabled' if t.status != 'succeeded' else '' }}>
-        Restore
-      </button>
-    </form>
+    {% if t.task_type == 'backup' and t.status == 'succeeded' and t.source_backup_id and session.get('role') in ('admin', 'operator') %}
+    <div class="inline-action task-restore-action">
+      <a class="btn btn-secondary btn-xs" href="{{ url_for('protection.index', recovery_q=t.source_backup_id) }}">Restore in Protection</a>
+    </div>
     {% endif %}
   </article>
   {% endfor %}
@@ -109,38 +96,4 @@
 {% endblock %}
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/tasks.js') }}"></script>
-<script>
-  // "Select Volume" picker for the destination cluster, same idea as
-  // Horizon's Restore Volume Backup dialog: default to creating a new
-  // volume, or fetch the destination cluster's existing volumes to restore
-  // into one of them instead.
-  document.querySelectorAll(".restore-cluster-select").forEach((clusterSelect) => {
-    clusterSelect.addEventListener("change", async () => {
-      const form = clusterSelect.closest("form");
-      const volumeSelect = form.querySelector(".restore-volume-select");
-      volumeSelect.innerHTML = '<option value="">Create a New Volume</option>';
-      volumeSelect.disabled = true;
-
-      const clusterId = clusterSelect.value;
-      if (!clusterId) return;
-
-      try {
-        const resp = await fetch(`/api/clusters/${clusterId}/volumes`);
-        if (resp.ok) {
-          const volumes = await resp.json();
-          volumes.forEach((v) => {
-            const opt = document.createElement("option");
-            opt.value = v.id;
-            opt.textContent = `${v.name} (${v.size} GiB, ${v.status})`;
-            volumeSelect.appendChild(opt);
-          });
-        }
-      } catch (err) {
-        // network hiccup: leave "Create a New Volume" as the only option
-      } finally {
-        volumeSelect.disabled = false;
-      }
-    });
-  });
-</script>
 {% endblock %}

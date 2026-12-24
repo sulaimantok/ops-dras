@@ -20,9 +20,8 @@ def list_backups():
         limit=per_page, offset=(page - 1) * per_page,
         status=status or None, task_type=task_type or None, search=search or None,
     )
-    clusters = db.list_clusters()
     return render_template(
-        "backups.html", tasks=task_rows, clusters=clusters, page=page,
+        "backups.html", tasks=task_rows, page=page,
         pages=max(1, (total + per_page - 1) // per_page), total=total,
         filters={"status": status, "type": task_type, "q": search},
     )
@@ -48,8 +47,12 @@ def restore_backup(task_id):
 
     # Blank/omitted means "create a new volume" (Cinder's default restore
     # behavior); a value here means "restore into this existing volume".
-    dest_volume_id = request.form.get("dest_volume_id") or None
+    dest_volume_id = (request.form.get("dest_volume_id") or "").strip() or None
     if dest_volume_id:
+        confirm_overwrite_volume_id = request.form.get("confirm_overwrite_volume_id") or ""
+        if confirm_overwrite_volume_id != dest_volume_id:
+            flash("Overwrite confirmation is required and must match the selected destination volume.", "error")
+            return redirect(url_for("backups.list_backups"))
         try:
             volume = OpenStackClient(dest_cluster, timeout=current_app.config["OPENSTACK_TIMEOUT"]).get_volume(dest_volume_id)
         except OpenStackError as exc:
@@ -74,7 +77,11 @@ def restore_backup(task_id):
         max_attempts=current_app.config["TASK_MAX_ATTEMPTS"],
     )
     if created:
-        db.create_audit_log(session.get("username"), "restore.queued", "task", restore_task_id, ip_address=request.remote_addr)
+        audit_details = f"overwrite dest_volume_id={dest_volume_id}" if dest_volume_id else None
+        db.create_audit_log(
+            session.get("username"), "restore.queued", "task", restore_task_id,
+            details=audit_details, ip_address=request.remote_addr,
+        )
         flash(f"Restore to {dest_cluster['name']} queued (task #{restore_task_id})", "success")
     else:
         flash(f"An equivalent restore task already exists (task #{restore_task_id})", "info")
@@ -93,7 +100,26 @@ def delete_task(task_id):
         flash("Can't delete a task while it's still in progress", "error")
         return redirect(url_for("backups.list_backups"))
 
-    db.delete_task(task_id)
+    if task["task_type"] == "backup" and task["status"] == "succeeded":
+        flash(
+            "Cannot delete a succeeded backup task because it is required as a recovery point in Protection.",
+            "error",
+        )
+        return redirect(url_for("backups.list_backups"))
+
+    if not db.delete_task(task_id):
+        current = db.get_task(task_id)
+        if current and current["task_type"] == "backup" and current["status"] == "succeeded":
+            flash(
+                "Cannot delete a succeeded backup task because it is required as a recovery point in Protection.",
+                "error",
+            )
+        elif current and current["status"] in ("queued", "running"):
+            flash("Can't delete a task while it's still in progress", "error")
+        else:
+            flash("Task not found", "error")
+        return redirect(url_for("backups.list_backups"))
+
     db.create_audit_log(session.get("username"), "task.deleted", "task", task_id, ip_address=request.remote_addr)
     flash(f"Task #{task_id} removed from history", "success")
     return redirect(url_for("backups.list_backups"))
