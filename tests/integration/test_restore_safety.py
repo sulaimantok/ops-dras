@@ -56,13 +56,15 @@ def _create_user_client(app, username, role, password="long-test-password"):
     return c
 
 
+@patch("app.routes.protection.OpenStackClient")
 @patch("app.routes.backups.OpenStackClient")
-def test_restore_overwrite_without_confirmation_rejected_before_openstack(openstack_client, client):
+def test_restore_overwrite_without_confirmation_rejected_before_openstack(openstack_client, prot_client, client):
     _login(client)
     with client.application.app_context():
         cluster_id = _create_cluster("prod")
         backup_task_id = _create_succeeded_backup(cluster_id, "db-main")
 
+    prot_client.return_value.get_backup.return_value = {"status": "available"}
     token = _session_csrf_token(client)
     resp = client.post(
         f"/backups/{backup_task_id}/restore",
@@ -71,23 +73,28 @@ def test_restore_overwrite_without_confirmation_rejected_before_openstack(openst
             "dest_cluster_id": str(cluster_id),
             "dest_volume_id": "vol-target",
         },
-        follow_redirects=True,
+        follow_redirects=False,
     )
 
-    assert resp.status_code == 200
-    assert b"confirmation" in resp.data.lower()
+    assert resp.status_code == 302
+    assert f"/protection?tab=restore&recovery_q=bkp-db-main&select={backup_task_id}" in resp.headers["Location"]
+    followed = client.get(resp.headers["Location"])
+    assert followed.status_code == 200
+    assert b"confirmation" in followed.data.lower()
     openstack_client.assert_not_called()
     with client.application.app_context():
         assert db.count_tasks(task_type="restore") == 0
 
 
+@patch("app.routes.protection.OpenStackClient")
 @patch("app.routes.backups.OpenStackClient")
-def test_restore_overwrite_with_mismatched_confirmation_rejected_before_openstack(openstack_client, client):
+def test_restore_overwrite_with_mismatched_confirmation_rejected_before_openstack(openstack_client, prot_client, client):
     _login(client)
     with client.application.app_context():
         cluster_id = _create_cluster("prod")
         backup_task_id = _create_succeeded_backup(cluster_id, "db-main")
 
+    prot_client.return_value.get_backup.return_value = {"status": "available"}
     for bad_confirm in ("vol-other", " vol-target "):
         token = _session_csrf_token(client)
         resp = client.post(
@@ -98,10 +105,13 @@ def test_restore_overwrite_with_mismatched_confirmation_rejected_before_openstac
                 "dest_volume_id": "vol-target",
                 "confirm_overwrite_volume_id": bad_confirm,
             },
-            follow_redirects=True,
+            follow_redirects=False,
         )
-        assert resp.status_code == 200
-        assert b"confirmation" in resp.data.lower()
+        assert resp.status_code == 302
+        assert f"/protection?tab=restore&recovery_q=bkp-db-main&select={backup_task_id}" in resp.headers["Location"]
+        followed = client.get(resp.headers["Location"])
+        assert followed.status_code == 200
+        assert b"confirmation" in followed.data.lower()
 
     openstack_client.assert_not_called()
     with client.application.app_context():
@@ -249,10 +259,14 @@ def test_protection_restore_form_includes_empty_overwrite_confirmation_input(ope
     _login(client)
     with client.application.app_context():
         cluster_id = _create_cluster("prod")
-        _create_succeeded_backup(cluster_id, "db-main")
+        task_id = _create_succeeded_backup(cluster_id, "db-main")
 
     openstack_client.return_value.get_backup.return_value = {"status": "available"}
-    resp = client.get("/protection")
+    empty = client.get("/protection")
+    assert empty.status_code == 200
+    assert b'id="restore-plan-form"' not in empty.data
+
+    resp = client.get(f"/protection?select={task_id}")
     assert resp.status_code == 200
     assert b'name="confirm_overwrite_volume_id" value=""' in resp.data
 
@@ -461,7 +475,16 @@ def test_protection_keeps_404_and_non_available_backups_without_restore_button(o
     assert f'action="/backups/{gone_task}/restore"' not in html
     assert f'action="/backups/{del_task}/restore"' not in html
     assert f'action="/backups/{err_task}/restore"' not in html
-    assert len(re.findall(r'action="/backups/\d+/restore"', html)) == 7
+    assert f"select={gone_task}" not in html
+    assert f"select={del_task}" not in html
+    assert f"select={err_task}" not in html
+    assert len(re.findall(r'class="btn btn-secondary select-recovery-btn"', html)) == 7
+    assert re.findall(r'action="/backups/(\d+)/restore"', html) == []
+
+    bad_sel = client.get(f"/protection?select={gone_task}")
+    assert bad_sel.status_code == 200
+    assert b'id="restore-plan-form"' not in bad_sel.data
+    assert b"cannot be restored" in bad_sel.data.lower()
 
 
 def test_delete_succeeded_backup_rejected_by_server_and_hidden_in_ui(app):

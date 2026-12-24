@@ -1,97 +1,58 @@
 {% extends "base.html" %}
+{% import "macros/ui.html" as ui %}
 {% block title %}Tasks - ops-dras{% endblock %}
 {% block content %}
-<h1>Tasks</h1>
-<p class="muted">Monitor queued, running, succeeded, failed, and cancelled protection operations. Start new operations from <a href="{{ url_for('protection.index') }}">Protection</a>.</p>
-
-<form method="get" class="filter-bar" aria-label="Task filters">
-  <input type="search" name="q" value="{{ filters.q }}" placeholder="Search volume or message" aria-label="Search tasks">
-  <select name="type" aria-label="Task type"><option value="">All types</option><option value="backup" {{ 'selected' if filters.type == 'backup' else '' }}>Backup</option><option value="restore" {{ 'selected' if filters.type == 'restore' else '' }}>Restore</option></select>
-  <select name="status" aria-label="Task status"><option value="">All statuses</option>{% for value in ('queued','running','succeeded','failed','cancelled') %}<option value="{{ value }}" {{ 'selected' if filters.status == value else '' }}>{{ value }}</option>{% endfor %}</select>
-  <button class="btn btn-secondary" type="submit">Filter</button><a class="btn btn-secondary" href="{{ url_for('backups.list_backups') }}">Reset</a>
-</form>
-<p class="muted small">{{ total }} matching task{{ '' if total == 1 else 's' }}</p>
-
-{% if not tasks %}
-<p class="muted empty-state">No backup or restore tasks yet — trigger a backup from the Volumes page to get started.</p>
-{% else %}
-<div class="task-list" id="tasks-table">
-  {% for t in tasks %}
-  {% set in_progress = t.status in ('queued', 'running') %}
-  <article class="task-card" data-task-id="{{ t.id }}">
-    <div class="task-card-top">
-      <span class="badge badge-type">{{ t.task_type }}</span>
-      <span class="task-volume">{{ t.volume_name or t.volume_id or 'volume' }}</span>
-      <span class="task-status"><span class="badge badge-{{ t.status }}">{{ t.status }}</span></span>
-      <span class="badge badge-stage">{{ t.stage }}</span>
-      <span class="task-updated muted" title="Last updated">{{ t.updated_at }}</span>
-      {% if session.get('role') == 'admin' and not (t.task_type == 'backup' and t.status == 'succeeded') %}<form method="post" action="{{ url_for('backups.delete_task', task_id=t.id) }}" class="task-delete-form">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button type="submit" class="btn btn-danger btn-xs" {{ 'disabled' if in_progress else '' }}
-                aria-label="Delete task #{{ t.id }} from history"
-                title="{{ 'Wait for the task to finish before deleting' if in_progress else 'Remove this task from history (does not touch the real cluster)' }}"
-                onclick="return confirm('Remove task #{{ t.id }} from history?\n\nThis only clears the record in ops-dras; it does not delete any real backup or volume on the OpenStack cluster.');">
-          Delete
-        </button>
-      </form>{% endif %}
-    </div>
-
-    <div class="task-card-meta">
-      <span class="task-route">
-        {{ t.source_cluster_name or 'unknown cluster' }}
-        {% if t.task_type == 'restore' or t.dest_cluster_name %}<span class="task-route-arrow">&rarr;</span> {{ t.dest_cluster_name or 'unknown cluster' }}{% endif %}
-      </span>
-      {% if t.source_backup_id %}
-      <span class="task-id-chip" title="Source backup ID: {{ t.source_backup_id }}">src <code>{{ t.source_backup_id[:8] }}&hellip;</code></span>
-      {% endif %}
-      {% if t.task_type == 'backup' %}
-      <span class="task-id-chip" title="Requested backup mode: {{ t.backup_mode }}">
-        {{ 'incremental' if t.is_incremental else ('full' if t.is_incremental is not none else t.backup_mode) }}
-      </span>
-      {% endif %}
-      {% if t.dest_backup_id %}
-      <span class="task-id-chip" title="Destination backup ID: {{ t.dest_backup_id }}">dst <code>{{ t.dest_backup_id[:8] }}&hellip;</code></span>
-      {% endif %}
-    </div>
-
-    {% if t.message %}
-    <p class="task-message muted" title="{{ t.message }}">{{ t.message }}</p>
-    {% else %}
-    <p class="task-message muted"></p>
-    {% endif %}
-
-    <details class="task-detail">
-      <summary>Task details and timeline</summary>
-      <dl class="task-detail-grid">
-        <div><dt>Queued</dt><dd>{{ t.created_at }}</dd></div>
-        <div><dt>Started</dt><dd>{{ t.started_at or 'Not started' }}</dd></div>
-        <div><dt>Finished</dt><dd>{{ t.finished_at or 'In progress' }}</dd></div>
-        <div><dt>Attempts</dt><dd>{{ t.attempts }} / {{ t.max_attempts }}</dd></div>
-        {% if t.task_type == 'backup' %}<div><dt>Backup type</dt><dd>{{ 'Incremental' if t.is_incremental else ('Full' if t.is_incremental is not none else t.backup_mode|title) }}</dd></div>{% endif %}
-        {% if t.parent_backup_id %}<div><dt>Parent backup</dt><dd><code>{{ t.parent_backup_id }}</code></dd></div>{% endif %}
-      </dl>
-      {% if t.error_code %}<div class="task-error" role="alert"><strong>{{ t.error_code }}</strong><p>{{ t.error_detail }}</p></div>{% endif %}
-    </details>
-
-    {% if t.status == 'queued' and not t.restore_requested_at and session.get('role') in ('admin', 'operator') %}
-    <form method="post" action="{{ url_for('backups.cancel_task', task_id=t.id) }}" class="inline-action task-cancel-form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-danger btn-xs" type="submit">Cancel queued task</button>
-    </form>
-    {% endif %}
-
-    {% if t.task_type == 'backup' and t.status == 'succeeded' and t.source_backup_id and session.get('role') in ('admin', 'operator') %}
-    <div class="inline-action task-restore-action">
-      <a class="btn btn-secondary btn-xs" href="{{ url_for('protection.index', recovery_q=t.source_backup_id) }}">Restore in Protection</a>
-    </div>
-    {% endif %}
-  </article>
-  {% endfor %}
+<div class="page-head">
+  <h1>Tasks</h1>
+  <p class="muted small live-meta" id="tasks-live-status">Updated {{ updated_time_utc }}, refreshes every 4 seconds</p>
 </div>
-{% if pages > 1 %}<nav class="pagination" aria-label="Task pages">
-  {% if page > 1 %}<a class="btn btn-secondary" href="{{ url_for('backups.list_backups', page=page-1, **filters) }}">Previous</a>{% endif %}
-  <span>Page {{ page }} of {{ pages }}</span>
-  {% if page < pages %}<a class="btn btn-secondary" href="{{ url_for('backups.list_backups', page=page+1, **filters) }}">Next</a>{% endif %}
-</nav>{% endif %}
+
+<div id="tasks-poll-warning" hidden></div>
+
+<div class="tabs" role="navigation" aria-label="Task views">
+  <a href="{{ url_for('backups.list_backups', tab='overview') }}"{% if active_tab == 'overview' %} aria-current="page"{% endif %}>Overview</a>
+  <a href="{{ url_for('backups.list_backups', tab='attention') }}"{% if active_tab == 'attention' %} aria-current="page"{% endif %}>Needs attention (<span id="tab-count-attention">{{ counts.attention }}</span>)</a>
+  <a href="{{ url_for('backups.list_backups', tab='in_progress') }}"{% if active_tab == 'in_progress' %} aria-current="page"{% endif %}>In progress (<span id="tab-count-in-progress">{{ counts.in_progress }}</span>)</a>
+  <a href="{{ url_for('backups.list_backups', tab='finished') }}"{% if active_tab == 'finished' %} aria-current="page"{% endif %}>Finished (<span id="tab-count-finished">{{ counts.finished }}</span>)</a>
+</div>
+
+{% if can_act %}
+  <template hidden id="tasks-csrf"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"></template>
+{% endif %}
+
+{% if active_tab in ('overview', 'attention') %}
+  <section id="tasks-attention-region" aria-label="Needs attention">
+    {% include "partials/tasks_attention.html" %}
+  </section>
+{% endif %}
+
+{% if active_tab in ('overview', 'in_progress') %}
+  <section id="tasks-progress-region" aria-label="In progress">
+    {% include "partials/tasks_progress.html" %}
+  </section>
+{% endif %}
+
+{% if active_tab in ('overview', 'finished') %}
+  <section aria-label="Finished tasks">
+    <div class="tasks-section-head">
+      <h2>Finished</h2>
+    </div>
+    <form method="get" action="{{ url_for('backups.list_backups') }}" class="tasks-filters" aria-label="Finished task filters">
+      <input type="hidden" name="tab" value="{{ active_tab }}">
+      {{ ui.field('tasks-q', 'Find a volume', name='q', type='search', value=filters.q) }}
+      {{ ui.select_field('tasks-type', 'Type', 'type', [('backup', 'Backup'), ('restore', 'Restore')], selected=filters.type, placeholder_option='All types') }}
+      {{ ui.select_field('tasks-result', 'Result', 'result', [('succeeded', 'Succeeded'), ('cancelled', 'Cancelled'), ('failed', 'Failed (superseded)')], selected=filters.result, placeholder_option='All results') }}
+      <div class="protection-filter-actions">
+        {{ ui.button('Filter', variant='secondary', type='submit') }}
+        {% if filters.q or filters.type or filters.result %}
+          {{ ui.button('Reset', variant='secondary', href=url_for('backups.list_backups', tab=active_tab)) }}
+        {% endif %}
+      </div>
+    </form>
+    <div id="tasks-finished-region">
+      {% include "partials/tasks_finished.html" %}
+    </div>
+  </section>
 {% endif %}
 {% endblock %}
 {% block scripts %}

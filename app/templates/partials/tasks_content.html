@@ -1,0 +1,21 @@
+<div id="tasks-fragment-data"
+     data-updated-utc="{{ updated_time_utc }}"
+     data-count-attention="{{ counts.attention }}"
+     data-count-in-progress="{{ counts.in_progress }}"
+     data-count-finished="{{ counts.finished }}">
+  {% if active_tab in ('overview', 'attention') %}
+    <section id="tasks-attention-region" aria-label="Needs attention">
+      {% include "partials/tasks_attention.html" %}
+    </section>
+  {% endif %}
+  {% if active_tab in ('overview', 'in_progress') %}
+    <section id="tasks-progress-region" aria-label="In progress">
+      {% include "partials/tasks_progress.html" %}
+    </section>
+  {% endif %}
+  {% if active_tab in ('overview', 'finished') %}
+    <div id="tasks-finished-region">
+      {% include "partials/tasks_finished.html" %}
+    </div>
+  {% endif %}
+</div>

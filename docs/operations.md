@@ -8,18 +8,32 @@ Protection Create backups and restore verified recovery points
 Tasks       Queue progress, results, errors, cancellation, and history
 ```
 
-Protection supports Full, Incremental, and Automatic backup modes. Search
-(with literal `%` and `_`), source-cluster filtering, and pagination run in
-the database across all succeeded backup tasks. Only the recovery points shown
-on the current page are checked against `GET /backups/{backup_id}` in source
-Cinder, bounded per cluster by `RECOVERY_CHECK_TIMEOUT` (default `5` seconds)
-across connect, read, and authentication with no retries or re-auth on the same
-request. If a cluster cannot be reached, its remaining points on that page are
-marked `Not checked` with one warning naming the failed cluster; those points
-remain restorable with an unverified notice, while healthy clusters are still
-checked. Backups returning `404` (`Not found`) or a status other than
-`available` remain visible in the list without a Restore button so totals and
+Protection uses two URL-backed tabs (`?tab=restore` and `?tab=backup`) that work
+without JavaScript. Both Protection and Volumes default to the `Automatic`
+backup mode, and timestamps across the UI render in UTC via the shared `fmt_utc`
+filter (`DD Mon HH:MM UTC` for the current UTC year, or `DD Mon YYYY HH:MM UTC`
+for other years). Search (with literal `%` and `_`), source-cluster filtering,
+and pagination run in the database across all succeeded backup tasks. Only the
+recovery points shown on the current page are checked against
+`GET /backups/{backup_id}` in source Cinder, bounded per cluster by
+`RECOVERY_CHECK_TIMEOUT` (default `5` seconds) across connect, read, and
+authentication with no retries or re-auth on the same request. If a cluster
+fails verification, its remaining points on that page are marked `Not checked`
+with one warning showing the actual failure reason (authentication rejected,
+temporary Cinder error, or cluster unreachable) and a `Check again` link; those
+points remain restorable with an unverified notice, while healthy clusters are
+still checked. Backups returning `404` (`Not found`) or a status other than
+`available` remain visible in the list without a restore action so totals and
 page numbers stay accurate.
+
+Interactive volume lists (the Back up tab and `GET /api/clusters/<id>/volumes`)
+use `VOLUME_LIST_TIMEOUT` (default `12` seconds) with Keystone authentication
+capped by `min(RECOVERY_CHECK_TIMEOUT, VOLUME_LIST_TIMEOUT)` and no automatic
+`401` retry. Unreachable clusters fail within the connect/auth budget (2 seconds
+connect, 5 seconds auth), while healthy large clusters keep the remaining budget
+to stream `/volumes/detail`. On failure, Protection shows a plain error message,
+collapsible technical details, and a `Try again` control instead of leaving an
+empty picker. Late responses for a previously selected cluster are ignored.
 
 ## Volume inventory
 
@@ -153,26 +167,88 @@ accepted so the operator should check OpenStack.
 
 ### Protection at scale
 
-- Volume search works by name or ID without a page reload.
-- The volume table has bounded scrolling and a sticky header.
+- The Protection Restore tab pairs the recovery-point list with a Restore plan
+  panel. Nothing is auto-selected: until the operator selects a recovery point,
+  the panel shows guidance only (with no form or submit button) and stays below
+  the list on narrow screens. If `?select=` references a missing or unavailable
+  backup, Protection states that clearly instead of falling back to another
+  row.
+- When more than one cluster is configured, the destination cluster starts
+  unselected. Existing destination volumes also start unselected (`Select a
+  volume`), and the overwrite warning box appears only after a volume is
+  chosen (with and without JavaScript). Selecting a different recovery point or
+  destination cluster resets the target back to `A new volume` and clears any
+  overwrite confirmation.
+- On `POST /backups/<id>/restore`, mismatched `target_mode` combinations (`new`
+  with a `dest_volume_id`, or `existing` without a `dest_volume_id`) are
+  rejected before contacting OpenStack. Requests that omit `target_mode` keep
+  existing behavior. All restore rejections redirect back to Protection with
+  both `recovery_q` (the source backup ID) and `select` so the same recovery
+  point stays visible and selected even beyond page 1.
+- When restoring to an existing volume, the source backup size comes from the
+  Cinder backup response. Destination volumes that are not `available` or are
+  smaller than the known backup size are hidden with a readable reason. The
+  server also rejects undersized overwrites when both sizes are known; when
+  either size is unknown, the UI notes it and the server queues with a warning.
+- Overwriting an existing volume displays the volume's last succeeded backup
+  from the ops-dras database (or `None found in ops-dras`). Operators type the
+  volume name (or the volume ID when unnamed or duplicated on that cluster) to
+  enable the button; without JavaScript, the form asks directly for the volume
+  ID. The server continues to require exact `confirm_overwrite_volume_id ==
+  dest_volume_id` before contacting OpenStack and records it in the audit log.
+  When restoring to an existing volume, the restore task stores the target
+  volume name in `dest_volume_name` (or `dest_volume_id` when the volume is
+  unnamed) so Tasks reliably displays `overwriting <name>`.
+- On the Back up tab, per-row `Queue backup` buttons use the `secondary` style,
+  volume search works by name or ID without a page reload, and full volume names
+  wrap instead of being truncated.
 - Recovery points support database-backed search by volume name, volume ID, or
   backup ID (treating `%` and `_` literally).
 - Recovery points support source-cluster filtering and pagination across all
   succeeded backups, checking only the current page against source Cinder
   under `RECOVERY_CHECK_TIMEOUT`.
 - Restores are started from Protection rather than Tasks; Tasks links directly
-  to the backup ID on Protection. Overwriting an existing volume requires
-  exact `dest_volume_id` confirmation (`confirm_overwrite_volume_id`), checked
-  on the server before contacting OpenStack and recorded in the audit log.
+  to the backup ID on Protection with both `recovery_q` and `select`.
 
 ## Task monitoring
 
-The Tasks page separates operation monitoring from resource selection. It
-shows task type, route, stage, result, timestamps, backup IDs, error detail,
-and permitted actions such as cancellation, linking succeeded backups to
-Protection, or deleting non-recovery history entries. Succeeded backup tasks
-cannot be deleted from Tasks (in the UI or via direct `POST`) because they
-back the recovery-point list in Protection.
+The Tasks page (`/backups`) separates operation monitoring into four URL-backed
+tabs (`Overview`, `Needs attention`, `In progress`, and `Finished`) with
+database-backed counts that work without JavaScript. Legacy query parameters
+(`status`, `type`, `q`) continue to route to the matching view.
+
+- **Needs attention** lists failed tasks and uncertain restores (`Result
+  unknown`, stored as `stage=unverified`). A failed backup moves automatically
+  to **Finished** as `Failed (superseded)` once a newer succeeded backup exists
+  for the same volume and source cluster; failed and unverified restores never
+  move out on their own.
+- **Result unknown** restores name the destination volume to inspect in
+  OpenStack (or, when no destination volume has been recorded yet, ask the
+  operator to look for a newly created volume on the destination cluster), warn
+  against retrying blindly, show the full operator message, and keep technical
+  identifiers (`dest_volume_id`, `stage`, `error_code`, `attempts`, and
+  `error_detail`) inside `<details>`.
+- **In progress** shows real worker stages as an `<ol>` progress list without
+  invented steps: backup (4 steps), same-cluster restore (4 steps), and
+  cross-cluster restore (6 steps). Overwrite restores display
+  `overwriting <dest_volume_name>` (for legacy rows without `dest_volume_name`,
+  `overwriting` appears only when an intact non-`:new` idempotency key remains;
+  otherwise Tasks displays the neutral `volume <ID>`).
+- **Finished** presents a compact table with volume search, type/result filters,
+  pagination, elapsed duration (`Took`), and empty search feedback (`No matching
+  tasks.`).
+- Live refresh polls `GET /backups/fragment` every 4 seconds and replaces only
+  changed server-rendered task regions while preserving filter inputs, open
+  `<details>`, and active keyboard focus. Polling pauses when the browser tab
+  is hidden, refreshes immediately on return, shows an alert with the last
+  updated timestamp when refreshes fail, and stops with a sign-in link on HTTP
+  `401` session expiry. `GET /api/tasks` remains available as JSON.
+- Roles remain unchanged: `Cancel task` is available to `admin` and `operator`
+  before OpenStack accepts a restore, `Delete` is `admin`-only, and succeeded
+  backup tasks cannot be deleted because they back Protection recovery points.
+- Before running `alembic downgrade` below revision `20261224_05`, note that
+  downgrading drops the nullable `dest_volume_name` column (older rows fall back
+  to displaying `dest_volume_id`).
 
 ![Task monitoring page showing backup and restore task cards](images/tasks.png)
 

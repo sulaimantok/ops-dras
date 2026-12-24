@@ -17,6 +17,29 @@ document.addEventListener("submit", (event) => {
   });
 });
 
+// Mobile navigation disclosure toggle with Escape close.
+(function () {
+  const toggle = document.querySelector(".nav-toggle");
+  const header = document.querySelector(".topbar");
+  if (!toggle || !header) return;
+
+  function setOpen(open) {
+    header.classList.toggle("open", open);
+    toggle.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+
+  toggle.addEventListener("click", () => {
+    setOpen(!header.classList.contains("open"));
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && header.classList.contains("open")) {
+      setOpen(false);
+      toggle.focus();
+    }
+  });
+})();
+
 // Restore controls when returning via browser history (bfcache).
 window.addEventListener("pageshow", () => {
   document.querySelectorAll('form[data-submitting="true"]').forEach((form) => {

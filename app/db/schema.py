@@ -44,6 +44,7 @@ tasks = Table(
     Column("parent_backup_id", String(255)),
     Column("dest_backup_id", String(255)),
     Column("dest_volume_id", String(255)),
+    Column("dest_volume_name", String(255)),
     Column("restore_requested_at", DateTime),
     Column("source_cluster_id", Integer, ForeignKey("clusters.id", ondelete="SET NULL")),
     Column("dest_cluster_id", Integer, ForeignKey("clusters.id", ondelete="SET NULL")),

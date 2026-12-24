@@ -1,8 +1,11 @@
+import time
+
 from flask import Blueprint, jsonify, current_app, request, session
 
 from app import db
+from app.formatting import format_utc
 from app.security.auth import login_required, roles_required
-from app.services.openstack import OpenStackClient, OpenStackError
+from app.services.openstack import OpenStackClient, OpenStackError, friendly_cluster_error, parse_size_gib
 from app.version import __version__
 
 bp = Blueprint("api", __name__)
@@ -61,24 +64,47 @@ def tasks_status():
 @bp.route("/api/clusters/<int:cluster_id>/volumes")
 @login_required
 def cluster_volumes(cluster_id):
-    """Used by the restore form to populate "restore into an existing
-    volume" as an alternative to the default "create a new volume"."""
+    """Used by the restore plan to populate existing destination volumes."""
     cfg = db.get_cluster(cluster_id)
     if not cfg:
         return jsonify({"error": "cluster not found"}), 404
 
+    volume_timeout = max(0.1, float(current_app.config.get("VOLUME_LIST_TIMEOUT", 12)))
+    auth_timeout = min(volume_timeout, max(0.1, float(current_app.config.get("RECOVERY_CHECK_TIMEOUT", 5))))
     try:
-        client = OpenStackClient(cfg, timeout=current_app.config["OPENSTACK_TIMEOUT"])
+        client = OpenStackClient(
+            cfg,
+            timeout=volume_timeout,
+            deadline=time.monotonic() + volume_timeout,
+            auth_timeout=auth_timeout,
+            retry_on_401=False,
+        )
         volumes = client.list_volumes()
     except OpenStackError as exc:
-        return jsonify({"error": str(exc)}), 502
+        summary, detail = friendly_cluster_error(cfg["name"], exc)
+        return jsonify({"error": summary, "detail": detail, "code": exc.code}), 502
 
-    return jsonify([
-        {
-            "id": v.get("id"),
-            "name": v.get("name") or v.get("id"),
-            "size": v.get("size"),
+    latest_map = db.latest_backups_for_volumes(cluster_id, [v.get("id") for v in volumes])
+    result = []
+    for v in volumes:
+        vol_id = v.get("id")
+        raw_name = (v.get("name") or "").strip()
+        lb = latest_map.get(vol_id)
+        if lb:
+            if lb["is_incremental"] is None:
+                lb_type = (lb["backup_mode"] or "full").title()
+            else:
+                lb_type = "Incremental" if lb["is_incremental"] else "Full"
+        else:
+            lb_type = None
+        result.append({
+            "id": vol_id,
+            "name": raw_name or vol_id,
+            "raw_name": raw_name,
+            "size": parse_size_gib(v),
             "status": v.get("status"),
-        }
-        for v in volumes
-    ])
+            "last_backup_at": format_utc(lb["finished_at"] or lb["updated_at"]) if lb else None,
+            "last_backup_id": lb["source_backup_id"] if lb else None,
+            "last_backup_type": lb_type,
+        })
+    return jsonify(result)

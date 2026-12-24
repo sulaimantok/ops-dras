@@ -29,6 +29,7 @@ class Config:
 
     OPENSTACK_TIMEOUT = int(os.environ.get("OPENSTACK_TIMEOUT", "30"))
     RECOVERY_CHECK_TIMEOUT = float(os.environ.get("RECOVERY_CHECK_TIMEOUT", "5"))
+    VOLUME_LIST_TIMEOUT = float(os.environ.get("VOLUME_LIST_TIMEOUT", "12"))
     BACKUP_POLL_INTERVAL = int(os.environ.get("BACKUP_POLL_INTERVAL", "5"))
     BACKUP_POLL_TIMEOUT = int(os.environ.get("BACKUP_POLL_TIMEOUT", "1800"))
     RESTORE_POLL_TIMEOUT = int(os.environ.get("RESTORE_POLL_TIMEOUT", "7200"))

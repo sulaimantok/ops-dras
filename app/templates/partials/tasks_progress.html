@@ -1,0 +1,78 @@
+{% import "macros/ui.html" as ui %}
+<div class="tasks-section-head">
+  <h2>In progress</h2>
+  {% if active_tab == 'overview' and counts.in_progress > progress_tasks|length %}
+    <a class="small" href="{{ url_for('backups.list_backups', tab='in_progress') }}">View all {{ counts.in_progress }}</a>
+  {% endif %}
+</div>
+{% if not progress_tasks %}
+  {% if active_tab == 'in_progress' and (filters.q or filters.type or filters.status) %}
+    {{ ui.empty_state('No matching tasks in progress.', action_label='Clear filters', action_href=url_for('backups.list_backups', tab='in_progress')) }}
+  {% else %}
+    <p class="muted tasks-none">No tasks are queued or running right now.</p>
+  {% endif %}
+{% else %}
+  <div class="att">
+    {% for t in progress_tasks %}
+      {% set vol_label = t.volume_name or t.volume_id or 'volume' %}
+      <article class="task-row" data-task-id="{{ t.id }}" data-stage="{{ t.stage }}">
+        <div class="task-state">
+          {{ ui.status(t.progress_label, tone='wait' if t.status == 'running' or t.restore_requested_at else 'muted') }}
+          <p class="muted small">
+            {% if t.started_at %}Started {{ t.started_at|fmt_utc }}{% else %}Since {{ t.created_at|fmt_utc }}{% endif %}
+          </p>
+        </div>
+
+        <div class="task-body">
+          <p>
+            <span class="name">{{ 'Restore' if t.task_type == 'restore' else 'Back up' }} {{ vol_label }}</span>
+            <span class="muted">
+              {% if t.task_type == 'restore' %}
+                from {{ t.source_cluster_name or 'unknown cluster' }} to {{ t.dest_cluster_name or 'unknown cluster' }}{% if t.is_overwrite and t.dest_volume_label %}, overwriting {{ t.dest_volume_label }}{% elif t.dest_volume_label %}, volume {{ t.dest_volume_label }}{% endif %}
+              {% else %}
+                on {{ t.source_cluster_name or 'unknown cluster' }}{% if t.backup_mode %}, {{ t.backup_mode }} type{% endif %}
+              {% endif %}
+            </span>
+          </p>
+
+          {% if t.show_steps and t.steps %}
+            <ol class="steps" aria-label="Progress for task {{ t.id }}">
+              {% for step in t.steps %}
+                <li class="{% if step.state == 'done' %}d{% elif step.state == 'current' %}n{% endif %}"{% if step.state == 'current' %} aria-current="step"{% endif %}>{{ step.label }}</li>
+              {% endfor %}
+            </ol>
+          {% endif %}
+
+          {% if t.message and t.message|lower != 'queued' %}
+            <p class="muted small task-live-msg">{{ t.message }}</p>
+          {% endif %}
+          <span class="sr-only">stage {{ t.stage }}</span>
+        </div>
+
+        <div class="task-acts">
+          {% if t.status == 'queued' and not t.restore_requested_at and can_act %}
+            <form method="post" action="{{ url_for('backups.cancel_task', task_id=t.id) }}" class="task-cancel-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input type="hidden" name="tab" value="{{ active_tab }}">
+              <button type="submit" class="btn btn-secondary" data-focus-key="cancel-{{ t.id }}">Cancel task</button>
+            </form>
+          {% elif t.status == 'running' or t.restore_requested_at %}
+            <span class="muted small">Cannot be cancelled now</span>
+          {% endif %}
+        </div>
+      </article>
+    {% endfor %}
+  </div>
+
+  {% if active_tab == 'in_progress' and progress_pages > 1 %}
+    <nav class="pagination" aria-label="In progress pages">
+      {% if page > 1 %}
+        {{ ui.button('Previous', variant='secondary', href=url_for('backups.list_backups', tab='in_progress', page=page - 1, q=filters.q or None, type=filters.type or None, status=filters.status or None)) }}
+      {% endif %}
+      <span class="muted small">Page {{ page }} of {{ progress_pages }}</span>
+      {% if page < progress_pages %}
+        {{ ui.button('Next', variant='secondary', href=url_for('backups.list_backups', tab='in_progress', page=page + 1, q=filters.q or None, type=filters.type or None, status=filters.status or None)) }}
+      {% endif %}
+    </nav>
+  {% endif %}
+{% endif %}

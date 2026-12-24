@@ -661,3 +661,47 @@ def test_client_retry_on_401_false_does_not_reauthenticate(post, request):
     assert error.value.http_status == 401
     assert post.call_count == 1
     assert request.call_count == 1
+
+
+@patch("app.services.openstack.time.monotonic")
+@patch("app.services.openstack.requests.request")
+@patch("app.services.openstack.requests.post")
+def test_client_auth_timeout_caps_keystone_separately_from_volume_deadline(post, request, monotonic):
+    now = [100.0]
+    monotonic.side_effect = lambda: now[0]
+
+    def fake_post(*args, **kwargs):
+        now[0] += 0.5
+        return _auth_ok_resp("tok-1")
+
+    post.side_effect = fake_post
+    request.return_value = _http_resp(
+        200,
+        "https://cinder.example/v3/project-id/volumes/detail",
+        payload={"volumes": []},
+    )
+
+    client = OpenStackClient(config(), timeout=12, deadline=112.0, auth_timeout=5, retry_on_401=False)
+    assert client.list_volumes() == []
+
+    auth_timeout = post.call_args.kwargs["timeout"]
+    assert isinstance(auth_timeout, tuple) and len(auth_timeout) == 2
+    assert auth_timeout[0] <= 2.0
+    assert sum(auth_timeout) <= 5.001
+
+    cinder_timeout = request.call_args.kwargs["timeout"]
+    assert isinstance(cinder_timeout, tuple) and len(cinder_timeout) == 2
+    assert sum(cinder_timeout) > 11.0
+    assert sum(cinder_timeout) <= 11.501
+
+
+@patch("app.services.openstack.requests.post")
+def test_client_auth_timeout_without_deadline_applies_to_authenticate(post):
+    post.return_value = _auth_ok_resp("tok-1")
+
+    client = OpenStackClient(config(), timeout=30, auth_timeout=4, retry_on_401=False)
+    client.authenticate()
+
+    auth_timeout = post.call_args.kwargs["timeout"]
+    assert isinstance(auth_timeout, tuple) and len(auth_timeout) == 2
+    assert sum(auth_timeout) <= 4.001
