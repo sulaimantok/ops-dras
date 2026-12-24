@@ -1,6 +1,6 @@
 # ops-dras Roadmap
 
-`ops-dras` is an OpenStack disaster recovery portal (`v0.2.2`) built with Python 3.12, Flask, Gunicorn, SQLAlchemy, Alembic, PostgreSQL 16, and a persistent queue worker. Near-term releases focus exclusively on OpenStack backup, recovery, and lab validation rather than multi-platform expansion.
+`ops-dras` is an OpenStack disaster recovery portal (`v0.2.4`) built with Python 3.12, Flask, Gunicorn, SQLAlchemy, Alembic, PostgreSQL 16, and a persistent queue worker. Near-term releases focus exclusively on OpenStack backup, recovery, and lab validation rather than multi-platform expansion.
 
 ## MVP Goal and Validation Target
 
@@ -9,35 +9,23 @@
 
 ## Current Baseline
 
-Version `v0.2.2` supports multi-cluster OpenStack configuration (password or Application Credential authentication), Full/Incremental/Automatic Cinder volume backups, same-cluster and cross-cluster volume restores (`export_record -> import_record -> restore` over a shared or compatible backup backend), encrypted cluster secrets, RBAC, CSRF protection, audit logging, retry backoff, and duplicate protection for active tasks.
+Version `v0.2.4` supports multi-cluster OpenStack configuration (password or Application Credential authentication), Full/Incremental/Automatic Cinder volume backups, same-cluster and cross-cluster volume restores (`export_record -> import_record -> restore` over a shared or compatible backup backend), encrypted cluster secrets, RBAC, CSRF protection, audit logging, retry backoff, and duplicate protection for active tasks.
 
-Added in `v0.2.2`:
+Added from `v0.2.2` to `v0.2.4`:
 
 - Mocked `_run_restore` integration tests for same-cluster and cross-cluster restore paths (`tests/integration/test_restore_worker.py`, commit `74e8441`).
 - CI pytest coverage reporting via `pytest-cov` (`.github/workflows/ci.yml`, commit `74e8441`).
 - Apache-2.0 license, third-party notices, and a quick start using published GHCR images.
 - Restore completion tracking (`waiting_restore` stage, destination volume and backup status polling, `RESTORE_POLL_TIMEOUT` default `7200`s counted from `restore_requested_at` with resume grace window `OPENSTACK_TIMEOUT + 3 * BACKUP_POLL_INTERVAL`, max 5 consecutive HTTP `401` retries before `restore_auth_failed`, delayed `restore.succeeded` audit log, `task.unverified` for uncertain outcomes, cancel guard after acceptance, and atomic completion writes). Operational limits: single-worker only (long restores hold the queue up to `RESTORE_POLL_TIMEOUT`), and stop the worker plus finish active restores before `alembic downgrade` below `20261222_04`.
+- Restore safety and Protection reliability: server-enforced overwrite confirmation matching `dest_volume_id` with audit logging, restore actions consolidated on Protection (Tasks links to Protection), database-backed recovery-point search/pagination with escaped LIKE wildcards, per-cluster `RECOVERY_CHECK_TIMEOUT` (default `5`s) without retry loops on unreachable clusters, visible `Not found`/`Not checked`/non-available states, deletion protection for succeeded backup tasks, submit-button guard respecting `defaultPrevented` and `pageshow`, string-safe `bootable` label, and live removal of stale task cancel/delete controls.
+- Protection and Tasks UI redesign (Stages 1 and 2): `DESIGN.md`, contrast-safe CSS tokens and reusable Jinja macros, explicit Protection selection with no auto-pick defaults, `target_mode` validation and real cluster failure reasons, `VOLUME_LIST_TIMEOUT` (default `12`s) with auth capped by `RECOVERY_CHECK_TIMEOUT`, Tasks `Overview`/`Needs attention`/`In progress`/`Finished` tabs with superseded failed backup handling, `Result unknown` cards, `dest_volume_name` migration (`20261224_05`), worker-truthful `<ol>` stages, 4s HTML fragment refresh with visibility pause and session-expiry handling, year-aware `fmt_utc`, active nav marker, and accessible flash live regions.
 
 ## Planned Architecture Through v0.4.0
 
-```mermaid
-flowchart LR
-    operator[Operator / Browser]
-    web[Flask / Gunicorn Web]
-    db[(PostgreSQL 16<br/>users, clusters, tasks,<br/>audit log<br/>planned: schedules, VM DR)]
-    worker[Persistent Queue Worker]
-    cinder[OpenStack Cluster<br/>Keystone + Cinder]
-    vm[OpenStack Nova + Neutron<br/>VM metadata, ports, security groups]
-    notify[Failure Notifications<br/>Webhook, Slack, email]
-
-    operator -->|HTTP| web
-    web <--> db
-    worker <--> db
-    web -->|Inventory and connection checks| cinder
-    worker -->|Current: volume backup and restore| cinder
-    worker -.->|Planned v0.4.0: VM recovery| vm
-    worker -.->|Planned v0.3.0: failure alerts| notify
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="diagrams/roadmap-architecture-dark.svg">
+  <img src="diagrams/roadmap-architecture-light.svg" alt="Planned architecture: today the web app and worker share PostgreSQL and talk to Keystone and Cinder. Dashed boxes show planned work: failure alerts by webhook, Slack, or email in v0.3.0, and VM recovery through Nova and Neutron in v0.4.0. PostgreSQL will also store schedules and VM recovery data.">
+</picture>
 
 Solid arrows show functionality that exists today. Dashed arrows show planned OpenStack work for `v0.3.0` and `v0.4.0`.
 

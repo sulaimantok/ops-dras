@@ -4,6 +4,7 @@ from flask import Flask
 
 from config import Config
 from app import db as db_module
+from app.formatting import DEFAULT_BACKUP_MODE, format_duration, format_gib, format_utc
 from app.security.csrf import protect as csrf_protect, token as csrf_token
 from app.version import __version__
 
@@ -22,7 +23,16 @@ def create_app(config_object=Config):
     db_module.init_db(app)
 
     app.before_request(csrf_protect)
-    app.context_processor(lambda: {"csrf_token": csrf_token, "app_version": __version__})
+    app.jinja_env.filters["fmt_utc"] = format_utc
+    app.jinja_env.filters["fmt_gib"] = format_gib
+    app.jinja_env.filters["fmt_duration"] = format_duration
+    app.context_processor(
+        lambda: {
+            "csrf_token": csrf_token,
+            "app_version": __version__,
+            "default_backup_mode": DEFAULT_BACKUP_MODE,
+        }
+    )
 
     from app.routes.auth import bp as auth_bp
     from app.routes.volumes import bp as volumes_bp

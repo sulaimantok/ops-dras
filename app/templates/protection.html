@@ -1,201 +1,404 @@
 {% extends "base.html" %}
+{% import "macros/ui.html" as ui %}
 {% block title %}Protection - ops-dras{% endblock %}
 {% block content %}
-<div class="page-header">
-  <div><h1>Protection</h1><p class="muted">Create volume backups and restore available recovery points.</p></div>
+<div class="page-head">
+  <h1>Protection</h1>
+  <p class="muted small">All times in UTC</p>
 </div>
 
-<div class="protection-grid">
-  <section class="operation-panel" aria-labelledby="backup-heading">
-    <div class="panel-heading"><div><span class="eyebrow">01 / Create</span><h2 id="backup-heading">Create backup</h2></div><span class="panel-mark">CINDER</span></div>
-    <p class="muted small">Choose a source cluster, review its volumes, then queue a full, incremental, or automatic backup.</p>
-    <form method="get" class="protection-picker">
-      <label for="protection-cluster">Source cluster</label>
-      <select id="protection-cluster" name="cluster_id" onchange="this.form.submit()">
-        <option value="">Select a cluster...</option>
-        {% for c in clusters %}<option value="{{ c.id }}" {{ 'selected' if selected_cluster and selected_cluster.id == c.id else '' }}>{{ c.name }}</option>{% endfor %}
-      </select>
-    </form>
-    {% if error %}<div class="flash flash-error">{{ error }}</div>
-    {% elif not selected_cluster %}<div class="operation-empty">Select a source cluster to see its volumes.</div>
-    {% elif not volumes %}<div class="operation-empty">No volumes found on this cluster.</div>
-    {% else %}
-    <div class="local-filter"><label class="sr-only" for="volume-filter">Filter volumes</label><input id="volume-filter" type="search" placeholder="Filter volumes by name or ID..."><span class="muted small"><span id="volume-visible-count">{{ volumes|length }}</span> of {{ volumes|length }} volumes</span></div>
-    <div class="table-scroll bounded-table"><table class="data-table protection-table" id="protection-volume-table"><thead><tr><th>Volume</th><th>Size</th><th>State</th><th>Last action</th><th></th></tr></thead><tbody>
-      {% for v in volumes %}<tr data-volume-search="{{ (v.name or '')|lower }} {{ v.id|lower }}">
-        <td><strong>{{ v.name or '(unnamed)' }}</strong><small class="table-subtext"><code>{{ v.id[:12] }}...</code>{% if v.bootable %} · bootable{% endif %}</small></td>
-        <td>{{ v.size }} GiB</td><td><span class="badge badge-{{ v.status }}">{{ v.status }}</span></td>
-        <td class="muted">Use latest available</td>
-        <td>{% if session.get('role') in ('admin', 'operator') %}<form method="post" action="{{ url_for('volumes.backup_volume') }}" class="protection-action">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="cluster_id" value="{{ selected_cluster.id }}"><input type="hidden" name="volume_id" value="{{ v.id }}"><input type="hidden" name="volume_name" value="{{ v.name or v.id }}">
-          <select name="backup_mode" aria-label="Backup type for {{ v.name or v.id }}"><option value="full">Full</option><option value="incremental">Incremental</option><option value="automatic" selected>Automatic</option></select><button class="btn btn-primary" type="submit">Queue backup</button>
-        </form>{% else %}<span class="muted">Read only</span>{% endif %}</td>
-      </tr>{% endfor %}
-    </tbody></table></div>{% endif %}
-  </section>
-
-  <section class="operation-panel" aria-labelledby="restore-heading">
-    <div class="panel-heading"><div><span class="eyebrow">02 / Recover</span><h2 id="restore-heading">Restore volume</h2></div><span class="panel-mark">RECOVERY POINTS</span></div>
-    <p class="muted small">Recovery points are checked against the source Cinder API whenever this page loads.</p>
-    <form method="get" class="filter-bar recovery-filter" aria-label="Recovery point filters">
-      {% if selected_cluster %}<input type="hidden" name="cluster_id" value="{{ selected_cluster.id }}">{% endif %}
-      <input type="search" name="recovery_q" value="{{ recovery_filters.q }}" placeholder="Search volume or backup ID" aria-label="Search recovery points">
-      <select name="recovery_cluster_id" aria-label="Source cluster"><option value="">All source clusters</option>{% for c in clusters %}<option value="{{ c.id }}" {{ 'selected' if recovery_filters.cluster_id == c.id else '' }}>{{ c.name }}</option>{% endfor %}</select>
-      <button class="btn btn-secondary" type="submit">Filter</button><a class="btn btn-secondary" href="{{ url_for('protection.index', cluster_id=selected_cluster.id if selected_cluster else None) }}">Reset</a>
-    </form>
-    <div class="section-count muted small">{{ recovery_total }} available recovery point{{ '' if recovery_total == 1 else 's' }}</div>
-    {% if not restore_candidates %}<div class="operation-empty">No available recovery points yet. Create a backup first.</div>
-    {% else %}<div class="recovery-list">{% for t in restore_candidates %}<article class="recovery-item">
-      <div class="recovery-main"><strong>{{ t.volume_name or t.volume_id }}</strong><span class="muted small">{{ t.source_cluster_name or 'unknown cluster' }} · {{ t.finished_at or t.updated_at }}</span></div>
-      <div class="recovery-meta"><span class="badge badge-{{ 'available' if t.live_status == 'available' else 'pending' }}">{{ t.live_status }}</span>{% if t.is_incremental %}<span class="badge badge-stage">Incremental</span>{% else %}<span class="badge badge-stage">Full</span>{% endif %}</div>
-      {% if session.get('role') in ('admin', 'operator') %}<form method="post" action="{{ url_for('backups.restore_backup', task_id=t.id) }}" class="restore-form protection-restore-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><select name="dest_cluster_id" required aria-label="Destination cluster for {{ t.volume_name or t.volume_id }}"><option value="">Destination cluster...</option>{% for c in clusters %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select><select name="dest_volume_id" class="restore-volume-select" disabled aria-label="Destination volume"><option value="">Create new volume</option></select><button class="btn btn-secondary" type="submit">Restore</button></form>{% endif %}
-    </article>{% endfor %}</div>
-    {% if recovery_pages > 1 %}<nav class="pagination" aria-label="Recovery point pages">
-      {% if recovery_page > 1 %}<a class="btn btn-secondary" href="{{ url_for('protection.index', cluster_id=selected_cluster.id if selected_cluster else None, recovery_q=recovery_filters.q, recovery_cluster_id=recovery_filters.cluster_id, recovery_page=recovery_page-1) }}">Previous</a>{% endif %}
-      <span>Page {{ recovery_page }} of {{ recovery_pages }}</span>
-      {% if recovery_page < recovery_pages %}<a class="btn btn-secondary" href="{{ url_for('protection.index', cluster_id=selected_cluster.id if selected_cluster else None, recovery_q=recovery_filters.q, recovery_cluster_id=recovery_filters.cluster_id, recovery_page=recovery_page+1) }}">Next</a>{% endif %}
-    </nav>{% endif %}{% endif %}
-  </section>
+<div class="tabs" role="navigation" aria-label="Protection sections">
+  <a href="{{ url_for('protection.index', tab='restore') }}"{% if active_tab == 'restore' %} aria-current="page"{% endif %}>Restore</a>
+  <a href="{{ url_for('protection.index', tab='backup') }}"{% if active_tab == 'backup' %} aria-current="page"{% endif %}>Back up</a>
 </div>
 
-<dialog id="restore-confirm-dialog" class="modal-dialog">
-  <div class="modal-header">
-    <h3 id="modal-title">Confirm Volume Restore</h3>
-    <button type="button" class="btn btn-secondary" id="modal-close-icon" aria-label="Close dialog">&times;</button>
+{% if active_tab == 'restore' %}
+  {% if cluster_errors %}
+    {% set retry_url = url_for('protection.index', tab='restore', recovery_q=recovery_filters.q or None, recovery_cluster_id=recovery_filters.cluster_id, recovery_page=recovery_page if recovery_page > 1 else None, select=selected_candidate.id if selected_candidate else None) %}
+    {% call ui.notice(tone='warning', action_label='Check again', action_href=retry_url, extra_class='flash-warning') %}
+      {% for err in cluster_errors %}
+        <p>
+          <strong>{{ err.summary }}</strong>
+          {{ err.count }} of its backup{{ ' is' if err.count == 1 else 's are' }} listed as last seen and unverified.
+        </p>
+      {% endfor %}
+      <p class="muted small">Backups from other clusters are up to date.</p>
+    {% endcall %}
+  {% endif %}
+
+  {% if selection_error %}
+    {{ ui.notice(body=selection_error, tone='warning') }}
+  {% endif %}
+
+  <div{% if can_act %} class="protection-split"{% endif %}>
+    <section aria-label="Backups you can restore">
+      <form method="get" action="{{ url_for('protection.index') }}" class="protection-filters" aria-label="Recovery point filters">
+        <input type="hidden" name="tab" value="restore">
+        {{ ui.field('recovery-q', 'Find a volume or backup ID', name='recovery_q', type='search', value=recovery_filters.q) }}
+        {% set cluster_opts = [] %}
+        {% for c in clusters %}{% set _ = cluster_opts.append((c.id, c.name)) %}{% endfor %}
+        {{ ui.select_field('recovery-cluster-id', 'Source cluster', 'recovery_cluster_id', cluster_opts, selected=recovery_filters.cluster_id, placeholder_option='All clusters') }}
+        <div class="protection-filter-actions">
+          {{ ui.button('Filter', variant='secondary', type='submit') }}
+          {% if recovery_filters.q or recovery_filters.cluster_id %}
+            {{ ui.button('Reset', variant='secondary', href=url_for('protection.index', tab='restore')) }}
+          {% endif %}
+        </div>
+      </form>
+
+      {% if not restore_candidates %}
+        {% if recovery_filters.q or recovery_filters.cluster_id %}
+          {{ ui.empty_state('No recovery points match the current filters.', action_label='Clear filters', action_href=url_for('protection.index', tab='restore')) }}
+        {% else %}
+          {{ ui.empty_state('No recovery points yet. Create a backup from the Back up tab first.', action_label='Go to Back up', action_href=url_for('protection.index', tab='backup')) }}
+        {% endif %}
+      {% else %}
+        {% if not can_act %}
+          <p class="muted small plan-readonly-note">Read-only access. Sign in as an operator or admin to start restores.</p>
+        {% endif %}
+        <div class="protection-table-wrap">
+          <table class="protection-table restore-table{% if can_act %} has-actions{% endif %}">
+            <thead>
+              <tr>
+                <th>Volume</th>
+                <th>Backed up</th>
+                <th>Type</th>
+                <th>Backup status</th>
+                {% if can_act %}<th><span class="sr-only">Action</span></th>{% endif %}
+              </tr>
+            </thead>
+            <tbody>
+              {% for t in restore_candidates %}
+                {% set is_sel = can_act and selected_candidate and selected_candidate.id == t.id %}
+                {% set backed_up_str = (t.finished_at or t.updated_at)|fmt_utc %}
+                {% set vol_label = t.volume_name or t.volume_id %}
+                {% set select_href = url_for('protection.index', tab='restore', recovery_q=recovery_filters.q or None, recovery_cluster_id=recovery_filters.cluster_id, recovery_page=recovery_page if recovery_page > 1 else None, select=t.id) %}
+                <tr
+                  data-live-status="{{ t.live_status }}"
+                  {% if is_sel %}class="sel"{% endif %}
+                  {% if t.can_restore %}
+                  data-task-id="{{ t.id }}"
+                  data-restore-url="{{ url_for('backups.restore_backup', task_id=t.id) }}"
+                  data-volume-name="{{ vol_label }}"
+                  data-cluster-name="{{ t.source_cluster_name or 'unknown cluster' }}"
+                  data-backed-up="{{ backed_up_str }}"
+                  data-source-size="{{ t.source_size_gib if t.source_size_gib is not none else '' }}"
+                  data-backup-id="{{ t.source_backup_id }}"
+                  {% endif %}
+                >
+                  <td>
+                    <span class="name">{{ vol_label }}</span>
+                    <span class="small muted">
+                      {{ t.source_cluster_name or 'unknown cluster' }}
+                      {%- if t.source_size_gib is not none %} &middot; {{ t.source_size_gib|fmt_gib }}
+                      {%- elif t.live_status != 'not_found' %} &middot; Size unknown{% endif %}
+                      &middot; <code>{{ t.source_backup_id }}</code>
+                    </span>
+                  </td>
+                  <td class="col-date">{{ backed_up_str }}</td>
+                  <td>{{ 'Incremental' if t.is_incremental else 'Full' }}</td>
+                  <td>
+                    {% if t.live_status == 'available' %}
+                      {{ ui.status(t.live_label, tone='ok', icon='check') }}
+                    {% elif t.live_status == 'not_checked' %}
+                      {{ ui.status(t.live_label, tone='wait', icon='warn') }}
+                    {% elif t.live_status == 'not_found' %}
+                      {{ ui.status(t.live_label, tone='bad', icon='cross') }}
+                    {% elif 'error' in (t.live_status|lower) or 'delet' in (t.live_status|lower) %}
+                      {{ ui.status(t.live_label, tone='bad', icon='cross') }}
+                    {% else %}
+                      {{ ui.status(t.live_label, tone='wait', icon='warn') }}
+                    {% endif %}
+                  </td>
+                  {% if can_act %}
+                  <td class="col-action">
+                    {% if t.can_restore %}
+                      {{ ui.button('Selected' if is_sel else 'Restore', variant='secondary', href=select_href, extra_class='select-recovery-btn', aria_label='Restore ' ~ vol_label, aria_pressed=is_sel) }}
+                    {% else %}
+                      <span class="muted small">Unavailable</span>
+                    {% endif %}
+                  </td>
+                  {% endif %}
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+
+        <p class="muted small table-count">{{ recovery_total }} recovery point{{ '' if recovery_total == 1 else 's' }}</p>
+
+        {% if recovery_pages > 1 %}
+          <nav class="pagination" aria-label="Recovery point pages">
+            {% if recovery_page > 1 %}
+              {{ ui.button('Previous', variant='secondary', href=url_for('protection.index', tab='restore', recovery_q=recovery_filters.q or None, recovery_cluster_id=recovery_filters.cluster_id, recovery_page=recovery_page - 1)) }}
+            {% endif %}
+            <span class="muted small">Page {{ recovery_page }} of {{ recovery_pages }}</span>
+            {% if recovery_page < recovery_pages %}
+              {{ ui.button('Next', variant='secondary', href=url_for('protection.index', tab='restore', recovery_q=recovery_filters.q or None, recovery_cluster_id=recovery_filters.cluster_id, recovery_page=recovery_page + 1)) }}
+            {% endif %}
+          </nav>
+        {% endif %}
+      {% endif %}
+    </section>
+
+    {% if can_act %}
+    <aside class="plan{% if not selected_candidate %} plan-empty{% endif %}" aria-labelledby="plan-heading">
+      <h2 id="plan-heading">Restore plan</h2>
+      {% if not selected_candidate %}
+        {% set has_restorable = restore_candidates|selectattr('can_restore')|list|length > 0 %}
+        {% if has_restorable %}
+          <p class="muted">Choose a backup from the list to set up a restore.</p>
+        {% else %}
+          <p class="muted">No restorable backups on this page.</p>
+        {% endif %}
+      {% else %}
+        {% set sel_vol_label = selected_candidate.volume_name or selected_candidate.volume_id %}
+        {% set sel_backed_up = (selected_candidate.finished_at or selected_candidate.updated_at)|fmt_utc %}
+        <div class="plan-from">
+          <p class="name" id="plan-vol-name">{{ sel_vol_label }}</p>
+          <p class="muted small" id="plan-vol-meta">
+            From {{ selected_candidate.source_cluster_name or 'unknown cluster' }}, backed up {{ sel_backed_up }}
+            {%- if selected_candidate.source_size_gib is not none %} &middot; {{ selected_candidate.source_size_gib|fmt_gib }}
+            {%- else %} &middot; Source size unknown{% endif %}
+          </p>
+        </div>
+
+        <div id="plan-unverified-note"{% if selected_candidate.live_status != 'not_checked' %} hidden{% endif %}>
+          {{ ui.notice(body='This backup is marked Not checked because its source cluster could not be reached. Verify the backup still exists in OpenStack before relying on this restore.', tone='warning') }}
+        </div>
+
+        {% if clusters %}
+        <noscript>
+          <form method="get" action="{{ url_for('protection.index') }}" class="plan-group plan-nojs-note">
+            <input type="hidden" name="tab" value="restore">
+            <input type="hidden" name="select" value="{{ selected_candidate.id }}">
+            {% if recovery_filters.q %}<input type="hidden" name="recovery_q" value="{{ recovery_filters.q }}">{% endif %}
+            {% if recovery_filters.cluster_id %}<input type="hidden" name="recovery_cluster_id" value="{{ recovery_filters.cluster_id }}">{% endif %}
+            {% if recovery_page > 1 %}<input type="hidden" name="recovery_page" value="{{ recovery_page }}">{% endif %}
+            <input type="hidden" name="target" value="existing">
+            {% set nojs_cluster_opts = [] %}
+            {% for c in clusters %}{% set _ = nojs_cluster_opts.append((c.id, c.name)) %}{% endfor %}
+            {{ ui.select_field('nojs-dest-cluster', 'Load existing volumes from', 'dest_cluster_id', nojs_cluster_opts, selected=default_dest_cluster_id, placeholder_option=('Select a cluster...' if clusters|length > 1 else None), required=True) }}
+            <div class="plan-acts plan-nojs-acts">
+              {{ ui.button('Load existing volumes', variant='secondary', type='submit') }}
+            </div>
+          </form>
+
+          {% if target_mode == 'existing' and nojs_dest and not nojs_dest.error and nojs_dest.eligible %}
+          <form method="get" action="{{ url_for('protection.index') }}" class="plan-group plan-nojs-note">
+            <input type="hidden" name="tab" value="restore">
+            <input type="hidden" name="select" value="{{ selected_candidate.id }}">
+            {% if recovery_filters.q %}<input type="hidden" name="recovery_q" value="{{ recovery_filters.q }}">{% endif %}
+            {% if recovery_filters.cluster_id %}<input type="hidden" name="recovery_cluster_id" value="{{ recovery_filters.cluster_id }}">{% endif %}
+            {% if recovery_page > 1 %}<input type="hidden" name="recovery_page" value="{{ recovery_page }}">{% endif %}
+            <input type="hidden" name="target" value="existing">
+            <input type="hidden" name="dest_cluster_id" value="{{ default_dest_cluster_id }}">
+            {% set nojs_vol_opts = [] %}
+            {% for v in nojs_dest.eligible %}{% set _ = nojs_vol_opts.append((v.id, v.name ~ ' (' ~ (v.size|fmt_gib if v.size is not none else 'size unknown') ~ ')')) %}{% endfor %}
+            {{ ui.select_field('nojs-dest-volume', 'Choose volume to overwrite', 'dest_volume_id', nojs_vol_opts, selected=(nojs_dest.selected_volume.id if nojs_dest.selected_volume else None), placeholder_option='Select a volume', required=True) }}
+            <div class="plan-acts plan-nojs-acts">
+              {{ ui.button('Review overwrite', variant='secondary', type='submit') }}
+            </div>
+          </form>
+          {% endif %}
+        </noscript>
+        {% endif %}
+
+        {% set nojs_overwrite = (target_mode == 'existing' and nojs_dest and nojs_dest.selected_volume) %}
+        <form
+          id="restore-plan-form"
+          method="post"
+          action="{{ url_for('backups.restore_backup', task_id=selected_candidate.id) }}"
+          data-source-size="{{ selected_candidate.source_size_gib if selected_candidate.source_size_gib is not none else '' }}"
+          data-single-cluster="{{ 'true' if clusters|length == 1 else 'false' }}"
+        >
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          {% if not nojs_overwrite %}
+            <input type="hidden" id="plan-confirm-volume-id" name="confirm_overwrite_volume_id" value="">
+          {% endif %}
+
+          {% set dest_opts = [] %}
+          {% for c in clusters %}{% set _ = dest_opts.append((c.id, c.name)) %}{% endfor %}
+          {% set dest_placeholder = 'No clusters configured' if not clusters else ('Select a cluster...' if clusters|length > 1 else None) %}
+          <div class="plan-group">
+            {{ ui.select_field('plan-dest-cluster', 'Restore to cluster', 'dest_cluster_id', dest_opts, selected=default_dest_cluster_id, placeholder_option=dest_placeholder, required=True) }}
+          </div>
+
+          <fieldset>
+            <legend>Put the data in</legend>
+            <label class="opt">
+              <input id="plan-target-new" type="radio" name="target_mode" value="new"{% if target_mode != 'existing' %} checked{% endif %}>
+              <span class="opt-copy">A new volume<span class="small muted">Existing volumes stay as they are.</span></span>
+            </label>
+            <label class="opt">
+              <input id="plan-target-existing" type="radio" name="target_mode" value="existing"{% if target_mode == 'existing' %} checked{% endif %}>
+              <span class="opt-copy">An existing volume<span class="small muted">Replaces everything on that volume.</span></span>
+            </label>
+          </fieldset>
+
+          <div id="plan-existing-section" class="plan-group"{% if target_mode != 'existing' %} hidden{% endif %}>
+            <div id="plan-existing-status" class="plan-status-msg" role="status" aria-live="polite" hidden></div>
+            <div id="plan-existing-error" class="plan-existing-error"{% if not (nojs_dest and nojs_dest.error) %} hidden{% endif %}>
+              {% if nojs_dest and nojs_dest.error %}
+                {% call ui.notice(tone='error', action_label='Try again', action_href=url_for('protection.index', tab='restore', select=selected_candidate.id, dest_cluster_id=default_dest_cluster_id, target='existing')) %}
+                  <p><strong>Could not load volumes from {{ nojs_dest.cluster.name }}.</strong> {{ nojs_dest.error }}</p>
+                  {% if nojs_dest.error_detail %}
+                    <details><summary>Technical details</summary><code>{{ nojs_dest.error_detail }}</code></details>
+                  {% endif %}
+                {% endcall %}
+              {% endif %}
+            </div>
+
+            <div id="plan-existing-picker"{% if not (nojs_dest and not nojs_dest.error) %} hidden{% endif %}>
+              <label class="f" for="plan-dest-volume">Volume to overwrite</label>
+              <select id="plan-dest-volume" name="dest_volume_id"{% if not (nojs_dest and nojs_dest.eligible) %} disabled{% endif %}>
+                <option value=""{% if not (nojs_dest and nojs_dest.selected_volume) %} selected{% endif %}>Select a volume</option>
+                {% if nojs_dest and nojs_dest.eligible %}
+                  {% for v in nojs_dest.eligible %}
+                    <option value="{{ v.id }}"{% if nojs_dest.selected_volume and nojs_dest.selected_volume.id == v.id %} selected{% endif %}>{{ v.name }} ({{ v.size|fmt_gib if v.size is not none else 'size unknown' }})</option>
+                  {% endfor %}
+                {% endif %}
+              </select>
+              <p id="plan-hidden-note" class="muted small plan-hidden-note"{% if not (nojs_dest and nojs_dest.hidden) %} hidden{% endif %}>
+                {% if nojs_dest and nojs_dest.hidden %}
+                  {{ nojs_dest.hidden|length }} volume{{ '' if nojs_dest.hidden|length == 1 else 's' }} hidden:
+                  {%- for h in nojs_dest.hidden[:3] %} {{ h.name }} is {{ h.reason }}{{ ';' if not loop.last else '' }}{% endfor %}
+                  {%- if nojs_dest.hidden|length > 3 %}; and {{ nojs_dest.hidden|length - 3 }} more{% endif %}.
+                {% endif %}
+              </p>
+              <p id="plan-size-warning" class="small plan-size-warning"{% if not (nojs_dest and selected_candidate.source_size_gib is none) %} hidden{% endif %}>
+                {% if nojs_dest and selected_candidate.source_size_gib is none %}
+                  Source backup size is unknown, so destination volume sizes could not be checked. Confirm capacity in OpenStack.
+                {% endif %}
+              </p>
+            </div>
+          </div>
+
+          <div class="lose" id="plan-overwrite-box"{% if not nojs_overwrite %} hidden{% endif %}>
+            <strong id="plan-overwrite-heading">
+              {% if nojs_overwrite %}This erases {{ nojs_dest.selected_volume.name }} on {{ nojs_dest.cluster.name }}{% endif %}
+            </strong>
+            <dl>
+              <dt>Size</dt>
+              <dd id="plan-overwrite-size">
+                {% if nojs_overwrite %}
+                  {{ nojs_dest.selected_volume.size|fmt_gib if nojs_dest.selected_volume.size is not none else 'Unknown (could not be checked against backup size)' }}
+                {% endif %}
+              </dd>
+              <dt>Volume ID</dt>
+              <dd id="plan-overwrite-id">{% if nojs_overwrite %}<code>{{ nojs_dest.selected_volume.id }}</code>{% endif %}</dd>
+              <dt>Its last backup</dt>
+              <dd id="plan-overwrite-last-backup">
+                {% if nojs_overwrite %}
+                  {% if nojs_dest.selected_volume.last_backup_at %}
+                    {{ nojs_dest.selected_volume.last_backup_at }}{% if nojs_dest.selected_volume.last_backup_type %} ({{ nojs_dest.selected_volume.last_backup_type }}){% endif %}
+                  {% else %}
+                    None found in ops-dras
+                  {% endif %}
+                {% endif %}
+              </dd>
+            </dl>
+            <label class="f" id="plan-confirm-label" for="plan-confirm-input">
+              {% if nojs_overwrite %}
+                Type volume ID {{ nojs_dest.selected_volume.id }} to continue
+              {% else %}
+                Type the volume name to continue
+              {% endif %}
+            </label>
+            <input
+              id="plan-confirm-input"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              {% if nojs_overwrite %}name="confirm_overwrite_volume_id" required{% endif %}
+            >
+          </div>
+
+          <div class="plan-acts">
+            {{ ui.button('Clear', variant='secondary', type='button', id='plan-reset-btn') }}
+            {% if nojs_overwrite %}
+              {{ ui.button('Overwrite ' ~ nojs_dest.selected_volume.name, variant='danger', type='submit', id='plan-submit-btn', extra_class='btn-submit') }}
+            {% else %}
+              {{ ui.button('Restore to a new volume', variant='primary', type='submit', id='plan-submit-btn', disabled=not clusters, extra_class='btn-submit') }}
+            {% endif %}
+          </div>
+        </form>
+      {% endif %}
+    </aside>
+    {% endif %}
   </div>
-  <div class="modal-body">
-    <p>Please review the restore destination and target parameters before queuing this task:</p>
-    <dl class="modal-summary-grid">
-      <dt>Source Recovery</dt>
-      <dd id="modal-source-info">-</dd>
-      <dt>Destination</dt>
-      <dd id="modal-dest-cluster">-</dd>
-      <dt>Target Action</dt>
-      <dd id="modal-target-volume">-</dd>
-    </dl>
-    <div id="modal-overwrite-warning" style="display:none; margin: 14px 0; padding: 12px 14px; border-radius: 6px; background: rgba(239, 90, 111, 0.12); border: 1px solid var(--danger);">
-      <strong style="color: var(--danger); display: flex; align-items: center; gap: 6px;">
-        <span aria-hidden="true">&#9888;</span> CRITICAL: DATA OVERWRITE WARNING
-      </strong>
-      <p style="margin: 6px 0 10px; font-size: 0.86rem; color: var(--text);">
-        You have selected an <strong>existing destination volume</strong>. Restoring onto this volume will <strong>permanently overwrite and destroy</strong> all its existing data.
-      </p>
-      <label class="checkbox-label" style="display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--danger); cursor: pointer;">
-        <input type="checkbox" id="modal-confirm-overwrite-checkbox">
-        I understand that data on the destination volume will be permanently overwritten.
-      </label>
+
+{% else %}
+  <form method="get" action="{{ url_for('protection.index') }}" class="backup-picker">
+    <input type="hidden" name="tab" value="backup">
+    {% set backup_cluster_opts = [] %}
+    {% for c in clusters %}{% set _ = backup_cluster_opts.append((c.id, c.name)) %}{% endfor %}
+    {{ ui.select_field('protection-cluster', 'Source cluster', 'cluster_id', backup_cluster_opts, selected=selected_cluster.id if selected_cluster else None, placeholder_option='Select a cluster...', onchange='this.form.submit()') }}
+    <noscript>{{ ui.button('Load volumes', variant='secondary', type='submit') }}</noscript>
+  </form>
+
+  {% if error %}
+    {% call ui.notice(tone='error', action_label='Try again', action_href=url_for('protection.index', tab='backup', cluster_id=selected_cluster.id if selected_cluster else None)) %}
+      <p><strong>Could not load volumes.</strong> {{ error }}</p>
+      <p class="muted small">Check the cluster status in <a href="{{ url_for('clusters.list_clusters') }}">Clusters</a> or try again.</p>
+      {% if error_detail %}
+        <details><summary>Technical details</summary><code>{{ error_detail }}</code></details>
+      {% endif %}
+    {% endcall %}
+  {% elif not selected_cluster %}
+    {{ ui.empty_state('Select a source cluster to see its volumes.') }}
+  {% elif not volumes %}
+    {{ ui.empty_state('No volumes found on this cluster.') }}
+  {% else %}
+    <div class="local-filter">
+      {{ ui.field('volume-filter', 'Filter volumes', type='search', placeholder='Name or volume ID') }}
+      <span class="muted small local-filter-count"><span id="volume-visible-count">{{ volumes|length }}</span> of {{ volumes|length }} volumes</span>
     </div>
-  </div>
-  <div class="modal-actions">
-    <button type="button" class="btn btn-secondary" id="modal-cancel-btn">Cancel</button>
-    <button type="button" class="btn btn-primary" id="modal-confirm-btn">Confirm &amp; Restore</button>
-  </div>
-</dialog>
+
+    <div class="protection-table-wrap">
+      <table class="protection-table backup-table" id="protection-volume-table">
+        <thead>
+          <tr>
+            <th>Volume</th>
+            <th>Size</th>
+            <th>State</th>
+            <th><span class="sr-only">Backup action</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for v in volumes %}
+            {% set vol_name = v.name or '(unnamed)' %}
+            <tr data-volume-search="{{ (v.name or '')|lower }} {{ v.id|lower }}">
+              <td>
+                <strong>{{ vol_name }}</strong>
+                <small class="table-subtext"><code>{{ v.id[:12] }}...</code>{% if v.bootable|string|lower == 'true' %} &middot; bootable{% endif %}</small>
+              </td>
+              <td class="col-size">{{ v.size|fmt_gib or (v.size ~ ' GiB') }}</td>
+              <td><span class="badge badge-{{ v.status }}">{{ v.status }}</span></td>
+              <td class="col-action">
+                {% if can_act %}
+                  <form method="post" action="{{ url_for('volumes.backup_volume') }}" class="protection-action">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="cluster_id" value="{{ selected_cluster.id }}">
+                    <input type="hidden" name="volume_id" value="{{ v.id }}">
+                    <input type="hidden" name="volume_name" value="{{ v.name or v.id }}">
+                    <select name="backup_mode" aria-label="Backup type for {{ v.name or v.id }}">
+                      <option value="full"{{ ' selected' if default_backup_mode == 'full' else '' }}>Full</option>
+                      <option value="incremental"{{ ' selected' if default_backup_mode == 'incremental' else '' }}>Incremental</option>
+                      <option value="automatic"{{ ' selected' if default_backup_mode == 'automatic' else '' }}>Automatic</option>
+                    </select>
+                    {{ ui.button('Queue backup', variant='secondary', type='submit') }}
+                  </form>
+                {% else %}
+                  <span class="muted small">Read only</span>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+{% endif %}
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/tasks.js') }}"></script><script>
-const volumeFilter = document.getElementById('volume-filter');
-if (volumeFilter) volumeFilter.addEventListener('input', () => {
-  const needle = volumeFilter.value.trim().toLowerCase(); let visible = 0;
-  document.querySelectorAll('#protection-volume-table tbody tr').forEach((row) => { const match = row.dataset.volumeSearch.includes(needle); row.hidden = !match; if (match) visible += 1; });
-  document.getElementById('volume-visible-count').textContent = visible;
-});
-document.querySelectorAll('.protection-restore-form select[name="dest_cluster_id"]').forEach((select) => select.addEventListener('change', async () => {
-  const form = select.closest('form'); const target = form.querySelector('.restore-volume-select'); target.innerHTML = '<option value="">Create new volume</option>'; target.disabled = true;
-  if (!select.value) return;
-  try { const response = await fetch(`/api/clusters/${select.value}/volumes`); if (response.ok) (await response.json()).forEach((v) => { const option = document.createElement('option'); option.value = v.id; option.textContent = `${v.name} (${v.size} GiB, ${v.status})`; target.appendChild(option); }); } finally { target.disabled = false; }
-}));
-
-// Restore confirmation dialog & overwrite protection
-const restoreDialog = document.getElementById('restore-confirm-dialog');
-const modalCloseIcon = document.getElementById('modal-close-icon');
-const modalSourceInfo = document.getElementById('modal-source-info');
-const modalDestCluster = document.getElementById('modal-dest-cluster');
-const modalTargetVolume = document.getElementById('modal-target-volume');
-const modalOverwriteWarning = document.getElementById('modal-overwrite-warning');
-const modalConfirmCheckbox = document.getElementById('modal-confirm-overwrite-checkbox');
-const modalConfirmBtn = document.getElementById('modal-confirm-btn');
-const modalCancelBtn = document.getElementById('modal-cancel-btn');
-
-let pendingRestoreForm = null;
-
-function closeRestoreDialog() {
-  if (restoreDialog) {
-    if (typeof restoreDialog.close === 'function') {
-      restoreDialog.close();
-    } else {
-      restoreDialog.removeAttribute('open');
-    }
-  }
-  pendingRestoreForm = null;
-}
-
-if (modalCloseIcon) modalCloseIcon.addEventListener('click', closeRestoreDialog);
-if (modalCancelBtn) modalCancelBtn.addEventListener('click', closeRestoreDialog);
-
-document.querySelectorAll('.protection-restore-form').forEach((form) => {
-  form.addEventListener('submit', (e) => {
-    if (form.dataset.confirmed === 'true') {
-      return;
-    }
-    e.preventDefault();
-    const destClusterSelect = form.querySelector('select[name="dest_cluster_id"]');
-    if (!destClusterSelect || !destClusterSelect.value) {
-      if (destClusterSelect) destClusterSelect.focus();
-      return;
-    }
-    pendingRestoreForm = form;
-    const article = form.closest('.recovery-item');
-    const sourceTitle = article ? article.querySelector('.recovery-main strong').textContent.trim() : 'Source Recovery Point';
-    const sourceMeta = article ? article.querySelector('.recovery-main span').textContent.trim() : '';
-    const destClusterText = destClusterSelect.options[destClusterSelect.selectedIndex].text;
-    const destVolSelect = form.querySelector('.restore-volume-select');
-    const isExistingVol = Boolean(destVolSelect && destVolSelect.value);
-    const targetVolText = isExistingVol ? destVolSelect.options[destVolSelect.selectedIndex].text : 'Create new volume';
-
-    modalSourceInfo.textContent = `${sourceTitle} (${sourceMeta})`;
-    modalDestCluster.textContent = destClusterText;
-    modalTargetVolume.textContent = targetVolText;
-
-    if (isExistingVol) {
-      modalOverwriteWarning.style.display = 'block';
-      modalConfirmCheckbox.checked = false;
-      modalConfirmBtn.disabled = true;
-      modalConfirmBtn.className = 'btn btn-danger';
-      modalConfirmBtn.textContent = 'Confirm & Overwrite Volume';
-    } else {
-      modalOverwriteWarning.style.display = 'none';
-      modalConfirmCheckbox.checked = false;
-      modalConfirmBtn.disabled = false;
-      modalConfirmBtn.className = 'btn btn-primary';
-      modalConfirmBtn.textContent = 'Confirm & Restore';
-    }
-
-    if (typeof restoreDialog.showModal === 'function') {
-      restoreDialog.showModal();
-    } else {
-      restoreDialog.setAttribute('open', '');
-    }
-  });
-});
-
-if (modalConfirmCheckbox) {
-  modalConfirmCheckbox.addEventListener('change', () => {
-    modalConfirmBtn.disabled = !modalConfirmCheckbox.checked;
-  });
-}
-
-if (modalConfirmBtn) {
-  modalConfirmBtn.addEventListener('click', () => {
-    if (pendingRestoreForm) {
-      pendingRestoreForm.dataset.confirmed = 'true';
-      const formToSubmit = pendingRestoreForm;
-      closeRestoreDialog();
-      if (typeof formToSubmit.requestSubmit === 'function') {
-        formToSubmit.requestSubmit();
-      } else {
-        formToSubmit.submit();
-      }
-    }
-  });
-}
-</script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/protection.js') }}"></script>{% endblock %}

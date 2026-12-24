@@ -22,6 +22,42 @@ class OpenStackError(Exception):
         self.retryable = retryable
 
 
+def parse_size_gib(obj):
+    """Return a positive integer size in GiB from a Cinder object, or None if unknown."""
+    if not isinstance(obj, dict):
+        return None
+    raw = obj.get("size")
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, int):
+        return raw if raw > 0 else None
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if stripped.isdigit():
+            parsed = int(stripped)
+            return parsed if parsed > 0 else None
+    return None
+
+
+def friendly_cluster_error(cluster_name, exc):
+    """Return a plain operator-facing summary paired with the raw error detail."""
+    code = getattr(exc, "code", "")
+    status = getattr(exc, "http_status", None)
+    if code in {"timeout", "keystone_network", "cinder_network"}:
+        summary = f"{cluster_name} is not responding. Check the cluster in Clusters or try again."
+    elif code == "keystone_auth":
+        summary = f"Authentication failed on {cluster_name}. Check its credentials in Clusters."
+    elif code == "cinder_catalog_missing":
+        summary = f"{cluster_name} did not report a Cinder block-storage endpoint."
+    elif code == "cinder_http" and status is not None and (status == 429 or status >= 500):
+        summary = f"{cluster_name} returned a temporary Cinder error (HTTP {status}). Try again shortly."
+    elif code == "cinder_http" and status is not None:
+        summary = f"{cluster_name} rejected the request (HTTP {status})."
+    else:
+        summary = f"Could not load data from {cluster_name}."
+    return summary, str(exc)
+
+
 class OpenStackClient:
     VOLUME_RESTORE_IN_PROGRESS_STATUSES = frozenset({"restoring-backup", "creating"})
     VOLUME_RESTORE_FAILURE_STATUSES = frozenset({"error_restoring", "error", "error_deleting", "deleting"})
@@ -30,7 +66,7 @@ class OpenStackClient:
     BACKUP_RESTORE_REMOVED_STATUSES = frozenset({"deleting", "deleted"})
     MAX_CONSECUTIVE_401_ERRORS = 5
 
-    def __init__(self, cluster_cfg, timeout=30):
+    def __init__(self, cluster_cfg, timeout=30, deadline=None, retry_on_401=True, auth_timeout=None):
         """cluster_cfg is a dict as returned by db.get_cluster()."""
         self.name = cluster_cfg["name"]
         self.auth_url = cluster_cfg["auth_url"].rstrip("/")
@@ -46,9 +82,31 @@ class OpenStackClient:
         self.region = cluster_cfg["region"] or None
         self.verify_ssl = bool(cluster_cfg["verify_ssl"])
         self.timeout = timeout
+        self._deadline = deadline
+        self._retry_on_401 = retry_on_401
+        self._auth_timeout = auth_timeout
 
         self._token = None
         self._cinder_endpoint = None
+
+    def _effective_timeout(self, cap=None):
+        if self._deadline is None:
+            if cap is None:
+                return self.timeout
+            connect_timeout = min(cap * 0.4, 2.0)
+            read_timeout = max(cap - connect_timeout, 0.001)
+            return (connect_timeout, read_timeout)
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise OpenStackError(
+                f"[{self.name}] timed out after {self.timeout}s",
+                code="timeout",
+                retryable=True,
+            )
+        budget = min(remaining, cap) if cap is not None else remaining
+        connect_timeout = min(budget * 0.4, 2.0)
+        read_timeout = max(budget - connect_timeout, 0.001)
+        return (connect_timeout, read_timeout)
 
     # ------------------------------------------------------------------
     # Authentication
@@ -94,11 +152,12 @@ class OpenStackClient:
     def authenticate(self):
         """Fetch a scoped Keystone token and locate the volumev3 endpoint."""
         url = f"{self.auth_url}/auth/tokens"
+        timeout = self._effective_timeout(cap=self._auth_timeout)
         try:
             resp = requests.post(
                 url,
                 json=self._build_auth_payload(),
-                timeout=self.timeout,
+                timeout=timeout,
                 verify=self.verify_ssl,
             )
         except requests.RequestException as exc:
@@ -231,11 +290,15 @@ class OpenStackClient:
                 code="invalid_json",
             ) from exc
 
-    def _request(self, method, path, retry_on_401=True, **kwargs):
+    def _request(self, method, path, retry_on_401=None, **kwargs):
+        if retry_on_401 is None:
+            retry_on_401 = self._retry_on_401
         url = f"{self._base_url()}{path}"
+        headers = self._headers()
+        timeout = self._effective_timeout()
         try:
             resp = requests.request(
-                method, url, headers=self._headers(), timeout=self.timeout,
+                method, url, headers=headers, timeout=timeout,
                 verify=self.verify_ssl, **kwargs,
             )
         except requests.RequestException as exc:

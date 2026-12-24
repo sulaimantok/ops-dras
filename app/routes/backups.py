@@ -1,31 +1,281 @@
-from flask import Blueprint, render_template, redirect, url_for, flash, session, current_app, request
+from datetime import datetime, timezone
+import time
+
+from flask import Blueprint, current_app, flash, jsonify, redirect, render_template, request, session, url_for
 
 from app import db
+from app.formatting import format_duration
 from app.security.auth import login_required, roles_required
-from app.services.openstack import OpenStackClient, OpenStackError
+from app.services.openstack import OpenStackClient, OpenStackError, parse_size_gib
 
 bp = Blueprint("backups", __name__)
+
+VALID_TABS = {"overview", "attention", "in_progress", "finished"}
+
+_BACKUP_STEPS = (
+    ("queued", "Queued"),
+    ("creating_backup", "Creating backup"),
+    ("waiting_backup", "Waiting for backup"),
+    ("succeeded", "Done"),
+)
+_RESTORE_SAME_CLUSTER_STEPS = (
+    ("queued", "Queued"),
+    ("restoring", "Triggering restore"),
+    ("waiting_restore", "Waiting for restore"),
+    ("succeeded", "Done"),
+)
+_RESTORE_CROSS_CLUSTER_STEPS = (
+    ("queued", "Queued"),
+    ("exporting", "Export record"),
+    ("importing", "Import record"),
+    ("restoring", "Triggering restore"),
+    ("waiting_restore", "Waiting for restore"),
+    ("succeeded", "Done"),
+)
+_PROGRESS_STAGE_LABELS = {
+    "queued": "Queued",
+    "running": "Starting",
+    "creating_backup": "Creating backup",
+    "waiting_backup": "Waiting for backup",
+    "exporting": "Exporting",
+    "importing": "Importing",
+    "restoring": "Restoring",
+    "waiting_restore": "Restoring",
+}
+
+
+def _restore_reject_redirect(task_id=None, backup_id=None):
+    if task_id is not None and backup_id:
+        return redirect(url_for("protection.index", tab="restore", recovery_q=backup_id, select=task_id))
+    if task_id is not None:
+        return redirect(url_for("protection.index", tab="restore", select=task_id))
+    return redirect(url_for("protection.index", tab="restore"))
+
+
+def _safe_tasks_tab(raw):
+    tab = (raw or "").strip().lower()
+    return tab if tab in VALID_TABS else None
+
+
+def _build_steps(task):
+    if task["task_type"] == "backup":
+        spec = _BACKUP_STEPS
+    elif task.get("source_cluster_id") is not None and task.get("source_cluster_id") == task.get("dest_cluster_id"):
+        spec = _RESTORE_SAME_CLUSTER_STEPS
+    else:
+        spec = _RESTORE_CROSS_CLUSTER_STEPS
+
+    keys = [k for k, _ in spec]
+    status = task.get("status")
+    stage = task.get("stage") or status
+
+    if status == "succeeded":
+        active_idx = len(keys) - 1
+    elif status == "queued" and task.get("restore_requested_at") is not None and "waiting_restore" in keys:
+        active_idx = keys.index("waiting_restore")
+    elif status == "running" and stage == "running":
+        active_idx = 1 if len(keys) > 1 else 0
+    elif stage in keys:
+        active_idx = keys.index(stage)
+    else:
+        active_idx = 0
+
+    steps = []
+    for idx, (key, label) in enumerate(spec):
+        if idx < active_idx:
+            state = "done"
+        elif idx == active_idx:
+            state = "current"
+        else:
+            state = "pending"
+        steps.append({"key": key, "label": label, "state": state})
+    return steps
+
+
+def _enrich_task_view(task):
+    enriched = dict(task)
+    is_unverified = task["status"] == "failed" and task.get("stage") == "unverified"
+    dest_name = (task.get("dest_volume_name") or "").strip()
+    dest_id = (task.get("dest_volume_id") or "").strip()
+    idem = (task.get("idempotency_key") or "").strip()
+    # Overwrite tasks persist dest_volume_name on create (falling back to ID if unnamed).
+    # Legacy rows without it count as overwrites only when an intact non-:new key remains.
+    is_overwrite = (
+        task["task_type"] == "restore"
+        and (bool(dest_name) or (bool(dest_id) and bool(idem) and not idem.endswith(":new")))
+    )
+    enriched["is_unverified"] = is_unverified
+    enriched["dest_volume_label"] = dest_name or dest_id or None
+    enriched["is_overwrite"] = is_overwrite
+    enriched["progress_label"] = _PROGRESS_STAGE_LABELS.get(task.get("stage") or task["status"], task["status"].title())
+    enriched["show_steps"] = (
+        task["status"] == "running"
+        or (task["status"] == "queued" and task.get("restore_requested_at") is not None)
+    )
+    enriched["steps"] = _build_steps(task) if enriched["show_steps"] else []
+    enriched["took"] = format_duration(task.get("started_at") or task.get("created_at"), task.get("finished_at"))
+    enriched["superseded_failed"] = bool(task.get("superseded_failed"))
+    return enriched
+
+
+def _build_tasks_context():
+    raw_tab = request.args.get("tab", "").strip().lower()
+    status = request.args.get("status", "").strip().lower()
+    task_type = request.args.get("type", "").strip().lower()
+    if task_type not in {"backup", "restore"}:
+        task_type = ""
+    result = request.args.get("result", "").strip().lower()
+    if result not in {"succeeded", "cancelled", "failed"}:
+        result = ""
+    search = request.args.get("q", "").strip()
+    page = max(1, request.args.get("page", 1, type=int))
+
+    only_unverified = False
+    progress_status = ""
+    if raw_tab in VALID_TABS:
+        active_tab = raw_tab
+        if status == "unverified":
+            only_unverified = True
+        elif status in {"queued", "running"}:
+            progress_status = status
+    elif status in {"queued", "running"}:
+        active_tab = "in_progress"
+        progress_status = status
+    elif status in {"failed", "unverified"}:
+        active_tab = "attention"
+        only_unverified = status == "unverified"
+    elif status in {"succeeded", "cancelled"}:
+        active_tab = "finished"
+        result = status
+    elif search or task_type or result:
+        active_tab = "finished"
+    else:
+        active_tab = "overview"
+
+    counts = db.task_tab_counts()
+    per_page = 20
+
+    attention_tasks = []
+    attention_total = counts["attention"]
+    attention_pages = 1
+    progress_tasks = []
+    progress_total = counts["in_progress"]
+    progress_pages = 1
+    finished_tasks = []
+    finished_total = counts["finished"]
+    finished_pages = 1
+
+    if active_tab == "overview":
+        attention_tasks = [_enrich_task_view(t) for t in db.list_attention_tasks(limit=5)]
+        progress_tasks = [_enrich_task_view(t) for t in db.list_in_progress_tasks(limit=5)]
+        finished_total = db.count_finished_tasks(
+            task_type=task_type or None,
+            result=result or None,
+            search=search or None,
+        )
+        finished_tasks = [
+            _enrich_task_view(t)
+            for t in db.list_finished_tasks(
+                limit=10,
+                task_type=task_type or None,
+                result=result or None,
+                search=search or None,
+            )
+        ]
+    elif active_tab == "attention":
+        attention_total = db.count_attention_tasks(
+            task_type=task_type or None,
+            search=search or None,
+            only_unverified=only_unverified,
+        )
+        attention_pages = max(1, (attention_total + per_page - 1) // per_page)
+        page = min(page, attention_pages)
+        attention_tasks = [
+            _enrich_task_view(t)
+            for t in db.list_attention_tasks(
+                limit=per_page,
+                offset=(page - 1) * per_page,
+                task_type=task_type or None,
+                search=search or None,
+                only_unverified=only_unverified,
+            )
+        ]
+    elif active_tab == "in_progress":
+        progress_total = db.count_in_progress_tasks(
+            status=progress_status or None,
+            task_type=task_type or None,
+            search=search or None,
+        )
+        progress_pages = max(1, (progress_total + per_page - 1) // per_page)
+        page = min(page, progress_pages)
+        progress_tasks = [
+            _enrich_task_view(t)
+            for t in db.list_in_progress_tasks(
+                limit=per_page,
+                offset=(page - 1) * per_page,
+                status=progress_status or None,
+                task_type=task_type or None,
+                search=search or None,
+            )
+        ]
+    else:
+        finished_total = db.count_finished_tasks(
+            task_type=task_type or None,
+            result=result or None,
+            search=search or None,
+        )
+        finished_pages = max(1, (finished_total + per_page - 1) // per_page)
+        page = min(page, finished_pages)
+        finished_tasks = [
+            _enrich_task_view(t)
+            for t in db.list_finished_tasks(
+                limit=per_page,
+                offset=(page - 1) * per_page,
+                task_type=task_type or None,
+                result=result or None,
+                search=search or None,
+            )
+        ]
+
+    return {
+        "active_tab": active_tab,
+        "counts": counts,
+        "attention_tasks": attention_tasks,
+        "attention_total": attention_total,
+        "attention_pages": attention_pages,
+        "progress_tasks": progress_tasks,
+        "progress_total": progress_total,
+        "progress_pages": progress_pages,
+        "finished_tasks": finished_tasks,
+        "finished_total": finished_total,
+        "finished_pages": finished_pages,
+        "page": page,
+        "filters": {
+            "q": search,
+            "type": task_type,
+            "result": result,
+            "status": status,
+        },
+        "updated_time_utc": datetime.now(timezone.utc).strftime("%H:%M:%S UTC"),
+        "can_act": session.get("role") in ("admin", "operator"),
+        "is_admin": session.get("role") == "admin",
+    }
 
 
 @bp.route("/backups")
 @login_required
 def list_backups():
-    page = max(1, request.args.get("page", 1, type=int))
-    per_page = 20
-    status = request.args.get("status", "").strip()
-    task_type = request.args.get("type", "").strip()
-    search = request.args.get("q", "").strip()
-    total = db.count_tasks(status=status or None, task_type=task_type or None, search=search or None)
-    task_rows = db.list_tasks(
-        limit=per_page, offset=(page - 1) * per_page,
-        status=status or None, task_type=task_type or None, search=search or None,
-    )
-    clusters = db.list_clusters()
-    return render_template(
-        "backups.html", tasks=task_rows, clusters=clusters, page=page,
-        pages=max(1, (total + per_page - 1) // per_page), total=total,
-        filters={"status": status, "type": task_type, "q": search},
-    )
+    return render_template("backups.html", **_build_tasks_context())
+
+
+@bp.route("/backups/fragment")
+def list_backups_fragment():
+    if not session.get("user_id"):
+        return jsonify({"error": "session_expired"}), 401
+    html = render_template("partials/tasks_content.html", **_build_tasks_context())
+    response = current_app.response_class(html, mimetype="text/html")
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @bp.route("/backups/<int:task_id>/restore", methods=["POST"])
@@ -34,30 +284,90 @@ def restore_backup(task_id):
     source_task = db.get_task(task_id)
     if not source_task or source_task["task_type"] != "backup":
         flash("Original backup task not found", "error")
-        return redirect(url_for("backups.list_backups"))
+        return _restore_reject_redirect()
 
     if source_task["status"] != "succeeded" or not source_task["source_backup_id"]:
         flash("Backup must complete successfully before it can be restored", "error")
-        return redirect(url_for("backups.list_backups"))
+        return _restore_reject_redirect()
 
+    source_backup_id = source_task["source_backup_id"]
     dest_cluster_id = request.form.get("dest_cluster_id", type=int)
     dest_cluster = db.get_cluster(dest_cluster_id) if dest_cluster_id else None
     if not dest_cluster:
         flash("Pick a destination cluster to restore to", "error")
-        return redirect(url_for("backups.list_backups"))
+        return _restore_reject_redirect(task_id, source_backup_id)
+
+    target_mode = (request.form.get("target_mode") or "").strip().lower()
+    dest_volume_id = (request.form.get("dest_volume_id") or "").strip() or None
+    if target_mode and target_mode not in {"new", "existing"}:
+        flash("Invalid restore target option. Choose a new volume or an existing volume.", "error")
+        return _restore_reject_redirect(task_id, source_backup_id)
+    if target_mode == "new" and dest_volume_id:
+        flash(
+            "Cannot combine 'A new volume' with an existing destination volume. "
+            "Clear the volume selection or choose 'An existing volume'.",
+            "error",
+        )
+        return _restore_reject_redirect(task_id, source_backup_id)
+    if target_mode == "existing" and not dest_volume_id:
+        flash("Select an existing destination volume to overwrite, or choose 'A new volume'.", "error")
+        return _restore_reject_redirect(task_id, source_backup_id)
 
     # Blank/omitted means "create a new volume" (Cinder's default restore
     # behavior); a value here means "restore into this existing volume".
-    dest_volume_id = request.form.get("dest_volume_id") or None
+    dest_volume_name = None
+    size_unverified = False
     if dest_volume_id:
+        confirm_overwrite_volume_id = request.form.get("confirm_overwrite_volume_id") or ""
+        if confirm_overwrite_volume_id != dest_volume_id:
+            flash("Overwrite confirmation is required and must match the selected destination volume.", "error")
+            return _restore_reject_redirect(task_id, source_backup_id)
         try:
             volume = OpenStackClient(dest_cluster, timeout=current_app.config["OPENSTACK_TIMEOUT"]).get_volume(dest_volume_id)
         except OpenStackError as exc:
             flash(f"Unable to validate destination volume: {exc}", "error")
-            return redirect(url_for("backups.list_backups"))
+            return _restore_reject_redirect(task_id, source_backup_id)
         if volume.get("status") != "available":
             flash("Destination volume must be in available status", "error")
-            return redirect(url_for("backups.list_backups"))
+            return _restore_reject_redirect(task_id, source_backup_id)
+
+        raw_vol_name = (
+            volume["name"].strip()
+            if isinstance(volume, dict) and isinstance(volume.get("name"), str)
+            else ""
+        )
+        dest_volume_name = raw_vol_name or dest_volume_id
+
+        dest_size = parse_size_gib(volume)
+        source_size = None
+        if dest_size is not None and source_task.get("source_cluster_id"):
+            source_cluster = db.get_cluster(source_task["source_cluster_id"])
+            if source_cluster:
+                recovery_timeout = max(0.1, float(current_app.config.get("RECOVERY_CHECK_TIMEOUT", 5)))
+                try:
+                    source_client = OpenStackClient(
+                        source_cluster,
+                        timeout=recovery_timeout,
+                        deadline=time.monotonic() + recovery_timeout,
+                        retry_on_401=False,
+                    )
+                    source_backup = source_client.get_backup(source_backup_id)
+                    source_size = parse_size_gib(source_backup)
+                except OpenStackError as exc:
+                    current_app.logger.warning(
+                        "Unable to check source backup %s size before overwrite: %s",
+                        source_backup_id,
+                        exc,
+                    )
+
+        if source_size is not None and dest_size is not None and dest_size < source_size:
+            flash(
+                f"Destination volume is too small ({dest_size} GiB) for this {source_size} GiB backup. "
+                f"Select a volume of at least {source_size} GiB or restore to a new volume.",
+                "error",
+            )
+            return _restore_reject_redirect(task_id, source_backup_id)
+        size_unverified = source_size is None or dest_size is None
 
     restore_task_id, created = db.create_task(
         task_type="restore",
@@ -70,12 +380,23 @@ def restore_backup(task_id):
         status="queued",
         message="Queued",
         dest_volume_id=dest_volume_id,
+        dest_volume_name=dest_volume_name,
         idempotency_key=f"restore:{source_task['source_backup_id']}:{dest_cluster_id}:{dest_volume_id or 'new'}",
         max_attempts=current_app.config["TASK_MAX_ATTEMPTS"],
     )
     if created:
-        db.create_audit_log(session.get("username"), "restore.queued", "task", restore_task_id, ip_address=request.remote_addr)
+        audit_details = f"overwrite dest_volume_id={dest_volume_id}" if dest_volume_id else None
+        db.create_audit_log(
+            session.get("username"), "restore.queued", "task", restore_task_id,
+            details=audit_details, ip_address=request.remote_addr,
+        )
         flash(f"Restore to {dest_cluster['name']} queued (task #{restore_task_id})", "success")
+        if dest_volume_id and size_unverified:
+            flash(
+                "Backup or destination volume size was unknown and could not be verified; "
+                "confirm capacity in OpenStack.",
+                "warning",
+            )
     else:
         flash(f"An equivalent restore task already exists (task #{restore_task_id})", "info")
     return redirect(url_for("backups.list_backups"))
@@ -84,24 +405,49 @@ def restore_backup(task_id):
 @bp.route("/backups/<int:task_id>/delete", methods=["POST"])
 @roles_required("admin")
 def delete_task(task_id):
+    return_tab = _safe_tasks_tab(request.form.get("tab"))
+    target = url_for("backups.list_backups", tab=return_tab) if return_tab else url_for("backups.list_backups")
+
     task = db.get_task(task_id)
     if not task:
         flash("Task not found", "error")
-        return redirect(url_for("backups.list_backups"))
+        return redirect(target)
 
     if task["status"] in ("queued", "running"):
         flash("Can't delete a task while it's still in progress", "error")
-        return redirect(url_for("backups.list_backups"))
+        return redirect(target)
 
-    db.delete_task(task_id)
+    if task["task_type"] == "backup" and task["status"] == "succeeded":
+        flash(
+            "Cannot delete a succeeded backup task because it is required as a recovery point in Protection.",
+            "error",
+        )
+        return redirect(target)
+
+    if not db.delete_task(task_id):
+        current = db.get_task(task_id)
+        if current and current["task_type"] == "backup" and current["status"] == "succeeded":
+            flash(
+                "Cannot delete a succeeded backup task because it is required as a recovery point in Protection.",
+                "error",
+            )
+        elif current and current["status"] in ("queued", "running"):
+            flash("Can't delete a task while it's still in progress", "error")
+        else:
+            flash("Task not found", "error")
+        return redirect(target)
+
     db.create_audit_log(session.get("username"), "task.deleted", "task", task_id, ip_address=request.remote_addr)
     flash(f"Task #{task_id} removed from history", "success")
-    return redirect(url_for("backups.list_backups"))
+    return redirect(target)
 
 
 @bp.route("/backups/<int:task_id>/cancel", methods=["POST"])
 @roles_required("admin", "operator")
 def cancel_task(task_id):
+    return_tab = _safe_tasks_tab(request.form.get("tab"))
+    target = url_for("backups.list_backups", tab=return_tab) if return_tab else url_for("backups.list_backups")
+
     if not db.cancel_task(task_id):
         task = db.get_task(task_id)
         if task and task.get("restore_requested_at") is not None:
@@ -111,4 +457,4 @@ def cancel_task(task_id):
     else:
         db.create_audit_log(session.get("username"), "task.cancelled", "task", task_id, ip_address=request.remote_addr)
         flash(f"Task #{task_id} cancelled", "success")
-    return redirect(url_for("backups.list_backups"))
+    return redirect(target)

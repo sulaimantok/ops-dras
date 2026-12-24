@@ -66,7 +66,7 @@ exec 3>"$target"
 created_target=1
 printf '%s\n' \
   '# Image tag used by docker-compose.quickstart.yml' \
-  'OPS_DRAS_IMAGE_TAG=0.2.2' \
+  'OPS_DRAS_IMAGE_TAG=0.2.4' \
   '' \
   '# Flask' \
   "SECRET_KEY=${secret_key}" \

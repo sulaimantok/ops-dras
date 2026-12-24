@@ -2,6 +2,7 @@ import math
 from flask import Blueprint, render_template, redirect, url_for, flash, session, current_app, request
 
 from app import db
+from app.formatting import DEFAULT_BACKUP_MODE
 from app.security.auth import login_required, roles_required
 from app.services.openstack import OpenStackClient, OpenStackError
 
@@ -79,7 +80,7 @@ def backup_volume():
     cluster_id = request.form.get("cluster_id", type=int)
     volume_id = request.form.get("volume_id")
     volume_name = request.form.get("volume_name", volume_id)
-    backup_mode = request.form.get("backup_mode", "full")
+    backup_mode = request.form.get("backup_mode", DEFAULT_BACKUP_MODE)
     if backup_mode not in {"full", "incremental", "automatic"}:
         flash("Invalid backup type", "error")
         return redirect(url_for("volumes.list_volumes", cluster_id=cluster_id))
