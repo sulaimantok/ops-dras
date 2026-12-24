@@ -4,23 +4,28 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}ops-dras{% endblock %}</title>
+  <script>document.documentElement.classList.add('js');</script>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
 <body>
   <a href="#main" class="skip-link">Skip to content</a>
   {% if session.get('user_id') %}
+  {% set ep = request.endpoint or '' %}
   <header class="topbar">
-    <div class="brand">ops-dras <span class="tag">DR-as-a-Service</span></div>
-    <nav>
-      <a href="{{ url_for('dashboard.index') }}">Dashboard</a>
-      <a href="{{ url_for('volumes.list_volumes') }}">Volumes</a>
-      <a href="{{ url_for('protection.index') }}">Protection</a>
-      <a href="{{ url_for('backups.list_backups') }}">Tasks</a>
-      <a href="{{ url_for('clusters.list_clusters') }}">Clusters</a>
-      {% if session.get('role') == 'admin' %}<a href="{{ url_for('admin.index') }}">Admin</a>{% endif %}
+    <div class="brand">ops-dras</div>
+    <button type="button" class="btn btn-secondary nav-toggle" aria-expanded="false" aria-controls="main-nav">Menu</button>
+    <nav id="main-nav" aria-label="Main">
+      <a href="{{ url_for('dashboard.index') }}"{% if ep.startswith('dashboard.') %} aria-current="page"{% endif %}>Dashboard</a>
+      <a href="{{ url_for('volumes.list_volumes') }}"{% if ep.startswith('volumes.') %} aria-current="page"{% endif %}>Volumes</a>
+      <a href="{{ url_for('protection.index') }}"{% if ep.startswith('protection.') %} aria-current="page"{% endif %}>Protection</a>
+      <a href="{{ url_for('backups.list_backups') }}"{% if ep.startswith('backups.') %} aria-current="page"{% endif %}>Tasks</a>
+      <a href="{{ url_for('clusters.list_clusters') }}"{% if ep.startswith('clusters.') %} aria-current="page"{% endif %}>Clusters</a>
+      {% if session.get('role') == 'admin' %}<a href="{{ url_for('admin.index') }}"{% if ep.startswith('admin.') %} aria-current="page"{% endif %}>Admin</a>{% endif %}
     </nav>
     <div class="user">
-      {{ session.get('username') }} <span class="badge badge-role">{{ session.get('role', 'viewer') }}</span> &middot; <a href="{{ url_for('auth.logout') }}">Logout</a>
+      <span>{{ session.get('username') }} ({{ session.get('role', 'viewer')|title }})</span>
+      <span aria-hidden="true">&middot;</span>
+      <a href="{{ url_for('auth.logout') }}">Log out</a>
     </div>
   </header>
   {% endif %}
@@ -30,7 +35,9 @@
       {% if messages %}
         <div class="flash-stack">
         {% for category, message in messages %}
-          <div class="flash flash-{{ category }}">{{ message }}</div>
+          {% set flash_role = 'alert' if category == 'error' else 'status' %}
+          {% set flash_live = 'assertive' if category == 'error' else 'polite' %}
+          <div class="flash flash-{{ category }}" role="{{ flash_role }}" aria-live="{{ flash_live }}">{{ message }}</div>
         {% endfor %}
         </div>
       {% endif %}

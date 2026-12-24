@@ -1,0 +1,69 @@
+{# Shared UI macros for buttons, status labels, form fields, notices, and empty states. #}
+
+{% macro button(label, variant='secondary', type='button', name=None, value=None, id=None, disabled=False, href=None, extra_class='', aria_label=None, aria_pressed=None) -%}
+  {%- set cls = 'btn btn-' ~ variant ~ (' ' ~ extra_class if extra_class else '') -%}
+  {%- if href -%}
+    <a href="{{ href }}" class="{{ cls }}"{% if id %} id="{{ id }}"{% endif %}{% if aria_label %} aria-label="{{ aria_label }}"{% endif %}{% if aria_pressed is not none %} aria-pressed="{{ 'true' if aria_pressed else 'false' }}"{% endif %}>{{ label }}</a>
+  {%- else -%}
+    <button type="{{ type }}" class="{{ cls }}"{% if id %} id="{{ id }}"{% endif %}{% if name %} name="{{ name }}"{% endif %}{% if value is not none %} value="{{ value }}"{% endif %}{% if disabled %} disabled{% endif %}{% if aria_label %} aria-label="{{ aria_label }}"{% endif %}{% if aria_pressed is not none %} aria-pressed="{{ 'true' if aria_pressed else 'false' }}"{% endif %}>{{ label }}</button>
+  {%- endif -%}
+{%- endmacro %}
+
+{% macro status(label, tone='muted', icon=None, extra_class='') -%}
+  {%- set tone_class = {'ok': 'ok', 'wait': 'wait', 'bad': 'bad-t', 'muted': 'off'}.get(tone, 'off') -%}
+  <span class="st {{ tone_class }}{% if extra_class %} {{ extra_class }}{% endif %}">
+    {%- if icon == 'check' -%}
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 5"/></svg>
+    {%- elif icon == 'warn' -%}
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M8 2l6.5 11.5h-13zM8 6.5v3M8 11.2v.6"/></svg>
+    {%- elif icon == 'cross' -%}
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+    {%- endif -%}
+    {{ label }}
+  </span>
+{%- endmacro %}
+
+{% macro field(id, label, name=None, type='text', value='', placeholder='', required=False, autocomplete=None, spellcheck=None, help_text=None, extra_class='') -%}
+  <div class="field{% if extra_class %} {{ extra_class }}{% endif %}">
+    <label class="f" for="{{ id }}">{{ label }}</label>
+    <input id="{{ id }}" type="{{ type }}" name="{{ name or id }}" value="{{ value }}"{% if placeholder %} placeholder="{{ placeholder }}"{% endif %}{% if required %} required{% endif %}{% if autocomplete %} autocomplete="{{ autocomplete }}"{% endif %}{% if spellcheck is not none %} spellcheck="{{ spellcheck }}"{% endif %}>
+    {%- if help_text %}<p class="muted small field-help">{{ help_text }}</p>{% endif -%}
+  </div>
+{%- endmacro %}
+
+{% macro select_field(id, label, name, options, selected=None, placeholder_option=None, required=False, disabled=False, onchange=None, help_text=None, extra_class='') -%}
+  <div class="field{% if extra_class %} {{ extra_class }}{% endif %}">
+    <label class="f" for="{{ id }}">{{ label }}</label>
+    <select id="{{ id }}" name="{{ name }}"{% if required %} required{% endif %}{% if disabled %} disabled{% endif %}{% if onchange %} onchange="{{ onchange }}"{% endif %}>
+      {%- if placeholder_option is not none -%}
+        <option value="">{{ placeholder_option }}</option>
+      {%- endif -%}
+      {%- for opt_value, opt_label in options -%}
+        <option value="{{ opt_value }}"{{ ' selected' if selected is not none and (selected|string) == (opt_value|string) else '' }}>{{ opt_label }}</option>
+      {%- endfor -%}
+    </select>
+    {%- if help_text %}<p class="muted small field-help">{{ help_text }}</p>{% endif -%}
+  </div>
+{%- endmacro %}
+
+{% macro notice(body=None, tone='warning', title=None, role=None, action_label=None, action_href=None, action_id=None, extra_class='') -%}
+  {%- set resolved_role = role or ('alert' if tone == 'error' else 'status') -%}
+  {%- set resolved_live = 'assertive' if resolved_role == 'alert' else 'polite' -%}
+  <div class="notice notice-{{ tone }}{% if extra_class %} {{ extra_class }}{% endif %}" role="{{ resolved_role }}" aria-live="{{ resolved_live }}">
+    <div class="notice-body">
+      {%- if caller is defined -%}{{ caller() }}{%- else -%}<p>{% if title %}<strong>{{ title }}</strong> {% endif %}{{ body }}</p>{%- endif -%}
+    </div>
+    {%- if action_label -%}
+      {{ button(action_label, variant='secondary', href=action_href, id=action_id) }}
+    {%- endif -%}
+  </div>
+{%- endmacro %}
+
+{% macro empty_state(message, action_label=None, action_href=None, action_id=None, extra_class='') -%}
+  <div class="empty-box{% if extra_class %} {{ extra_class }}{% endif %}">
+    <p class="muted">{{ message }}</p>
+    {%- if action_label -%}
+      {{ button(action_label, variant='secondary', href=action_href, id=action_id) }}
+    {%- endif -%}
+  </div>
+{%- endmacro %}

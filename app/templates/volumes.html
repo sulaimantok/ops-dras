@@ -70,9 +70,9 @@
               <input type="hidden" name="volume_name" value="{{ v.name or v.id }}">
               <label class="sr-only" for="backup-mode-{{ v.id }}">Backup type</label>
               <select name="backup_mode" id="backup-mode-{{ v.id }}" aria-label="Backup type for {{ v.name or v.id }}">
-                <option value="full" selected>Full</option>
-                <option value="incremental">Incremental</option>
-                <option value="automatic">Automatic</option>
+                <option value="full"{{ ' selected' if default_backup_mode == 'full' else '' }}>Full</option>
+                <option value="incremental"{{ ' selected' if default_backup_mode == 'incremental' else '' }}>Incremental</option>
+                <option value="automatic"{{ ' selected' if default_backup_mode == 'automatic' else '' }}>Automatic</option>
               </select>
               <button type="submit" class="btn btn-primary">Backup</button>
             </form>
