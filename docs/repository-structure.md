@@ -7,7 +7,7 @@ scripts/                      init_env.sh (.env generator), PostgreSQL backup, a
 docker/                       Dockerfile and entrypoint
 tests/                        Unit and integration tests
 docs/                         Guides, screenshots, and diagrams (not copied into the container image)
-docs/diagrams/                Excalidraw sources and exported light/dark SVG files
+docs/diagrams/                Excalidraw sources and exported SVG files
 worker.py                     Persistent database queue worker entrypoint
 wsgi.py                       Gunicorn/Flask entrypoint
 config.py                     Environment-backed application configuration

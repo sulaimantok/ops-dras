@@ -67,10 +67,7 @@ compatible/shared backup backend.
 
 ### Backup flow
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="diagrams/backup-flow-dark.svg">
-  <img src="diagrams/backup-flow-light.svg" alt="Backup flow: the operator selects a volume, with Automatic as the default mode, ops-dras validates and queues the task, and the worker claims it. Full mode creates a full backup. Incremental and Automatic look for an available parent: if there is one, an incremental backup is created; if not, Automatic creates a full backup and Incremental fails. The worker then polls Cinder and records the result.">
-</picture>
+<img src="diagrams/backup-flow.svg" alt="Backup flow: the operator selects a volume, with Automatic as the default mode, ops-dras validates and queues the task, and the worker claims it. Full mode creates a full backup. Incremental and Automatic look for an available parent: if there is one, an incremental backup is created; if not, Automatic creates a full backup and Incremental fails. The worker then polls Cinder and records the result.">
 
 ### Restore flow
 
@@ -79,17 +76,11 @@ request. The second watches Cinder until the result is known.
 
 #### Part 1: request the restore
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="diagrams/restore-request-dark.svg">
-  <img src="diagrams/restore-request-light.svg" alt="Restore request: the operator picks a recovery point in Protection, ops-dras checks it in the source Cinder, and the operator chooses a destination cluster and target_mode. A new volume goes straight to the queue. For an existing volume, the operator types its name, and ops-dras checks that the ID is confirmed and the volume is available and large enough. If not, the request is rejected and the operator returns to Protection. The worker then claims the queued task. If restore_requested_at is already set, the worker goes straight to monitoring. Otherwise it restores the source backup directly on the same cluster, or exports and imports the backup record first for another cluster unless dest_backup_id is already set. A temporary error before Cinder accepts goes back to the queue and uses an attempt. After acceptance, restore_requested_at and dest_volume_id are saved and monitoring starts.">
-</picture>
+<img src="diagrams/restore-request.svg" alt="Restore request: the operator picks a recovery point in Protection, ops-dras checks it in the source Cinder, and the operator chooses a destination cluster and target_mode. A new volume goes straight to the queue. For an existing volume, the operator types its name, and ops-dras checks that the ID is confirmed and the volume is available and large enough. If not, the request is rejected and the operator returns to Protection. The worker then claims the queued task. If restore_requested_at is already set, the worker goes straight to monitoring. Otherwise it restores the source backup directly on the same cluster, or exports and imports the backup record first for another cluster unless dest_backup_id is already set. A temporary error before Cinder accepts goes back to the queue and uses an attempt. After acceptance, restore_requested_at and dest_volume_id are saved and monitoring starts.">
 
 #### Part 2: monitor until finished
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="diagrams/restore-monitoring-dark.svg">
-  <img src="diagrams/restore-monitoring-light.svg" alt="Restore monitoring: the worker polls the destination volume and backup in stage waiting_restore. It waits and polls again while Cinder is still restoring, and waits with backoff after a temporary error without using an attempt. The task ends as succeeded when volume and backup are both available, as Result unknown (stage=unverified) when the result is unclear, or as failed when Cinder reports an explicit failure. When the result is unknown, the operator checks OpenStack before retrying.">
-</picture>
+<img src="diagrams/restore-monitoring.svg" alt="Restore monitoring: the worker polls the destination volume and backup in stage waiting_restore. It waits and polls again while Cinder is still restoring, and waits with backoff after a temporary error without using an attempt. The task ends as succeeded when volume and backup are both available, as Result unknown (stage=unverified) when the result is unclear, or as failed when Cinder reports an explicit failure. When the result is unknown, the operator checks OpenStack before retrying.">
 
 Before Cinder accepts a restore request (`restore_requested_at` is still null),
 transient failures during export, import, or `POST /backups/{id}/restore` use

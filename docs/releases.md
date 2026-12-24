@@ -11,10 +11,7 @@ feat!: ...     MAJOR
 
 ## Release flow
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="diagrams/release-flow-dark.svg">
-  <img src="diagrams/release-flow-light.svg" alt="Release flow: a conventional commit goes into a feature pull request, CI runs checks and a Compose smoke test, and the pull request is merged to main. Release Please opens a release pull request. Merging it creates the tag and GitHub Release, which calls release-image.yml through workflow_call to publish the GHCR image.">
-</picture>
+<img src="diagrams/release-flow.svg" alt="Release flow: a conventional commit goes into a feature pull request, CI runs checks and a Compose smoke test, and the pull request is merged to main. Release Please opens a release pull request. Merging it creates the tag and GitHub Release, which calls release-image.yml through workflow_call to publish the GHCR image.">
 
 GitHub Releases created by `github-actions[bot]` with `GITHUB_TOKEN` do not
 trigger separate `on: release` workflows. To publish images automatically

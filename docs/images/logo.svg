@@ -7,14 +7,14 @@
       <path d="M32 50C36 14 94 8 105 38"/>
       <path d="M90 33l16 10 9-17"/>
     </g>
-    <rect x="84" y="66" width="44" height="52" rx="9" fill="#22c58b" stroke="#22c58b"/>
+    <rect x="84" y="66" width="44" height="52" rx="9" fill="#1fa877" stroke="#1fa877"/>
     <path d="M97 83h18M97 99h18" stroke="#fff"/>
   </g>
-  <g fill="none" stroke="#e6e9f2" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+  <g fill="none" stroke="#4d7cfe" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
     <circle cx="192" cy="78" r="21"/>
     <path d="M233 57v62"/><circle cx="254" cy="78" r="21"/>
     <path id="s" d="M323 63c-3-4-8-6-13-6-8 0-14 4-14 10 0 14 28 7 28 21 0 7-6 11-14 11-6 0-12-3-15-7"/>
-    <path d="M344 79h16" stroke="#4d7cfe"/>
+    <path d="M344 79h16" stroke="#1fa877"/>
     <circle cx="400" cy="78" r="21"/><path d="M421 34v65"/>
     <path d="M442 57v42M442 78c0-13 7-21 19-21"/>
     <circle cx="493" cy="78" r="21"/><path d="M514 57v42"/>
