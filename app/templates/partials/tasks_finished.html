@@ -1,0 +1,92 @@
+{% import "macros/ui.html" as ui %}
+{% if not finished_tasks %}
+  {% if filters.q or filters.type or filters.result %}
+    {{ ui.empty_state('No matching tasks.', action_label='Clear filters', action_href=url_for('backups.list_backups', tab=active_tab)) }}
+  {% else %}
+    {{ ui.empty_state('No finished tasks yet. Start a backup or restore from Protection.', action_label='Go to Protection', action_href=url_for('protection.index')) }}
+  {% endif %}
+{% else %}
+  <div class="protection-table-wrap">
+    <table class="protection-table tasks-table{% if can_act %} has-actions{% endif %}">
+      <thead>
+        <tr>
+          <th>Result</th>
+          <th>Volume</th>
+          <th>Task</th>
+          <th>Finished (UTC)</th>
+          <th class="col-took">Took</th>
+          {% if can_act %}<th class="col-action"><span class="sr-only">Action</span></th>{% endif %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for t in finished_tasks %}
+          {% set vol_label = t.volume_name or t.volume_id or 'volume' %}
+          <tr data-task-id="{{ t.id }}" data-stage="{{ t.stage }}">
+            <td class="col-result">
+              {% if t.status == 'succeeded' %}
+                {{ ui.status('Succeeded', tone='ok', icon='check') }}
+              {% elif t.status == 'cancelled' %}
+                {{ ui.status('Cancelled', tone='muted') }}
+              {% else %}
+                {{ ui.status('Failed (superseded)', tone='muted') }}
+              {% endif %}
+            </td>
+            <td class="name">{{ vol_label }}</td>
+            <td>
+              {% if t.task_type == 'restore' %}
+                Restore, {{ t.source_cluster_name or 'unknown cluster' }} to {{ t.dest_cluster_name or 'unknown cluster' }}{% if t.is_overwrite and t.dest_volume_label %}, overwriting {{ t.dest_volume_label }}{% elif t.dest_volume_label %}, volume {{ t.dest_volume_label }}{% endif %}
+              {% else %}
+                {% set mode_label = 'incremental' if t.is_incremental else ('full' if t.is_incremental is not none else t.backup_mode) %}
+                Backup, {{ t.source_cluster_name or 'unknown cluster' }}{% if mode_label %}, {{ mode_label }}{% endif %}
+              {% endif %}
+            </td>
+            <td class="col-date">{{ (t.finished_at or t.updated_at)|fmt_utc }}</td>
+            <td class="col-took">{{ t.took or '-' }}</td>
+            {% if can_act %}
+              <td class="col-action">
+                {% if t.task_type == 'backup' and t.status == 'succeeded' and t.source_backup_id %}
+                  <a class="btn btn-secondary btn-xs" href="{{ url_for('protection.index', recovery_q=t.source_backup_id, select=t.id) }}">Restore in Protection</a>
+                {% elif is_admin and not (t.task_type == 'backup' and t.status == 'succeeded') %}
+                  <form method="post" action="{{ url_for('backups.delete_task', task_id=t.id) }}" class="task-delete-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="tab" value="{{ active_tab }}">
+                    <button
+                      type="submit"
+                      class="btn btn-secondary btn-xs"
+                      data-focus-key="del-fin-{{ t.id }}"
+                      aria-label="Delete task #{{ t.id }} from history"
+                      onclick="return confirm('Remove task #{{ t.id }} from history?\n\nThis only clears the record in ops-dras; it does not delete any backup or volume in OpenStack.');"
+                    >Delete</button>
+                  </form>
+                {% endif %}
+              </td>
+            {% endif %}
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <p class="muted small table-count">
+    {% if active_tab == 'overview' %}
+      {{ finished_tasks|length }} of {{ finished_total }} shown
+      {% if finished_total > finished_tasks|length %}
+        &middot; <a href="{{ url_for('backups.list_backups', tab='finished', q=filters.q or None, type=filters.type or None, result=filters.result or None) }}">View all {{ finished_total }} finished</a>
+      {% endif %}
+    {% else %}
+      {{ finished_total }} finished task{{ '' if finished_total == 1 else 's' }}
+    {% endif %}
+  </p>
+
+  {% if active_tab == 'finished' and finished_pages > 1 %}
+    <nav class="pagination" aria-label="Finished task pages">
+      {% if page > 1 %}
+        {{ ui.button('Previous', variant='secondary', href=url_for('backups.list_backups', tab='finished', page=page - 1, q=filters.q or None, type=filters.type or None, result=filters.result or None)) }}
+      {% endif %}
+      <span class="muted small">Page {{ page }} of {{ finished_pages }}</span>
+      {% if page < finished_pages %}
+        {{ ui.button('Next', variant='secondary', href=url_for('backups.list_backups', tab='finished', page=page + 1, q=filters.q or None, type=filters.type or None, result=filters.result or None)) }}
+      {% endif %}
+    </nav>
+  {% endif %}
+{% endif %}

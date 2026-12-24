@@ -1,0 +1,106 @@
+{% import "macros/ui.html" as ui %}
+<div class="tasks-section-head">
+  <h2>Needs attention</h2>
+  {% if active_tab == 'overview' and counts.attention > attention_tasks|length %}
+    <a class="small" href="{{ url_for('backups.list_backups', tab='attention') }}">View all {{ counts.attention }}</a>
+  {% endif %}
+</div>
+{% if not attention_tasks %}
+  {% if active_tab == 'attention' and (filters.q or filters.type or filters.status == 'unverified') %}
+    {{ ui.empty_state('No matching tasks need attention.', action_label='Clear filters', action_href=url_for('backups.list_backups', tab='attention')) }}
+  {% else %}
+    <p class="muted tasks-none">No failed or unverified tasks need attention.</p>
+  {% endif %}
+{% else %}
+  <div class="att">
+    {% for t in attention_tasks %}
+      {% set vol_label = t.volume_name or t.volume_id or 'volume' %}
+      <article class="task-row" data-task-id="{{ t.id }}" data-stage="{{ t.stage }}">
+        <div class="task-state">
+          {% if t.is_unverified %}
+            {{ ui.status('Result unknown', tone='wait', icon='warn') }}
+          {% else %}
+            {{ ui.status('Failed', tone='bad', icon='cross') }}
+          {% endif %}
+          <p class="muted small">{{ (t.finished_at or t.updated_at)|fmt_utc }}</p>
+        </div>
+
+        <div class="task-body">
+          <p>
+            <span class="name">{{ 'Restore' if t.task_type == 'restore' else 'Back up' }} {{ vol_label }}</span>
+            <span class="muted">
+              {% if t.task_type == 'restore' %}
+                from {{ t.source_cluster_name or 'unknown cluster' }} to {{ t.dest_cluster_name or 'unknown cluster' }}{% if t.is_overwrite and t.dest_volume_label %}, overwriting {{ t.dest_volume_label }}{% elif t.dest_volume_label %}, volume {{ t.dest_volume_label }}{% endif %}
+              {% else %}
+                on {{ t.source_cluster_name or 'unknown cluster' }}
+              {% endif %}
+            </span>
+          </p>
+
+          {% if t.is_unverified %}
+            {% if t.dest_volume_label %}
+              <p>
+                Do not retry blindly. Check volume <strong>{{ t.dest_volume_label }}</strong> in OpenStack first.
+                {% if t.message %} {{ t.message }}{% endif %}
+              </p>
+            {% else %}
+              <p>
+                Do not retry blindly. The restored destination volume has not been recorded yet. Look for a newly created volume on <strong>{{ t.dest_cluster_name or 'the destination cluster' }}</strong> in OpenStack before restoring again.
+                {% if t.message %} {{ t.message }}{% endif %}
+              </p>
+            {% endif %}
+          {% elif t.message %}
+            <p>{{ t.message }}</p>
+          {% endif %}
+
+          <details data-detail-key="att-{{ t.id }}">
+            <summary data-focus-key="att-sum-{{ t.id }}">{% if t.is_unverified and t.dest_volume_id %}Volume ID and technical details{% else %}Technical details{% endif %}</summary>
+            {% if t.dest_volume_id %}
+              <code>Destination volume ID: {{ t.dest_volume_id }}</code>
+            {% endif %}
+            <code>task {{ t.id }}, stage {{ t.stage }}, attempts {{ t.attempts }}/{{ t.max_attempts }}{% if t.error_code %}, {{ t.error_code }}{% endif %}</code>
+            {% if t.error_detail and t.error_detail != t.message %}
+              <code>{{ t.error_detail }}</code>
+            {% endif %}
+            <dl class="task-timeline">
+              <div><dt>Queued</dt><dd>{{ t.created_at|fmt_utc }}</dd></div>
+              <div><dt>Started</dt><dd>{{ t.started_at|fmt_utc if t.started_at else 'Not started' }}</dd></div>
+              <div><dt>Finished</dt><dd>{{ t.finished_at|fmt_utc if t.finished_at else 'Not recorded' }}</dd></div>
+            </dl>
+          </details>
+        </div>
+
+        <div class="task-acts">
+          {% if t.is_unverified and t.dest_volume_id %}
+            <button type="button" class="btn btn-secondary copy-id-btn" data-copy="{{ t.dest_volume_id }}" data-focus-key="copy-{{ t.id }}">Copy volume ID</button>
+          {% endif %}
+          {% if is_admin %}
+            <form method="post" action="{{ url_for('backups.delete_task', task_id=t.id) }}" class="task-delete-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input type="hidden" name="tab" value="{{ active_tab }}">
+              <button
+                type="submit"
+                class="btn btn-secondary"
+                data-focus-key="del-{{ t.id }}"
+                aria-label="Delete task #{{ t.id }} from history"
+                onclick="return confirm('Remove task #{{ t.id }} from history?\n\nThis only clears the record in ops-dras; it does not delete any backup or volume in OpenStack.');"
+              >Delete</button>
+            </form>
+          {% endif %}
+        </div>
+      </article>
+    {% endfor %}
+  </div>
+
+  {% if active_tab == 'attention' and attention_pages > 1 %}
+    <nav class="pagination" aria-label="Needs attention pages">
+      {% if page > 1 %}
+        {{ ui.button('Previous', variant='secondary', href=url_for('backups.list_backups', tab='attention', page=page - 1, q=filters.q or None, type=filters.type or None, status=filters.status or None)) }}
+      {% endif %}
+      <span class="muted small">Page {{ page }} of {{ attention_pages }}</span>
+      {% if page < attention_pages %}
+        {{ ui.button('Next', variant='secondary', href=url_for('backups.list_backups', tab='attention', page=page + 1, q=filters.q or None, type=filters.type or None, status=filters.status or None)) }}
+      {% endif %}
+    </nav>
+  {% endif %}
+{% endif %}

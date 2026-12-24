@@ -9,7 +9,7 @@ import logging
 import os
 
 from flask import current_app
-from sqlalchemy import case, create_engine, func, inspect, or_, select, text, update
+from sqlalchemy import and_, case, create_engine, exists, func, inspect, not_, or_, select, text, update
 from sqlalchemy.engine import make_url
 from werkzeug.security import generate_password_hash
 
@@ -197,6 +197,7 @@ def delete_cluster(cluster_id):
 def create_task(task_type, volume_id=None, volume_name=None, source_backup_id=None,
                 source_cluster_id=None, dest_cluster_id=None, created_by=None,
                 status="queued", message=None, dest_volume_id=None,
+                dest_volume_name=None,
                 idempotency_key=None, max_attempts=3, backup_mode="full",
                 parent_backup_id=None):
     with db_cursor() as conn:
@@ -213,6 +214,7 @@ def create_task(task_type, volume_id=None, volume_name=None, source_backup_id=No
             task_type=task_type, volume_id=volume_id, volume_name=volume_name,
             source_backup_id=source_backup_id, source_cluster_id=source_cluster_id,
             dest_cluster_id=dest_cluster_id, dest_volume_id=dest_volume_id,
+            dest_volume_name=dest_volume_name,
             backup_mode=backup_mode, parent_backup_id=parent_backup_id,
             status=status, stage="queued", message=message, created_by=created_by,
             idempotency_key=idempotency_key, max_attempts=max_attempts,
@@ -278,6 +280,185 @@ def count_tasks(status=None, task_type=None, search=None):
         return conn.execute(query).scalar_one()
 
 
+def _task_search_clause(search):
+    pattern = f"%{_escape_like(search)}%"
+    return or_(
+        tasks.c.volume_name.ilike(pattern, escape="\\"),
+        tasks.c.volume_id.ilike(pattern, escape="\\"),
+        tasks.c.dest_volume_name.ilike(pattern, escape="\\"),
+        tasks.c.dest_volume_id.ilike(pattern, escape="\\"),
+        tasks.c.message.ilike(pattern, escape="\\"),
+    )
+
+
+def _superseded_failed_backup_expr():
+    """True for failed backups replaced by a newer succeeded backup of the same volume and cluster."""
+    newer = tasks.alias("newer_backup")
+    is_newer = case(
+        (
+            and_(newer.c.finished_at.is_not(None), tasks.c.finished_at.is_not(None)),
+            or_(
+                newer.c.finished_at > tasks.c.finished_at,
+                and_(newer.c.finished_at == tasks.c.finished_at, newer.c.id > tasks.c.id),
+            ),
+        ),
+        else_=(newer.c.id > tasks.c.id),
+    )
+    return and_(
+        tasks.c.task_type == "backup",
+        tasks.c.status == "failed",
+        tasks.c.stage != "unverified",
+        tasks.c.volume_id.is_not(None),
+        tasks.c.source_cluster_id.is_not(None),
+        exists(
+            select(1).where(
+                newer.c.task_type == "backup",
+                newer.c.status == "succeeded",
+                newer.c.volume_id == tasks.c.volume_id,
+                newer.c.source_cluster_id == tasks.c.source_cluster_id,
+                is_newer,
+            )
+        ),
+    )
+
+
+def task_tab_counts():
+    superseded = _superseded_failed_backup_expr()
+    attention_cond = and_(tasks.c.status == "failed", not_(superseded))
+    progress_cond = tasks.c.status.in_(["queued", "running"])
+    finished_cond = or_(tasks.c.status.in_(["succeeded", "cancelled"]), superseded)
+    with db_cursor() as conn:
+        row = conn.execute(
+            select(
+                func.coalesce(func.sum(case((attention_cond, 1), else_=0)), 0).label("attention"),
+                func.coalesce(func.sum(case((progress_cond, 1), else_=0)), 0).label("in_progress"),
+                func.coalesce(func.sum(case((finished_cond, 1), else_=0)), 0).label("finished"),
+            )
+        ).mappings().one()
+        return {
+            "attention": int(row["attention"]),
+            "in_progress": int(row["in_progress"]),
+            "finished": int(row["finished"]),
+        }
+
+
+def _apply_attention_filters(query, task_type=None, search=None, only_unverified=False):
+    superseded = _superseded_failed_backup_expr()
+    query = query.where(tasks.c.status == "failed", not_(superseded))
+    if only_unverified:
+        query = query.where(tasks.c.stage == "unverified")
+    if task_type:
+        query = query.where(tasks.c.task_type == task_type)
+    if search:
+        query = query.where(_task_search_clause(search))
+    return query
+
+
+def count_attention_tasks(task_type=None, search=None, only_unverified=False):
+    query = _apply_attention_filters(
+        select(func.count()).select_from(tasks),
+        task_type=task_type,
+        search=search,
+        only_unverified=only_unverified,
+    )
+    with db_cursor() as conn:
+        return conn.execute(query).scalar_one()
+
+
+def list_attention_tasks(limit=20, offset=0, task_type=None, search=None, only_unverified=False):
+    query = _apply_attention_filters(
+        _task_query(),
+        task_type=task_type,
+        search=search,
+        only_unverified=only_unverified,
+    )
+    order_priority = case((tasks.c.stage == "unverified", 0), else_=1)
+    with db_cursor() as conn:
+        rows = conn.execute(
+            query.order_by(order_priority.asc(), tasks.c.id.desc()).limit(limit).offset(offset)
+        ).mappings()
+        return [dict(row) for row in rows]
+
+
+def _apply_progress_filters(query, status=None, task_type=None, search=None):
+    query = query.where(tasks.c.status.in_(["queued", "running"]))
+    if status in {"queued", "running"}:
+        query = query.where(tasks.c.status == status)
+    if task_type:
+        query = query.where(tasks.c.task_type == task_type)
+    if search:
+        query = query.where(_task_search_clause(search))
+    return query
+
+
+def count_in_progress_tasks(status=None, task_type=None, search=None):
+    query = _apply_progress_filters(
+        select(func.count()).select_from(tasks),
+        status=status,
+        task_type=task_type,
+        search=search,
+    )
+    with db_cursor() as conn:
+        return conn.execute(query).scalar_one()
+
+
+def list_in_progress_tasks(limit=20, offset=0, status=None, task_type=None, search=None):
+    query = _apply_progress_filters(
+        _task_query(),
+        status=status,
+        task_type=task_type,
+        search=search,
+    )
+    order_priority = case((tasks.c.status == "running", 0), else_=1)
+    with db_cursor() as conn:
+        rows = conn.execute(
+            query.order_by(order_priority.asc(), tasks.c.id.desc()).limit(limit).offset(offset)
+        ).mappings()
+        return [dict(row) for row in rows]
+
+
+def _apply_finished_filters(query, task_type=None, result=None, search=None):
+    superseded = _superseded_failed_backup_expr()
+    query = query.where(or_(tasks.c.status.in_(["succeeded", "cancelled"]), superseded))
+    if result in {"succeeded", "cancelled"}:
+        query = query.where(tasks.c.status == result)
+    elif result == "failed":
+        query = query.where(superseded)
+    if task_type:
+        query = query.where(tasks.c.task_type == task_type)
+    if search:
+        query = query.where(_task_search_clause(search))
+    return query
+
+
+def count_finished_tasks(task_type=None, result=None, search=None):
+    query = _apply_finished_filters(
+        select(func.count()).select_from(tasks),
+        task_type=task_type,
+        result=result,
+        search=search,
+    )
+    with db_cursor() as conn:
+        return conn.execute(query).scalar_one()
+
+
+def list_finished_tasks(limit=20, offset=0, task_type=None, result=None, search=None):
+    superseded = _superseded_failed_backup_expr()
+    query = _apply_finished_filters(
+        _task_query().add_columns(superseded.label("superseded_failed")),
+        task_type=task_type,
+        result=result,
+        search=search,
+    )
+    with db_cursor() as conn:
+        rows = conn.execute(
+            query.order_by(func.coalesce(tasks.c.finished_at, tasks.c.updated_at).desc(), tasks.c.id.desc())
+            .limit(limit)
+            .offset(offset)
+        ).mappings()
+        return [dict(row) for row in rows]
+
+
 def _recovery_points_filters(query, search=None, cluster_id=None):
     query = query.where(
         tasks.c.task_type == "backup",
@@ -319,6 +500,43 @@ def list_recovery_points(limit=10, offset=0, search=None, cluster_id=None):
     with db_cursor() as conn:
         rows = conn.execute(query.order_by(tasks.c.id.desc()).limit(limit).offset(offset)).mappings()
         return [dict(row) for row in rows]
+
+
+def latest_backups_for_volumes(cluster_id, volume_ids):
+    """Return the latest succeeded backup task metadata keyed by volume_id."""
+    if not cluster_id or not volume_ids:
+        return {}
+    unique_ids = list(dict.fromkeys(vid for vid in volume_ids if isinstance(vid, str) and vid))
+    if not unique_ids:
+        return {}
+    latest = {}
+    chunk_size = 500
+    with db_cursor() as conn:
+        for start in range(0, len(unique_ids), chunk_size):
+            chunk = unique_ids[start : start + chunk_size]
+            query = (
+                select(
+                    tasks.c.id,
+                    tasks.c.volume_id,
+                    tasks.c.source_backup_id,
+                    tasks.c.is_incremental,
+                    tasks.c.backup_mode,
+                    tasks.c.finished_at,
+                    tasks.c.updated_at,
+                )
+                .where(
+                    tasks.c.task_type == "backup",
+                    tasks.c.status == "succeeded",
+                    tasks.c.source_cluster_id == cluster_id,
+                    tasks.c.volume_id.in_(chunk),
+                )
+                .order_by(tasks.c.id.desc())
+            )
+            for row in conn.execute(query).mappings():
+                vid = row["volume_id"]
+                if vid not in latest:
+                    latest[vid] = dict(row)
+    return latest
 
 
 def dashboard_stats():
