@@ -285,3 +285,15 @@ Base image notice
 The container image builds on python:3.12-slim, which includes CPython
 (PSF-2.0) and Debian OS packages. Copyright and license notices for Debian
 packages reside under /usr/share/doc/*/copyright inside the container image.
+
+Documentation assets (repository only, not in the container image)
+------------------------------------------------------------------
+
+The SVG files in docs/diagrams embed a subset of the Excalifont font and were
+exported with Excalidraw.
+
+- Excalifont Regular 1.000
+  Copyright (c) 2024 by Excalidraw. All rights reserved.
+  License: SIL Open Font License, Version 1.1 (OFL-1.1)
+  License text: https://openfontlicense.org/open-font-license-official-text/
+  Source: https://github.com/excalidraw/excalidraw/tree/master/packages/excalidraw/fonts/Excalifont
