@@ -102,12 +102,9 @@ You need Docker with Compose. This runs the published image on
    docker compose -f docker-compose.quickstart.yml up -d
    ```
 
-   The Compose file pins `ghcr.io/sulaimantok/ops-dras:0.2.0` by default via
+   The Compose file pins `ghcr.io/sulaimantok/ops-dras:0.2.4` by default via
    `OPS_DRAS_IMAGE_TAG` (not `latest`). The app runs `alembic upgrade head`
    before Gunicorn starts.
-
-   The pictures and features on this page come from `main`, so the release this
-   quick start installs may be older and lack some of them.
 
 3. Open `http://localhost:8080` and sign in as `admin` with
    `DEFAULT_ADMIN_PASSWORD` from `.env`.
