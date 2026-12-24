@@ -9,6 +9,7 @@ data/
 backups/
 deploy/
 tests/
+docs/
 .github/
 .DS_Store
 .git/
