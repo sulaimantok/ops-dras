@@ -1,14 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 364 96" width="364" height="96" role="img" aria-label="ops-dras">
   <title>ops-dras</title>
-  <!-- Twin-Node Relay mark inside a dark steel slate rounded badge so it stays crisp on both light and dark GitHub backgrounds. -->
-  <rect x="8" y="8" width="80" height="80" rx="18" fill="#0f172a"/>
+  <style>
+    .badge { fill: #0f172a; stroke: #334155; stroke-width: 2; }
+    .word { fill: #1d4ed8; }
+    .hyphen { fill: #0284c7; }
+    @media (prefers-color-scheme: dark) {
+      .badge { fill: #0f172a; stroke: #64748b; stroke-width: 2.5; }
+      .word { fill: #f8fafc; }
+      .hyphen { fill: #38bdf8; }
+    }
+  </style>
+  <!-- Twin-Node Relay mark inside a steel slate badge with adaptive outline for light and dark GitHub backgrounds. -->
+  <rect class="badge" x="8" y="8" width="80" height="80" rx="18"/>
   <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="6">
     <rect x="20" y="25" width="24" height="46" rx="6" stroke="#60a5fa"/>
     <rect x="52" y="25" width="24" height="46" rx="6" stroke="#38bdf8"/>
     <path d="M32 48h32m-8-8 8 8-8 8" stroke="#f8fafc"/>
   </g>
-  <!-- Wordmark in Cobalt with a sky-blue relay hyphen; legible on both light (#fff) and dark (#0d1117) backgrounds. -->
   <text x="110" y="65" font-family="'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="54" font-weight="700" letter-spacing="-2">
-    <tspan fill="#2563eb">ops</tspan><tspan fill="#0284c7">-</tspan><tspan fill="#2563eb">dras</tspan>
+    <tspan class="word">ops</tspan><tspan class="hyphen">-</tspan><tspan class="word">dras</tspan>
   </text>
 </svg>

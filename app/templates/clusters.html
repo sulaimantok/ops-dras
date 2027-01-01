@@ -117,7 +117,11 @@
 {% endif %}
 
 {% if not clusters %}
-  {{ ui.empty_state('No clusters yet. Use "Add New Cluster" above to register the first one.') }}
+  {% if session.get('role') == 'admin' %}
+    {{ ui.empty_state('No clusters yet. Use "Add New Cluster" above to register the first one.') }}
+  {% else %}
+    {{ ui.empty_state('No clusters registered yet. Ask an administrator to register an OpenStack cluster.') }}
+  {% endif %}
 {% else %}
 <ul class="cluster-list">
   {% for c in clusters %}
@@ -204,7 +208,7 @@
             Test connection
           </button>
           <button type="submit" formaction="{{ url_for('clusters.delete_cluster', cluster_id=c.id) }}" class="btn btn-danger"
-                  onclick="return confirm('Delete cluster {{ c.name }}? Past task history referencing it will keep showing its name but can no longer be used for new backups/restores.')">
+                  data-confirm-message="Delete cluster {{ c.name }}? Past task history referencing it will keep showing its name but can no longer be used for new backups/restores.">
             Delete
           </button>
         </div>

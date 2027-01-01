@@ -242,7 +242,7 @@ svg.ico-sm { width: 15px; height: 15px; }
   min-height: 44px;
   min-width: 44px;
   padding: 6px 10px;
-  border: 1px solid rgba(148, 163, 184, 0.5);
+  border: 1px solid var(--control);
   border-radius: var(--r);
   background: transparent;
   color: #ffffff;
@@ -332,7 +332,7 @@ svg.ico-sm { width: 15px; height: 15px; }
   justify-content: center;
   min-height: 36px;
   padding: 6px 12px;
-  border: 1px solid rgba(148, 163, 184, 0.45);
+  border: 1px solid var(--control);
   border-radius: var(--r);
   color: var(--navy-text);
   font-size: 13px;
@@ -341,7 +341,7 @@ svg.ico-sm { width: 15px; height: 15px; }
 }
 .sidebar-logout:hover {
   background: var(--navy-hover);
-  border-color: var(--navy-bar);
+  border-color: var(--navy-muted);
   color: #ffffff;
   text-decoration: none;
 }
@@ -1185,6 +1185,7 @@ label.f { display: block; font-size: 14px; font-weight: 600; margin-bottom: var(
   .container { padding: 20px 18px 32px; }
   .site-footer { padding: 14px 18px 24px; }
   .nav-item { min-height: 44px; }
+  .sidebar-logout { min-height: 44px; }
 }
 
 @media (max-width: 1020px) {

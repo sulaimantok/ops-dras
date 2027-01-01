@@ -289,11 +289,14 @@ packages reside under /usr/share/doc/*/copyright inside the container image.
 Bundled frontend assets (shipped in the container image)
 --------------------------------------------------------
 
-1. IBM Plex Sans (subsetted variable WOFF2, font-weight 100 700)
+1. IBM Plex Sans Var (unmodified variable WOFF2, Roman, Version 3.000)
+   Package:      @ibm/plex-sans-variable@0.2.0 (fonts/complete/woff2/IBM Plex Sans Var-Roman.woff2)
    File:         app/static/fonts/ibm-plex-sans.woff2
+   SHA-256:      e978248b6b56da9e372975322a98dd9a51135d1b375e32ed6d5ca69f3aab792d
+   Status:       Unmodified upstream binary (wght 100-700, wdth 85-100, 891 glyphs)
    License:      SIL Open Font License, Version 1.1 (OFL-1.1)
    Copyright:    Copyright (c) 2017 IBM Corp. with Reserved Font Name "Plex"
-   Source:       https://github.com/IBM/plex
+   Source:       https://github.com/IBM/plex/releases/tag/%40ibm%2Fplex-sans-variable%400.2.0
    License text: third_party_licenses/ibm-plex-sans-OFL.txt
 
 Documentation assets (repository only, not in the container image)

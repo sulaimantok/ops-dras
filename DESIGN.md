@@ -10,7 +10,7 @@ The Twin-Node Relay mark represents two OpenStack volume/cluster nodes linked by
 
 - **On dark backgrounds** (sidebar header, login header, favicon badge): `#60a5fa` left node, `#38bdf8` right node, `#f8fafc` bridge arrow.
 - **On light backgrounds** (mobile topbar brand): `#1d4ed8` left node, `#0284c7` right node, `#0f172a` bridge arrow.
-- **Assets**: `app/static/images/favicon.svg` (linked in `base.html`) and `docs/images/logo.svg` (Cobalt wordmark `#2563eb` / `#0284c7` paired with the Twin-Node Relay mark inside a `#0f172a` badge for readability on both light and dark GitHub backgrounds).
+- **Assets**: `app/static/images/favicon.svg` (linked in `base.html`) and `docs/images/logo.svg` (single-file adaptive SVG using `@media (prefers-color-scheme: dark)` so light mode shows `#1d4ed8` / `#0284c7` with `#334155` badge outline and dark mode switches to `#f8fafc` / `#38bdf8` with `#64748b` badge outline).
 
 ## Tokens - Colors
 
@@ -76,7 +76,7 @@ Compatibility aliases (`--panel-2`, `--border`, `--accent`, `--accent-2`, `--dan
 
 ## Tokens - Typography
 
-- **Sans stack**: self-hosted variable **IBM Plex Sans** (`app/static/fonts/ibm-plex-sans.woff2`, `font-weight: 100 700`, SIL OFL 1.1 in `third_party_licenses/ibm-plex-sans-OFL.txt`, registered in `THIRD_PARTY_NOTICES`) with system fallback `-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`. Zero external CDN requests; safe for air-gapped networks.
+- **Sans stack**: self-hosted unmodified **IBM Plex Sans Var** (`@ibm/plex-sans-variable@0.2.0`, Version 3.000, `app/static/fonts/ibm-plex-sans.woff2`, `wght 100..700`, `wdth 85..100`, 891 glyphs, SIL OFL 1.1 in `third_party_licenses/ibm-plex-sans-OFL.txt`, SHA-256 and provenance in `THIRD_PARTY_NOTICES`) with system fallback `-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`. Zero external CDN requests; safe for air-gapped networks.
 - **Numeric figures**: `font-variant-numeric: tabular-nums` on `body` so timestamps, sizes, and counts align vertically.
 - **Mono stack**: `ui-monospace, SFMono-Regular, Menlo, monospace` for UUIDs, volume/backup IDs, URLs, and UTC readouts (`overflow-wrap: anywhere`).
 

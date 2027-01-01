@@ -1,6 +1,6 @@
 import logging
 
-from flask import Flask, session
+from flask import Flask, g, request, session
 
 from config import Config
 from app import db as db_module
@@ -30,11 +30,19 @@ def create_app(config_object=Config):
     def _attention_count():
         if not session.get("user_id"):
             return 0
-        try:
-            return int(db_module.task_tab_counts().get("attention", 0))
-        except Exception:
-            app.logger.debug("Unable to load attention_count for sidebar badge", exc_info=True)
+        endpoint = request.endpoint or ""
+        if endpoint in ("static", "backups.list_backups_fragment") or endpoint.startswith("api."):
             return 0
+        cached = getattr(g, "attention_count", None)
+        if cached is not None:
+            return cached
+        try:
+            count = int(db_module.task_tab_counts().get("attention", 0))
+        except Exception:
+            app.logger.warning("Failed to compute attention count", exc_info=True)
+            count = 0
+        g.attention_count = count
+        return count
 
     app.context_processor(
         lambda: {
