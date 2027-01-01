@@ -125,7 +125,7 @@ You need Docker with Compose. This runs the published image on
    docker compose -f docker-compose.quickstart.yml up -d
    ```
 
-   The Compose file pins `ghcr.io/sulaimantok/ops-dras:0.2.4` by default via
+   The Compose file pins `ghcr.io/sulaimantok/ops-dras:0.3.0` by default via
    `OPS_DRAS_IMAGE_TAG` (not `latest`). On images that include
    `policy_worker.py`, pass `--profile backup-policies` to run `policy-worker`
    alongside `worker`. Building from source with `docker-compose.yml` starts
