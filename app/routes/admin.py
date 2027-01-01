@@ -1,8 +1,8 @@
-from flask import Blueprint, flash, redirect, render_template, request, session, url_for
+from flask import Blueprint, flash, redirect, render_template, request, url_for
 from sqlalchemy.exc import IntegrityError
 
 from app import db
-from app.security.auth import roles_required
+from app.security.auth import get_current_user, roles_required
 
 bp = Blueprint("admin", __name__, url_prefix="/admin")
 
@@ -23,7 +23,7 @@ def create_user():
     except (ValueError, IntegrityError):
         flash("Unable to create user: username may already exist or the input is invalid", "error")
         return redirect(url_for("admin.index"))
-    db.create_audit_log(session.get("username"), "user.created", "user", user_id, f"{username}:{role}", request.remote_addr)
+    db.create_audit_log(get_current_user()["username"], "user.created", "user", user_id, f"{username}:{role}", request.remote_addr)
     flash(f"User '{username}' created", "success")
     return redirect(url_for("admin.index"))
 
@@ -32,7 +32,8 @@ def create_user():
 @roles_required("admin")
 def update_role(username):
     role = request.form.get("role", "")
-    if username == session.get("username") and role != "admin":
+    actor = get_current_user()["username"]
+    if username == actor and role != "admin":
         flash("You cannot remove your own admin role", "error")
         return redirect(url_for("admin.index"))
     try:
@@ -41,6 +42,6 @@ def update_role(username):
         flash(str(exc), "error")
         return redirect(url_for("admin.index"))
     if changed:
-        db.create_audit_log(session.get("username"), "user.role_updated", "user", username, role, request.remote_addr)
+        db.create_audit_log(actor, "user.role_updated", "user", username, role, request.remote_addr)
         flash(f"Role for '{username}' updated", "success")
     return redirect(url_for("admin.index"))

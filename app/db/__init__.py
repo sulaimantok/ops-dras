@@ -13,8 +13,9 @@ from flask import current_app
 from sqlalchemy import and_, case, create_engine, exists, func, inspect, not_, or_, select, text, update
 from sqlalchemy.engine import make_url
 from werkzeug.exceptions import Conflict
-from werkzeug.security import generate_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 
+from config import INSECURE_ADMIN_PASSWORDS, validate_default_admin_password
 from app.db.schema import audit_logs, clusters, metadata, retention_deletions, tasks, users
 from app.security.credentials import CredentialCipher
 from app.security.redaction import redact_error
@@ -100,34 +101,101 @@ def _migrate_cluster_credentials(engine):
                 conn.execute(update(clusters).where(clusters.c.id == row["id"]).values(**values))
 
 
+def _bootstrap_admin_user(engine, config):
+    default_username = (config.get("DEFAULT_ADMIN_USERNAME") or "").strip()
+    with engine.begin() as conn:
+        admin_match = users.c.role == "admin"
+        if default_username:
+            admin_match = or_(admin_match, users.c.username == default_username)
+        has_admin = conn.execute(select(users.c.id).where(admin_match).limit(1)).first() is not None
+        if has_admin:
+            return
+        if not default_username or len(default_username) > 255:
+            raise RuntimeError("DEFAULT_ADMIN_USERNAME must be between 1 and 255 characters on initial bootstrap.")
+        admin_password = validate_default_admin_password(config.get("DEFAULT_ADMIN_PASSWORD"))
+        values = {
+            "username": default_username,
+            "password_hash": generate_password_hash(admin_password),
+            "role": "admin",
+        }
+        # Every Gunicorn worker creates an app instance. Use a native
+        # upsert so simultaneous first boots seed one admin safely.
+        if engine.dialect.name == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert
+            statement = insert(users).values(**values).on_conflict_do_nothing(index_elements=[users.c.username])
+        elif engine.dialect.name == "sqlite":
+            from sqlalchemy.dialects.sqlite import insert
+            statement = insert(users).values(**values).on_conflict_do_nothing(index_elements=[users.c.username])
+        else:
+            statement = users.insert().values(**values)
+        conn.execute(statement)
+
+
+def _warn_insecure_admin_passwords(engine):
+    with engine.connect() as conn:
+        rows = conn.execute(
+            select(users.c.username, users.c.password_hash)
+            .where(users.c.role == "admin")
+            .order_by(users.c.username)
+        ).mappings().all()
+    candidates = sorted(INSECURE_ADMIN_PASSWORDS)
+    for row in rows:
+        username = row["username"]
+        stored_hash = row["password_hash"]
+        if not isinstance(stored_hash, str) or not stored_hash:
+            logger.warning(
+                "Administrator account '%s' has an empty or unreadable password hash. "
+                "Replace this account; see docs/deployment.md#replace-a-legacy-admin-password.",
+                username,
+            )
+            continue
+        for candidate in candidates:
+            try:
+                matched = check_password_hash(stored_hash, candidate)
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "Administrator account '%s' has an unreadable password hash. "
+                    "Replace this account; see docs/deployment.md#replace-a-legacy-admin-password.",
+                    username,
+                )
+                break
+            if matched:
+                logger.warning(
+                    "Administrator account '%s' still uses a documented example password. "
+                    "Create a replacement administrator account, sign in with it, and delete this row via SQL. "
+                    "See docs/deployment.md#replace-a-legacy-admin-password.",
+                    username,
+                )
+                break
+
+
 def init_db(app):
     engine = create_engine(_database_url(app), pool_pre_ping=True, hide_parameters=True)
     app.extensions["ops_dras_db_engine"] = engine
-    _assert_schema(engine)
-    with app.app_context():
-        _migrate_cluster_credentials(engine)
-        with engine.begin() as conn:
-            values = {
-                "username": app.config["DEFAULT_ADMIN_USERNAME"],
-                "password_hash": generate_password_hash(app.config["DEFAULT_ADMIN_PASSWORD"]),
-            }
-            # Every Gunicorn worker creates an app instance. Use a native
-            # upsert so simultaneous first boots seed one admin safely.
-            if engine.dialect.name == "postgresql":
-                from sqlalchemy.dialects.postgresql import insert
-                statement = insert(users).values(**values).on_conflict_do_nothing(index_elements=[users.c.username])
-            elif engine.dialect.name == "sqlite":
-                from sqlalchemy.dialects.sqlite import insert
-                statement = insert(users).values(**values).on_conflict_do_nothing(index_elements=[users.c.username])
-            else:
-                statement = users.insert().values(**values)
-            conn.execute(statement)
+    try:
+        _assert_schema(engine)
+        with app.app_context():
+            _migrate_cluster_credentials(engine)
+            _bootstrap_admin_user(engine, app.config)
+            _warn_insecure_admin_passwords(engine)
+    except Exception:
+        engine.dispose()
+        app.extensions.pop("ops_dras_db_engine", None)
+        raise
 
 
 @contextmanager
 def db_cursor():
     with _engine().begin() as conn:
         yield conn
+
+
+def get_user_by_id(user_id):
+    if isinstance(user_id, bool) or not isinstance(user_id, int):
+        return None
+    with db_cursor() as conn:
+        row = conn.execute(select(users).where(users.c.id == user_id)).mappings().first()
+        return dict(row) if row else None
 
 
 def get_user_by_username(username):

@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 import json
+import secrets
 from threading import Barrier, Event
 from unittest.mock import Mock
 from uuid import uuid4
@@ -655,9 +656,14 @@ def test_policy_blueprint_roles_and_secret_storage(pg_app):
     client = app.test_client()
     with app.app_context():
         cluster = db.create_cluster(name="Example")
+        user_ids = {
+            "viewer": db.create_user("viewer", secrets.token_urlsafe(16), "viewer"),
+            "operator": db.create_user("operator", secrets.token_urlsafe(16), "operator"),
+            "admin": db.get_user_by_username("admin")["id"],
+        }
     for role in ("viewer", "operator", "admin"):
         with client.session_transaction() as session:
-            session.update(user_id=1, role=role, username=role, csrf_token="test-token")
+            session.update(user_id=user_ids[role], csrf_token="test-token")
         page = client.get("/backup-policies")
         assert page.status_code == 200
         assert b'href="/backup-policies" aria-current="page"' in page.data

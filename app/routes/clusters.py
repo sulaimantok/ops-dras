@@ -3,7 +3,7 @@ from urllib.parse import urlparse
 from flask import Blueprint, render_template, request, redirect, url_for, flash, current_app, session
 
 from app import db
-from app.security.auth import login_required, roles_required
+from app.security.auth import get_current_user, login_required, roles_required
 from app.services.openstack import OpenStackClient, OpenStackError
 
 bp = Blueprint("clusters", __name__)
@@ -87,7 +87,7 @@ def create_cluster():
         flash(str(exc), "error")
         return redirect(url_for("clusters.list_clusters"))
     flash(f"Cluster '{fields['name']}' added", "success")
-    db.create_audit_log(session.get("username"), "cluster.created", "cluster", cluster_id, fields["name"], request.remote_addr)
+    db.create_audit_log(get_current_user()["username"], "cluster.created", "cluster", cluster_id, fields["name"], request.remote_addr)
     return redirect(url_for("clusters.list_clusters", _anchor=f"cluster-{cluster_id}"))
 
 
@@ -112,7 +112,7 @@ def update_cluster(cluster_id):
         flash(str(exc), "error")
         return redirect(url_for("clusters.list_clusters", _anchor=f"cluster-{cluster_id}"))
     flash(f"Cluster '{fields.get('name', existing['name'])}' saved", "success")
-    db.create_audit_log(session.get("username"), "cluster.updated", "cluster", cluster_id, fields.get("name"), request.remote_addr)
+    db.create_audit_log(get_current_user()["username"], "cluster.updated", "cluster", cluster_id, fields.get("name"), request.remote_addr)
     return redirect(url_for("clusters.list_clusters", _anchor=f"cluster-{cluster_id}"))
 
 
@@ -128,7 +128,7 @@ def delete_cluster(cluster_id):
         test_results = session.get("cluster_test_results", {})
         test_results.pop(str(cluster_id), None)
         session["cluster_test_results"] = test_results
-        db.create_audit_log(session.get("username"), "cluster.deleted", "cluster", cluster_id, existing["name"], request.remote_addr)
+        db.create_audit_log(get_current_user()["username"], "cluster.deleted", "cluster", cluster_id, existing["name"], request.remote_addr)
         flash(f"Cluster '{existing['name']}' deleted", "success")
     return redirect(url_for("clusters.list_clusters"))
 
@@ -149,7 +149,7 @@ def test_connection(cluster_id):
         session["cluster_test_results"] = test_results
         session.modified = True
         flash(f"Connection to {cfg['name']} succeeded ({result['latency_ms']}ms)", "success")
-        db.create_audit_log(session.get("username"), "cluster.tested", "cluster", cluster_id, f"Success ({result['latency_ms']}ms)", request.remote_addr)
+        db.create_audit_log(get_current_user()["username"], "cluster.tested", "cluster", cluster_id, f"Success ({result['latency_ms']}ms)", request.remote_addr)
     except OpenStackError as exc:
         test_results[str(cluster_id)] = {
             "ok": False,
@@ -160,6 +160,6 @@ def test_connection(cluster_id):
         session["cluster_test_results"] = test_results
         session.modified = True
         flash(f"Connection to {cfg['name']} failed: {exc}", "error")
-        db.create_audit_log(session.get("username"), "cluster.tested", "cluster", cluster_id, f"Failed: {exc}", request.remote_addr)
+        db.create_audit_log(get_current_user()["username"], "cluster.tested", "cluster", cluster_id, f"Failed: {exc}", request.remote_addr)
 
     return redirect(url_for("clusters.list_clusters", _anchor=f"cluster-{cluster_id}"))

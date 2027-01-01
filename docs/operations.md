@@ -116,6 +116,32 @@ Viewers can read schedules. Policy assignment, policy limits, notification
 destinations, and channel state require the admin role. Channel configuration
 is encrypted at rest and omitted from the page after saving.
 
+### Editing cluster endpoints during retention
+
+Do not change a cluster's `auth_url`, project (`project_id` or `project_name`),
+or `region` whenever any row in `retention_deletions` has `deleted_at IS NULL`,
+regardless of `RETENTION_DELETE_ENABLED` (including `0`, because reconciliation
+still runs when automatic deletion is disabled).
+
+Rows in `retention_deletions` reference the cluster by ID. Repointing a cluster
+before pending rows settle can cause reconciliation against the new endpoint or
+project to receive HTTP `404` and mark live backups on the old target as deleted
+(`deleted_at` populated), making them unrestorable through ops-dras. When
+`RETENTION_DELETE_ENABLED=1`, repointing can also send Cinder delete requests to
+the wrong OpenStack endpoint or project.
+
+The UI does not show pending retention deletions. Check the database directly
+before editing a cluster's endpoint, project, or region:
+
+```sql
+SELECT COUNT(*) FROM retention_deletions WHERE deleted_at IS NULL;
+```
+
+Wait until the count is `0` before making the change (set
+`RETENTION_DELETE_ENABLED=0` first if you want to stop new retention intents
+while existing rows finish reconciling), or register a separate cluster entry
+instead.
+
 ### Notification destinations
 
 - **Webhook:** configure an allowed HTTPS destination on port 443. The JSON

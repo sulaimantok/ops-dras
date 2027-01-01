@@ -111,6 +111,13 @@ You need Docker with Compose. This runs the published image on
    sh init_env.sh
    ```
 
+   Startup rejects blank, short, default, or example placeholder values for
+   `SECRET_KEY` (minimum 32 characters) and, on initial bootstrap when no admin
+   account exists, `DEFAULT_ADMIN_PASSWORD` (minimum 12 characters). `init_env.sh`
+   generates valid values for a fresh install without `.env`. For an existing
+   installation, see [Prepare for upgrade](docs/deployment.md#prepare-for-upgrade)
+   before editing `.env`.
+
 2. Start PostgreSQL, the web app, `worker`, and (when using an image that
    includes it) `policy-worker`:
 

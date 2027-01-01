@@ -1,4 +1,5 @@
 import importlib
+import secrets
 
 from alembic import command
 from alembic.config import Config as AlembicConfig
@@ -27,7 +28,7 @@ def _make_cookie_app(tmp_path, monkeypatch, secure_env_value):
     class CookieTestConfig(config_module.Config):
         TESTING = True
         DATABASE_URL = database_url
-        SECRET_KEY = "test-secret"
+        SECRET_KEY = secrets.token_urlsafe(32)
         CLUSTER_CREDENTIALS_KEY = Fernet.generate_key().decode()
         SESSION_COOKIE_SECURE = secure_flag
         DEFAULT_ADMIN_USERNAME = "admin"

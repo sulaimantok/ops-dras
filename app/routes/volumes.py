@@ -1,12 +1,12 @@
 from datetime import datetime, timezone
 import math
 
-from flask import Blueprint, current_app, flash, redirect, render_template, request, session, url_for
+from flask import Blueprint, current_app, flash, redirect, render_template, request, url_for
 
 from app import db
 from app.formatting import DEFAULT_BACKUP_MODE
 from app.routes.backups import _enrich_task_view
-from app.security.auth import login_required, roles_required
+from app.security.auth import get_current_user, login_required, roles_required
 from app.services.openstack import OpenStackClient, OpenStackError
 
 bp = Blueprint("volumes", __name__)
@@ -141,12 +141,13 @@ def backup_volume():
         flash("Missing cluster or volume", "error")
         return redirect(url_for("volumes.list_volumes"))
 
+    actor = get_current_user()["username"]
     task_id, created = db.create_task(
         task_type="backup",
         volume_id=volume_id,
         volume_name=volume_name,
         source_cluster_id=cluster_id,
-        created_by=session.get("username"),
+        created_by=actor,
         status="queued",
         message="Queued",
         backup_mode=backup_mode,
@@ -154,7 +155,7 @@ def backup_volume():
         max_attempts=current_app.config["TASK_MAX_ATTEMPTS"],
     )
     if created:
-        db.create_audit_log(session.get("username"), "backup.queued", "task", task_id, ip_address=request.remote_addr)
+        db.create_audit_log(actor, "backup.queued", "task", task_id, ip_address=request.remote_addr)
         flash(
             f"{backup_mode.title()} backup queued for volume {volume_name} on "
             f"{cluster['name']} (task #{task_id})",

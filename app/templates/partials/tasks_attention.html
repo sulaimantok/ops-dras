@@ -122,7 +122,7 @@
             </dl>
 
             {% if t.is_unverified and t.task_type == 'restore' %}
-              <section class="inc-checklist" data-checklist-task="{{ t.id }}" data-checklist-user="{{ session.get('username') or '' }}" aria-label="Manual verification checklist for task {{ t.id }}">
+              <section class="inc-checklist" data-checklist-task="{{ t.id }}" data-checklist-user="{{ current_user.username if current_user else '' }}" aria-label="Manual verification checklist for task {{ t.id }}">
                 <div class="inc-checklist-head">
                   <h4>Manual verification checklist</h4>
                   <span class="muted small inc-checklist-count" data-checklist-count="{{ t.id }}">0 of 3 checked locally</span>

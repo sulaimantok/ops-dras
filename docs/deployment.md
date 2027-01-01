@@ -110,6 +110,50 @@ restore's duplicate-protection key, and old workers can requeue every running
 task when they start. Restore operator access after the upgraded web and
 workers are healthy.
 
+Starting in `v0.3.0`, `ops-dras`, `worker`, and `policy-worker` refuse to start
+when `SECRET_KEY` is blank, shorter than 32 characters, or set to
+`change-me-in-production` or `please-change-this-to-a-random-value`. On an
+existing installation, replace only `SECRET_KEY` in `.env` with output from
+`openssl rand -hex 32`, and keep `CLUSTER_CREDENTIALS_KEY`, `POSTGRES_PASSWORD`,
+and all other values intact. Do not delete `.env` or rerun `scripts/init_env.sh`
+on an existing installation: `scripts/init_env.sh` refuses to overwrite an
+existing `.env`, and regenerating `.env` would overwrite
+`CLUSTER_CREDENTIALS_KEY` and `POSTGRES_PASSWORD`, breaking decryption of stored
+cluster credentials and database authentication. Reserve `scripts/init_env.sh`
+for fresh installations without `.env`. Rotating `SECRET_KEY` signs out active
+browser sessions.
+
+On a fresh database with no admin account, startup also rejects
+`DEFAULT_ADMIN_PASSWORD` when it is blank, shorter than 12 characters, `admin`,
+or `change-me`. Existing deployments that already have an admin account in the
+database keep starting even if `DEFAULT_ADMIN_PASSWORD` is empty or removed after
+initial bootstrap.
+
+#### Replace a legacy admin password
+
+On every startup, ops-dras checks all accounts with `role = 'admin'` against
+documented example passwords (`admin`, `change-me`) and logs a `WARNING` naming
+any affected username. Startup continues so existing deployments are not locked
+out.
+
+Changing `DEFAULT_ADMIN_PASSWORD` in `.env` does not update password hashes
+already stored in the database. Demoting the old account is not enough either,
+because the example password would still let someone sign in as a viewer. To
+replace a legacy admin account:
+
+1. Open `/admin` and create a new user with the `admin` role and a strong
+   password (at least 12 characters).
+2. Sign out, sign in with the new admin account, and confirm `/admin` works.
+3. Delete the old admin row via SQL (replace `'admin'` with the username shown
+   in the startup warning if different):
+
+   ```sql
+   DELETE FROM users WHERE username = 'admin';
+   ```
+
+4. Confirm login with the old credentials is rejected, then restart the stack
+   and verify the warning log no longer appears.
+
 ### Cookies, localhost, and HTTPS
 
 `SESSION_COOKIE_SECURE` defaults to `1`. Current browsers accept this cookie
@@ -219,6 +263,13 @@ egress to the approved endpoints. Outbound webhook and Slack requests disable
 HTTPS redirects (`allow_redirects=False`) and ignore environment HTTP/HTTPS
 proxy settings (`session.trust_env = False`). SMTP uses implicit TLS. Channel
 secrets use the existing `CLUSTER_CREDENTIALS_KEY`.
+
+> **Operational warning:** Do not change a cluster's `auth_url`, project
+> (`project_id` or `project_name`), or `region` while any row in
+> `retention_deletions` has `deleted_at IS NULL`, regardless of
+> `RETENTION_DELETE_ENABLED`. See
+> [Editing cluster endpoints during retention](operations.md#editing-cluster-endpoints-during-retention)
+> for the SQL check query and impact details.
 
 ## Health checks
 

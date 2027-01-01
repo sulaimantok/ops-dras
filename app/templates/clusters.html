@@ -98,7 +98,7 @@
   </div>
 </div>
 
-{% if session.get('role') == 'admin' %}
+{% if current_user and current_user.role == 'admin' %}
 <details class="cluster-item cluster-item-new" id="cluster-new">
   <summary class="cluster-summary">
     <span class="cluster-add-icon" aria-hidden="true">+</span>
@@ -117,7 +117,7 @@
 {% endif %}
 
 {% if not clusters %}
-  {% if session.get('role') == 'admin' %}
+  {% if current_user and current_user.role == 'admin' %}
     {{ ui.empty_state('No clusters yet. Use "Add New Cluster" above to register the first one.') }}
   {% else %}
     {{ ui.empty_state('No clusters registered yet. Ask an administrator to register an OpenStack cluster.') }}
@@ -160,7 +160,7 @@
             {% endif %}
           </span>
         </div>
-        {% if session.get('role') in ('admin', 'operator') %}
+        {% if current_user and current_user.role in ('admin', 'operator') %}
         <form method="post" action="{{ url_for('clusters.test_connection', cluster_id=c.id) }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <button type="submit" class="btn btn-secondary btn-xs">Run Test Connection</button>
@@ -198,7 +198,7 @@
       </div>
       {% endif %}
 
-      {% if session.get('role') == 'admin' %}
+      {% if current_user and current_user.role == 'admin' %}
       <form method="post" action="{{ url_for('clusters.update_cluster', cluster_id=c.id) }}" class="cluster-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         {{ cluster_fields(c, 'cluster-' ~ c.id) }}
@@ -213,7 +213,7 @@
           </button>
         </div>
       </form>
-      {% elif session.get('role') == 'operator' %}
+      {% elif current_user and current_user.role == 'operator' %}
       <div class="cluster-form">
         <form method="post" action="{{ url_for('clusters.test_connection', cluster_id=c.id) }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
