@@ -6,6 +6,7 @@ import time
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import db
+from app.security.redaction import redact_error, safe_error_code
 from app.services.openstack import OpenStackClient, OpenStackError
 
 logger = logging.getLogger(__name__)
@@ -33,23 +34,23 @@ def process_task(app, task):
         except OpenStackError as exc:
             _handle_failure(app, task, exc)
         except SQLAlchemyError as exc:
-            logger.exception("task %s database error", task["id"])
+            logger.error("task %s database error (%s)", task["id"], type(exc).__name__)
             if task["task_type"] == "restore" and task.get("restore_requested_at") is not None:
-                _requeue_restore_after_db_error(app, task, exc)
+                _requeue_restore_after_db_error(app, task)
             else:
                 _handle_failure(
                     app, task,
-                    OpenStackError(f"Unexpected error: {exc}", code="unexpected_error", retryable=False),
+                    OpenStackError("An unexpected crash interrupted the task", code="unexpected_error", retryable=False),
                 )
         except Exception as exc:  # noqa: BLE001
-            logger.exception("task %s crashed", task["id"])
+            logger.error("task %s crashed (%s)", task["id"], type(exc).__name__)
             _handle_failure(
                 app, task,
-                OpenStackError(f"Unexpected error: {exc}", code="unexpected_error", retryable=False),
+                OpenStackError("An unexpected crash interrupted the task", code="unexpected_error", retryable=False),
             )
 
 
-def _requeue_restore_after_db_error(app, task, exc):
+def _requeue_restore_after_db_error(app, task):
     try:
         db.requeue_restore_monitoring(
             task["id"],
@@ -58,12 +59,16 @@ def _requeue_restore_after_db_error(app, task, exc):
             delay_seconds=app.config["TASK_RETRY_BASE_SECONDS"],
         )
     except SQLAlchemyError:
-        logger.exception("task %s failed to requeue restore monitoring after DB error: %s", task["id"], exc)
+        logger.error("task %s failed to requeue restore monitoring after a database error", task["id"])
         raise
 
 
 def _handle_failure(app, task, exc):
-    logger.error("task %s failed: %s", task["id"], exc)
+    logger.error(
+        "task %s attempt %s failed (%s, %s)", task["id"], task["attempts"], type(exc).__name__,
+        safe_error_code(exc.code),
+    )
+    detail = redact_error(exc)
     restore_accepted = task["task_type"] == "restore" and task.get("restore_requested_at") is not None
     submission_started = task["task_type"] == "restore" and task.get("restore_submission_started")
     attempts = task["attempts"]
@@ -71,11 +76,10 @@ def _handle_failure(app, task, exc):
         delay = app.config["TASK_RETRY_BASE_SECONDS"] * (2 ** max(0, attempts - 1))
         db.retry_task(
             task["id"], f"Temporary failure; retry {attempts + 1}/{task['max_attempts']} in {delay}s",
-            claim_token=task["claim_token"], error_code=exc.code, error_detail=str(exc), delay_seconds=delay,
+            claim_token=task["claim_token"], error_code=exc.code, error_detail=detail, delay_seconds=delay,
         )
         return
     unverified = (restore_accepted or submission_started) and exc.code != "restore_failed"
-    detail = str(exc)
     if unverified and not restore_accepted:
         detail = (
             "OpenStack may have received this restore request. "

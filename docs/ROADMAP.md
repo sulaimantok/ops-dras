@@ -48,9 +48,17 @@ Solid arrows show functionality that exists today. Dashed arrows show planned Op
 
 ### v0.3.0: Scheduled Backups, Retention, Alerts, Private CA, and HTTPS
 
-- Backup schedules using cron policies for OpenStack volumes (planned).
-- Backup retention policies that prune expired scheduled backups by age or count. Manual backups and parents of remaining incremental backups are kept (planned).
-- Failure notifications via webhook, Slack, or email when backup or restore tasks fail (planned).
+- UTC cron schedules create one backup task per schedule, volume, and slot.
+  If another schedule or manual backup is active on that cluster and volume, the
+  due schedule waits and runs its latest slot afterward; an active backup from
+  the same schedule skips the duplicate slot.
+- Age and copy limits apply to scheduled backups with an assigned policy. Retention
+  preserves manual backups and each schedule's newest available backup and chain.
+- Webhook, Slack, and email alerts report failed or unverified backup and restore
+  tasks using redacted summaries.
+- Backup Policies is linked in the development branch alongside the Preview
+  506 Restore, DR Topology, and Incident Monitoring views.
+  See the [policy worker design](high-level-design.md#protect-v030-development).
 - Permanent private CA support (`docker-compose.ca.yml` read-only mount and `REQUESTS_CA_BUNDLE` validation in `OpenStackClient`) that survives container rebuilds without disabling TLS verification (implemented on branch, pending `v0.3.0` release).
 - HTTPS reverse-proxy deployment templates (`docs/templates/Caddyfile.example` and `docs/templates/nginx.conf.example`) with `SESSION_COOKIE_SECURE=1` (implemented on branch, pending `v0.3.0` release).
 

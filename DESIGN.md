@@ -114,7 +114,7 @@ Reusable Jinja macros live in `app/templates/macros/ui.html`:
 - Desktop (`>= 1080px`): two-column grid `248px minmax(0, 1fr)` with sticky `#0f172a` sidebar and `#f4f6f9` workspace (`max-width: 1220px` inner container).
 - Sidebar navigation groups (existing live routes only):
   - **Overview**: Dashboard (`/dashboard`), Volume Inventory (`/volumes`)
-  - **Protection**: Backup & Recovery (`/protection`)
+  - **Protection**: Backup & Recovery (`/protection`), Backup Policies (`/backup-policies`)
   - **Disaster Recovery**: DR Topology (`/topology`), Tasks (`/backups`) with amber `attention_count` badge when `> 0`
   - **System**: Clusters (`/clusters`), Administration (`/admin`, admin only)
   - Footer: signed-in user summary + role + Log out (`/logout`)
@@ -133,3 +133,7 @@ Reusable Jinja macros live in `app/templates/macros/ui.html`:
   - Connection tests (`cluster_test_results`) live in Flask cookie session only and are labeled `"Session test"` with a link to `/clusters`.
   - The 3-item `unverified` restore verification checklist is stored in browser `localStorage` only and is not persisted to the server.
 - **Optional post-merge refresh**: `docs/images/demo.gif` and README screenshots are left unchanged in Phase 3.
+- **Backup Policies (`v0.3.0`)**: uses the light workspace for schedule controls,
+  retention limits, and notification history. Notification forms mask destination
+  credentials. Viewers see schedules, operators can create and pause them, and
+  admins can configure retention and delivery channels.
