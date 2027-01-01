@@ -44,12 +44,33 @@ _PROGRESS_STAGE_LABELS = {
 }
 
 
+def _restore_return_params(backup_id=None):
+    params = {"tab": "restore"}
+    recovery_q = (request.form.get("recovery_q") or "").strip()
+    if recovery_q:
+        params["recovery_q"] = recovery_q
+    elif backup_id:
+        params["recovery_q"] = backup_id
+    recovery_cluster_id = request.form.get("recovery_cluster_id", type=int)
+    if recovery_cluster_id:
+        params["recovery_cluster_id"] = recovery_cluster_id
+    recovery_page = request.form.get("recovery_page", type=int)
+    if recovery_page and recovery_page > 1:
+        params["recovery_page"] = recovery_page
+    month = (request.form.get("month") or "").strip()
+    if month:
+        params["month"] = month
+    day = (request.form.get("day") or "").strip()
+    if day:
+        params["day"] = day
+    return params
+
+
 def _restore_reject_redirect(task_id=None, backup_id=None):
-    if task_id is not None and backup_id:
-        return redirect(url_for("protection.index", tab="restore", recovery_q=backup_id, select=task_id))
+    params = _restore_return_params(backup_id=backup_id)
     if task_id is not None:
-        return redirect(url_for("protection.index", tab="restore", select=task_id))
-    return redirect(url_for("protection.index", tab="restore"))
+        params["select"] = task_id
+    return redirect(url_for("protection.index", **params))
 
 
 def _safe_tasks_tab(raw):
@@ -406,9 +427,13 @@ def restore_backup(task_id):
                 "warning",
             )
             return redirect(url_for(
-                "protection.index", tab="restore", recovery_q=source_backup_id,
-                select=task_id, dest_cluster_id=dest_cluster_id, confirm_retry=restore_task_id,
-                target="existing" if dest_volume_id else "new", dest_volume_id=dest_volume_id,
+                "protection.index",
+                **_restore_return_params(backup_id=source_backup_id),
+                select=task_id,
+                dest_cluster_id=dest_cluster_id,
+                confirm_retry=restore_task_id,
+                target="existing" if dest_volume_id else "new",
+                dest_volume_id=dest_volume_id,
             ))
         flash(f"An equivalent restore task already exists (task #{restore_task_id})", "info")
     return redirect(url_for("backups.list_backups"))
