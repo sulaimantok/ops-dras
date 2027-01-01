@@ -73,13 +73,31 @@ Readiness returns HTTP 200 with `"status":"ready"` and `"database":"ok"`. Add
 `-v` to `down` only if you also want to delete the local PostgreSQL and app data
 volumes.
 
-To upgrade to a newer published version, confirm the tag exists on GHCR, update
-`OPS_DRAS_IMAGE_TAG=<new-version>` in `.env`, and recreate the containers:
+To upgrade to a newer published version, confirm the tag exists on GHCR and
+[prepare the stack for upgrade](#prepare-for-upgrade). Once the old web and
+workers have stopped, set `OPS_DRAS_IMAGE_TAG=<new-version>` in `.env` and run:
 
 ```bash
 docker compose -f docker-compose.quickstart.yml pull
 docker compose -f docker-compose.quickstart.yml up -d
 ```
+
+### Prepare for upgrade
+
+1. Block operator and API access that could submit new tasks. Keep access to the
+   Tasks page for the operator monitoring the upgrade.
+2. Leave the old workers running until the Tasks page shows no queued or
+   running tasks.
+3. Stop all old web and worker instances, including any replicas started
+   outside Compose. For quick-start, run
+   `docker compose -f docker-compose.quickstart.yml stop ops-dras worker`.
+   For a source deployment, run `docker compose stop ops-dras worker`.
+
+Before upgrading across revision `20270101_06`, this order protects the queue
+while the database migrates. Old web instances can release an unverified
+restore's duplicate-protection key, and old workers can requeue every running
+task when they start. Restore operator access after the upgraded web and
+workers are healthy.
 
 ### Cookies, localhost, and HTTPS
 
@@ -105,6 +123,16 @@ docker compose up --build
 
 The application runs Alembic migrations before Gunicorn starts. Both Compose
 stacks contain PostgreSQL, the web service, and a persistent queue worker.
+
+For an existing source deployment, [prepare the stack for upgrade](#prepare-for-upgrade)
+before running `docker compose up -d --build`. Use the same preparation before
+downgrading below `20270101_06`.
+
+Each worker can process a backup and a restore concurrently. With PostgreSQL,
+additional workers can share the queue. For example, on the source Compose
+stack run `docker compose up -d --scale worker=2`. Use a direct PostgreSQL
+connection or a session pool so each running task can hold its advisory lock.
+SQLite is intended for a single worker process.
 
 ### Container notices and OCI labels
 

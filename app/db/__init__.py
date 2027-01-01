@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import logging
 import os
+from uuid import uuid4
 
 from flask import current_app
 from sqlalchemy import and_, case, create_engine, exists, func, inspect, not_, or_, select, text, update
@@ -17,6 +18,7 @@ from app.db.schema import audit_logs, clusters, tasks, users
 from app.security.credentials import CredentialCipher
 
 logger = logging.getLogger(__name__)
+TASK_LOCK_NAMESPACE = 0x4F445241
 
 CLUSTER_FIELDS = [
     "name", "auth_url", "auth_method", "username", "password",
@@ -199,43 +201,72 @@ def create_task(task_type, volume_id=None, volume_name=None, source_backup_id=No
                 status="queued", message=None, dest_volume_id=None,
                 dest_volume_name=None,
                 idempotency_key=None, max_attempts=3, backup_mode="full",
-                parent_backup_id=None):
+                parent_backup_id=None, confirmed_retry_task_id=None, restore_audit=None):
+    values = dict(
+        task_type=task_type, volume_id=volume_id, volume_name=volume_name,
+        source_backup_id=source_backup_id, source_cluster_id=source_cluster_id,
+        dest_cluster_id=dest_cluster_id, dest_volume_id=dest_volume_id,
+        dest_volume_name=dest_volume_name,
+        backup_mode=backup_mode, parent_backup_id=parent_backup_id,
+        status=status, stage="queued", message=message, created_by=created_by,
+        idempotency_key=idempotency_key, max_attempts=max_attempts,
+    )
     with db_cursor() as conn:
-        if idempotency_key:
-            query = select(tasks.c.id, tasks.c.status).where(tasks.c.idempotency_key == idempotency_key)
-            if conn.dialect.name == "postgresql":
-                query = query.with_for_update()
+        if not idempotency_key:
+            result = conn.execute(tasks.insert().values(**values))
+            return result.inserted_primary_key[0], True
+
+        if conn.dialect.name == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert
+        else:
+            from sqlalchemy.dialects.sqlite import insert
+        statement = insert(tasks).values(**values).on_conflict_do_nothing(
+            index_elements=[tasks.c.idempotency_key],
+        ).returning(tasks.c.id)
+        query = select(tasks.c.id, tasks.c.status, tasks.c.stage).where(tasks.c.idempotency_key == idempotency_key)
+        if conn.dialect.name == "postgresql":
+            query = query.with_for_update()
+        used_retry_task_id = None
+        while True:
+            task_id = conn.scalar(statement)
+            if task_id is not None:
+                if restore_audit is not None:
+                    details = [f"overwrite dest_volume_id={dest_volume_id}"] if dest_volume_id else []
+                    if used_retry_task_id is not None:
+                        details.append(f"confirmed_retry_task_id={used_retry_task_id}")
+                    conn.execute(audit_logs.insert().values(
+                        actor=created_by or "system", action="restore.queued", resource_type="task",
+                        resource_id=str(task_id), details=" ".join(details) or None, **restore_audit,
+                    ))
+                return task_id, True
             existing = conn.execute(query).first()
-            if existing and existing.status in {"queued", "running"}:
-                return existing.id, False
             if existing:
+                if existing.status in {"queued", "running"} or (
+                    existing.stage == "unverified" and existing.id != confirmed_retry_task_id
+                ):
+                    return existing.id, False
+                if existing.stage == "unverified":
+                    used_retry_task_id = existing.id
                 conn.execute(update(tasks).where(tasks.c.id == existing.id).values(idempotency_key=None))
-        result = conn.execute(tasks.insert().values(
-            task_type=task_type, volume_id=volume_id, volume_name=volume_name,
-            source_backup_id=source_backup_id, source_cluster_id=source_cluster_id,
-            dest_cluster_id=dest_cluster_id, dest_volume_id=dest_volume_id,
-            dest_volume_name=dest_volume_name,
-            backup_mode=backup_mode, parent_backup_id=parent_backup_id,
-            status=status, stage="queued", message=message, created_by=created_by,
-            idempotency_key=idempotency_key, max_attempts=max_attempts,
-        ))
-        return result.inserted_primary_key[0], True
 
 
-def update_task(task_id, **fields):
-    allowed = {column.name for column in tasks.columns} - {"id", "created_at"}
-    values = {field: value for field, value in fields.items() if field in allowed}
-    if not values:
-        return
+def _owned_task(task_id, claim_token):
+    return and_(tasks.c.id == task_id, tasks.c.status == "running", tasks.c.claim_token == claim_token)
+
+
+def update_task(task_id, *, claim_token, **fields):
     with db_cursor() as conn:
-        conn.execute(update(tasks).where(tasks.c.id == task_id).values(**values, updated_at=text("CURRENT_TIMESTAMP")))
+        result = conn.execute(
+            update(tasks).where(_owned_task(task_id, claim_token)).values(**fields, updated_at=func.now())
+        )
+        return result.rowcount == 1
 
 
 def _task_query():
     source = clusters.alias("source_cluster")
     destination = clusters.alias("dest_cluster")
     return select(
-        tasks,
+        *(column for column in tasks.c if column.name != "claim_token"),
         source.c.name.label("source_cluster_name"),
         destination.c.name.label("dest_cluster_name"),
     ).outerjoin(source, source.c.id == tasks.c.source_cluster_id).outerjoin(destination, destination.c.id == tasks.c.dest_cluster_id)
@@ -560,13 +591,19 @@ def get_task(task_id):
 
 
 def delete_task(task_id):
-    """Remove history only; never delete active tasks or succeeded backups."""
+    """Keep history required for recovery points or outstanding restore confirmations."""
     with db_cursor() as conn:
         result = conn.execute(
             tasks.delete().where(
                 tasks.c.id == task_id,
                 tasks.c.status.notin_(["queued", "running"]),
                 ~((tasks.c.task_type == "backup") & (tasks.c.status == "succeeded")),
+                ~(and_(
+                    tasks.c.task_type == "restore",
+                    tasks.c.status == "failed",
+                    tasks.c.stage == "unverified",
+                    tasks.c.idempotency_key.is_not(None),
+                )),
             )
         )
         return result.rowcount == 1
@@ -580,6 +617,7 @@ def cancel_task(task_id):
                 tasks.c.id == task_id,
                 tasks.c.status == "queued",
                 tasks.c.restore_requested_at.is_(None),
+                tasks.c.restore_submission_started.is_(False),
             )
             .values(
                 status="cancelled", stage="cancelled", message="Cancelled by operator",
@@ -589,32 +627,74 @@ def cancel_task(task_id):
         return result.rowcount == 1
 
 
-def claim_next_task():
-    """Atomically claim one queued task; PostgreSQL workers use SKIP LOCKED."""
+def _ready_task(task_type, recover=False):
+    ready = and_(tasks.c.status == "queued", tasks.c.available_at <= func.now())
+    if recover:
+        ready = or_(ready, tasks.c.status == "running")
+    if task_type == "restore":
+        return and_(ready, tasks.c.task_type == "restore")
+    if task_type == "backup":
+        return and_(ready, tasks.c.task_type != "restore")
+    return ready
+
+
+def _claim_task(conn, condition):
+    return conn.execute(
+        update(tasks).where(condition).values(
+            status="running",
+            stage=case((tasks.c.restore_requested_at.is_not(None), "waiting_restore"), else_="running"),
+            attempts=tasks.c.attempts + 1,
+            claim_token=uuid4().hex,
+            started_at=func.coalesce(tasks.c.started_at, func.now()),
+            updated_at=func.now(),
+        ).returning(tasks)
+    ).mappings().first()
+
+
+def claim_next_task(task_type=None):
     with db_cursor() as conn:
-        query = (
-            select(tasks)
-            .where(tasks.c.status == "queued", tasks.c.available_at <= text("CURRENT_TIMESTAMP"))
-            .order_by(tasks.c.id.asc())
-            .limit(1)
-        )
-        if conn.dialect.name == "postgresql":
-            query = query.with_for_update(skip_locked=True)
-        row = conn.execute(query).mappings().first()
-        if not row:
-            return None
-        claimed = conn.execute(
-            update(tasks)
-            .where(tasks.c.id == row["id"], tasks.c.status == "queued")
-            .values(
-                status="running", stage="running", attempts=tasks.c.attempts + 1,
-                started_at=text("COALESCE(started_at, CURRENT_TIMESTAMP)"),
-                updated_at=text("CURRENT_TIMESTAMP"),
-            )
-        )
-        if claimed.rowcount != 1:
-            return None
-        return dict(conn.execute(select(tasks).where(tasks.c.id == row["id"])).mappings().one())
+        if conn.dialect.name != "sqlite":
+            raise RuntimeError("Use worker_claim for PostgreSQL tasks")
+        ready = _ready_task(task_type)
+        next_id = select(tasks.c.id).where(ready).order_by(tasks.c.id).limit(1).scalar_subquery()
+        row = _claim_task(conn, and_(tasks.c.id == next_id, ready))
+        return dict(row) if row else None
+
+
+@contextmanager
+def worker_claim(task_type):
+    if _engine().dialect.name == "sqlite":
+        yield claim_next_task(task_type)
+        return
+
+    # The session lock survives the claim commit, but releases on disconnect.
+    # All worker writes also check the claim token in case another session takes over.
+    with _engine().connect() as conn:
+        try:
+            with conn.begin():
+                ready = _ready_task(task_type, recover=True)
+                candidates = conn.scalars(select(tasks.c.id).where(ready).order_by(tasks.c.id)).all()
+                row = None
+                for task_id in candidates:
+                    if not conn.scalar(select(func.pg_try_advisory_lock(TASK_LOCK_NAMESPACE, task_id))):
+                        continue
+                    unlocked_row = (
+                        select(tasks.c.id).where(tasks.c.id == task_id, ready)
+                        .with_for_update(skip_locked=True).scalar_subquery()
+                    )
+                    row = _claim_task(conn, tasks.c.id == unlocked_row)
+                    if row:
+                        break
+                    conn.execute(select(func.pg_advisory_unlock(TASK_LOCK_NAMESPACE, task_id)))
+            yield dict(row) if row else None
+        finally:
+            if not conn.invalidated:
+                try:
+                    conn.execute(select(func.pg_advisory_unlock_all()))
+                    conn.commit()
+                except Exception:
+                    conn.invalidate()
+                    raise
 
 
 def _future_timestamp(conn, delay_seconds):
@@ -623,16 +703,15 @@ def _future_timestamp(conn, delay_seconds):
     return text(f"datetime(CURRENT_TIMESTAMP, '+{int(delay_seconds)} seconds')")
 
 
-def complete_task(task_id, audit_action, actor=None, audit_details=None, **fields):
-    allowed = {column.name for column in tasks.columns} - {"id", "created_at"}
-    values = {field: value for field, value in fields.items() if field in allowed}
+def complete_task(task_id, audit_action, *, claim_token, actor=None, audit_details=None, **fields):
     with db_cursor() as conn:
         result = conn.execute(
             update(tasks)
-            .where(tasks.c.id == task_id, tasks.c.status != "succeeded")
+            .where(_owned_task(task_id, claim_token))
             .values(
-                **values,
+                **fields,
                 status="succeeded",
+                claim_token=None,
                 stage="succeeded",
                 error_code=None,
                 error_detail=None,
@@ -652,13 +731,15 @@ def complete_task(task_id, audit_action, actor=None, audit_details=None, **field
         return True
 
 
-def fail_task(task_id, stage, message, error_code=None, error_detail=None, audit_action="task.failed", actor=None):
+def fail_task(task_id, stage, message, *, claim_token, error_code=None, error_detail=None,
+              audit_action="task.failed", actor=None):
     with db_cursor() as conn:
         result = conn.execute(
             update(tasks)
-            .where(tasks.c.id == task_id, tasks.c.status != "succeeded")
+            .where(_owned_task(task_id, claim_token))
             .values(
                 status="failed",
+                claim_token=None,
                 stage=stage,
                 message=message,
                 error_code=error_code,
@@ -679,13 +760,14 @@ def fail_task(task_id, stage, message, error_code=None, error_detail=None, audit
         return True
 
 
-def requeue_restore_monitoring(task_id, message, delay_seconds=5):
+def requeue_restore_monitoring(task_id, message, *, claim_token, delay_seconds=5):
     with db_cursor() as conn:
         result = conn.execute(
             update(tasks)
-            .where(tasks.c.id == task_id, tasks.c.status != "succeeded")
+            .where(_owned_task(task_id, claim_token))
             .values(
                 status="queued",
+                claim_token=None,
                 stage="queued",
                 message=message,
                 attempts=case((tasks.c.attempts > 0, tasks.c.attempts - 1), else_=0),
@@ -696,11 +778,11 @@ def requeue_restore_monitoring(task_id, message, delay_seconds=5):
         return result.rowcount == 1
 
 
-def retry_task(task_id, message, error_code=None, error_detail=None, delay_seconds=5):
+def retry_task(task_id, message, *, claim_token, error_code=None, error_detail=None, delay_seconds=5):
     with db_cursor() as conn:
         conn.execute(
-            update(tasks).where(tasks.c.id == task_id).values(
-                status="queued", stage="queued", message=message,
+            update(tasks).where(_owned_task(task_id, claim_token)).values(
+                status="queued", stage="queued", claim_token=None, message=message,
                 error_code=error_code, error_detail=error_detail,
                 available_at=_future_timestamp(conn, delay_seconds), updated_at=text("CURRENT_TIMESTAMP"),
             )
@@ -708,10 +790,13 @@ def retry_task(task_id, message, error_code=None, error_detail=None, delay_secon
 
 
 def recover_interrupted_tasks():
+    """SQLite supports one worker process and recovers its jobs at startup."""
     with db_cursor() as conn:
+        if conn.dialect.name != "sqlite":
+            return 0
         result = conn.execute(
             update(tasks).where(tasks.c.status == "running").values(
-                status="queued", stage="queued", message="Recovered after worker restart",
+                status="queued", stage="queued", claim_token=None, message="Recovered after worker restart",
                 available_at=text("CURRENT_TIMESTAMP"), updated_at=text("CURRENT_TIMESTAMP"),
             )
         )

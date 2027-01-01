@@ -8,7 +8,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy import MetaData, Table, create_engine, inspect, select, text
 
 # Running a file inside scripts/ does not put the repository root on
 # sys.path, unlike `python -m ...`.
@@ -18,6 +18,45 @@ from app.db.schema import clusters, tasks, users
 
 
 TABLES = (users, clusters, tasks)
+
+
+def _source_rows(source, table):
+    source_table = Table(table.name, MetaData(), autoload_with=source)
+    rows = [dict(row) for row in source.execute(select(source_table)).mappings()]
+    if table is tasks and "restore_submission_started" not in source_table.c:
+        for row in rows:
+            _classify_legacy_task(row)
+    return rows
+
+
+def _classify_legacy_task(row):
+    row["restore_submission_started"] = False
+    if row["task_type"] != "restore" or row.get("restore_requested_at") is not None:
+        return
+
+    status, stage = row["status"], row.get("stage")
+    attempts = row.get("attempts") or 0
+    if status in {"queued", "running"}:
+        row["restore_submission_started"] = (
+            attempts > 0 or status == "running" or stage in {"restoring", "waiting_restore"}
+        )
+        return
+    if row.get("idempotency_key") is None:
+        return
+
+    ambiguous_error = stage == "failed" and row.get("error_code") in {
+        "cinder_network", "cinder_http", "invalid_json", "restore_missing_volume", "unexpected_error",
+    }
+    if (status == "cancelled" and attempts > 0) or (
+        status == "failed" and stage != "unverified" and (attempts > 1 or ambiguous_error)
+    ):
+        row["restore_submission_started"] = True
+        row["status"] = "failed"
+        row["stage"] = "unverified"
+        row["message"] = (
+            "OpenStack may have received this restore request. Check OpenStack before retrying. "
+            + (row.get("message") or "")
+        ).rstrip(" ")
 
 
 def main():
@@ -41,7 +80,7 @@ def main():
             sys.exit("Target database is not empty; refusing to merge data.")
         with source_engine.connect() as source:
             for table in TABLES:
-                rows = [dict(row) for row in source.execute(select(table)).mappings()]
+                rows = _source_rows(source, table)
                 if rows:
                     target.execute(table.insert(), rows)
                 print(f"Copied {len(rows)} row(s) to {table.name}")

@@ -105,6 +105,7 @@ def _enrich_task_view(task):
         and (bool(dest_name) or (bool(dest_id) and bool(idem) and not idem.endswith(":new")))
     )
     enriched["is_unverified"] = is_unverified
+    enriched["needs_restore_confirmation"] = task["task_type"] == "restore" and is_unverified and bool(idem)
     enriched["dest_volume_label"] = dest_name or dest_id or None
     enriched["is_overwrite"] = is_overwrite
     enriched["progress_label"] = _PROGRESS_STAGE_LABELS.get(task.get("stage") or task["status"], task["status"].title())
@@ -369,6 +370,7 @@ def restore_backup(task_id):
             return _restore_reject_redirect(task_id, source_backup_id)
         size_unverified = source_size is None or dest_size is None
 
+    confirmed_retry_task_id = request.form.get("confirmed_retry_task_id", type=int)
     restore_task_id, created = db.create_task(
         task_type="restore",
         volume_id=source_task["volume_id"],
@@ -383,13 +385,10 @@ def restore_backup(task_id):
         dest_volume_name=dest_volume_name,
         idempotency_key=f"restore:{source_task['source_backup_id']}:{dest_cluster_id}:{dest_volume_id or 'new'}",
         max_attempts=current_app.config["TASK_MAX_ATTEMPTS"],
+        confirmed_retry_task_id=confirmed_retry_task_id,
+        restore_audit={"ip_address": request.remote_addr},
     )
     if created:
-        audit_details = f"overwrite dest_volume_id={dest_volume_id}" if dest_volume_id else None
-        db.create_audit_log(
-            session.get("username"), "restore.queued", "task", restore_task_id,
-            details=audit_details, ip_address=request.remote_addr,
-        )
         flash(f"Restore to {dest_cluster['name']} queued (task #{restore_task_id})", "success")
         if dest_volume_id and size_unverified:
             flash(
@@ -398,6 +397,18 @@ def restore_backup(task_id):
                 "warning",
             )
     else:
+        existing = db.get_task(restore_task_id)
+        if existing and existing["stage"] == "unverified":
+            flash(
+                f"Restore task #{restore_task_id} has an unknown result. "
+                "Check the destination in OpenStack before confirming another restore.",
+                "warning",
+            )
+            return redirect(url_for(
+                "protection.index", tab="restore", recovery_q=source_backup_id,
+                select=task_id, dest_cluster_id=dest_cluster_id, confirm_retry=restore_task_id,
+                target="existing" if dest_volume_id else "new", dest_volume_id=dest_volume_id,
+            ))
         flash(f"An equivalent restore task already exists (task #{restore_task_id})", "info")
     return redirect(url_for("backups.list_backups"))
 
@@ -431,6 +442,8 @@ def delete_task(task_id):
                 "Cannot delete a succeeded backup task because it is required as a recovery point in Protection.",
                 "error",
             )
+        elif current and _enrich_task_view(current)["needs_restore_confirmation"]:
+            flash("Cannot delete a restore task while it requires confirmation before retrying.", "error")
         elif current and current["status"] in ("queued", "running"):
             flash("Can't delete a task while it's still in progress", "error")
         else:
@@ -452,6 +465,8 @@ def cancel_task(task_id):
         task = db.get_task(task_id)
         if task and task.get("restore_requested_at") is not None:
             flash("Cannot cancel task: OpenStack already accepted the restore request", "error")
+        elif task and task.get("restore_submission_started"):
+            flash("Cannot cancel task: OpenStack may have received the restore request", "error")
         else:
             flash("Only queued tasks can be cancelled", "error")
     else:

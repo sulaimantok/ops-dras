@@ -50,7 +50,7 @@
         </div>
 
         <div class="task-acts">
-          {% if t.status == 'queued' and not t.restore_requested_at and can_act %}
+          {% if t.status == 'queued' and not t.restore_requested_at and not t.restore_submission_started and can_act %}
             <form method="post" action="{{ url_for('backups.cancel_task', task_id=t.id) }}" class="task-cancel-form">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
               <input type="hidden" name="tab" value="{{ active_tab }}">

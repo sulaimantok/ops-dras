@@ -405,7 +405,14 @@ class OpenStackClient:
             body["restore"]["volume_id"] = volume_id
         if name:
             body["restore"]["name"] = name
-        resp = self._request("POST", f"/backups/{backup_id}/restore", json=body)
+        resp = self._request(
+            "POST", f"/backups/{backup_id}/restore", json=body, allow_redirects=False, retry_on_401=False,
+        )
+        if resp.status_code != 202:
+            raise OpenStackError(
+                f"[{self.name}] Cinder returned unexpected HTTP {resp.status_code} for restore",
+                code="restore_submission_unknown",
+            )
         return self._json(resp, resp.url).get("restore", {})
 
     def wait_for_restore_status(
