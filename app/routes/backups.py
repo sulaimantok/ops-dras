@@ -189,6 +189,24 @@ def _build_tasks_context():
     finished_tasks = []
     finished_total = counts["finished"]
     finished_pages = 1
+    missing_selected_task_id = None
+
+    def _locate_task_page(list_fn, total_count, target_id, **filter_kwargs):
+        if target_id is None or total_count <= 0:
+            return None
+        if not db.get_task(target_id):
+            return None
+        scan_batch = 200
+        offset = 0
+        while offset < total_count:
+            chunk = list_fn(limit=scan_batch, offset=offset, **filter_kwargs)
+            if not chunk:
+                break
+            for idx, item in enumerate(chunk):
+                if item["id"] == target_id:
+                    return ((offset + idx) // per_page) + 1
+            offset += len(chunk)
+        return None
 
     if active_tab == "overview":
         attention_tasks = [_enrich_task_view(t) for t in db.list_attention_tasks(limit=5)]
@@ -214,6 +232,19 @@ def _build_tasks_context():
             only_unverified=only_unverified,
         )
         attention_pages = max(1, (attention_total + per_page - 1) // per_page)
+        if selected_task_id is not None:
+            resolved_page = _locate_task_page(
+                db.list_attention_tasks,
+                attention_total,
+                selected_task_id,
+                task_type=task_type or None,
+                search=search or None,
+                only_unverified=only_unverified,
+            )
+            if resolved_page is not None:
+                page = resolved_page
+            else:
+                missing_selected_task_id = selected_task_id
         page = min(page, attention_pages)
         attention_tasks = [
             _enrich_task_view(t)
@@ -232,6 +263,19 @@ def _build_tasks_context():
             search=search or None,
         )
         progress_pages = max(1, (progress_total + per_page - 1) // per_page)
+        if selected_task_id is not None:
+            resolved_page = _locate_task_page(
+                db.list_in_progress_tasks,
+                progress_total,
+                selected_task_id,
+                status=progress_status or None,
+                task_type=task_type or None,
+                search=search or None,
+            )
+            if resolved_page is not None:
+                page = resolved_page
+            else:
+                missing_selected_task_id = selected_task_id
         page = min(page, progress_pages)
         progress_tasks = [
             _enrich_task_view(t)
@@ -276,6 +320,7 @@ def _build_tasks_context():
         "finished_pages": finished_pages,
         "page": page,
         "selected_task_id": selected_task_id,
+        "missing_selected_task_id": missing_selected_task_id,
         "filters": {
             "q": search,
             "type": task_type,

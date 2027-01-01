@@ -12,7 +12,7 @@
     "tasks-finished-region",
   ];
   const INTERVAL_MS = 4000;
-  const CHECKLIST_PREFIX = "opsdras_verify_checklist_";
+  const CHECKLIST_PREFIX = "ops-dras.verify.v1.";
 
   let timerId = null;
   let controller = null;
@@ -65,13 +65,19 @@
     });
   }
 
-  function checklistKey(taskId) {
-    return `${CHECKLIST_PREFIX}${taskId}`;
+  function checklistStorageKey(box) {
+    if (!box) return null;
+    const user = (box.dataset.checklistUser || "").trim();
+    const taskId = (box.dataset.checklistTask || "").trim();
+    if (!user || !taskId) return null;
+    return `${CHECKLIST_PREFIX}${encodeURIComponent(user)}.${encodeURIComponent(taskId)}`;
   }
 
-  function loadChecklistState(taskId) {
+  function loadChecklistState(box) {
+    const key = checklistStorageKey(box);
+    if (!key) return [];
     try {
-      const raw = window.localStorage.getItem(checklistKey(taskId));
+      const raw = window.localStorage.getItem(key);
       const parsed = raw ? JSON.parse(raw) : [];
       return Array.isArray(parsed) ? parsed : [];
     } catch (_err) {
@@ -79,9 +85,11 @@
     }
   }
 
-  function saveChecklistState(taskId, checkedIndices) {
+  function saveChecklistState(box, checkedIndices) {
+    const key = checklistStorageKey(box);
+    if (!key) return;
     try {
-      window.localStorage.setItem(checklistKey(taskId), JSON.stringify(checkedIndices));
+      window.localStorage.setItem(key, JSON.stringify(checkedIndices));
     } catch (_err) {
       // Ignore storage quota/privacy mode failures; checkboxes remain interactive in memory.
     }
@@ -90,8 +98,7 @@
   function hydrateChecklists(root) {
     const scope = root || document;
     scope.querySelectorAll(".inc-checklist[data-checklist-task]").forEach((box) => {
-      const taskId = box.dataset.checklistTask;
-      const saved = new Set(loadChecklistState(taskId));
+      const saved = new Set(loadChecklistState(box));
       const inputs = Array.from(box.querySelectorAll('input[type="checkbox"][data-check-idx]'));
       let count = 0;
       inputs.forEach((cb) => {
@@ -100,7 +107,11 @@
         if (cb.checked) count += 1;
       });
       const countEl = box.querySelector("[data-checklist-count]");
-      if (countEl) countEl.textContent = `${count} of ${inputs.length} checked locally`;
+      if (countEl) {
+        countEl.textContent = checklistStorageKey(box)
+          ? `${count} of ${inputs.length} checked locally`
+          : `${count} of ${inputs.length} checked (session only)`;
+      }
     });
   }
 
@@ -353,14 +364,17 @@
     if (!cb) return;
     const box = cb.closest(".inc-checklist[data-checklist-task]");
     if (!box) return;
-    const taskId = box.dataset.checklistTask;
     const inputs = Array.from(box.querySelectorAll('input[type="checkbox"][data-check-idx]'));
     const checked = inputs
       .filter((input) => input.checked)
       .map((input) => Number(input.dataset.checkIdx));
-    saveChecklistState(taskId, checked);
+    saveChecklistState(box, checked);
     const countEl = box.querySelector("[data-checklist-count]");
-    if (countEl) countEl.textContent = `${checked.length} of ${inputs.length} checked locally`;
+    if (countEl) {
+      countEl.textContent = checklistStorageKey(box)
+        ? `${checked.length} of ${inputs.length} checked locally`
+        : `${checked.length} of ${inputs.length} checked (session only)`;
+    }
   });
 
   document.addEventListener("click", (event) => {

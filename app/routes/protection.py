@@ -356,7 +356,8 @@ def index():
         elif len(clusters) == 1:
             default_dest_cluster_id = clusters[0]["id"]
 
-        if can_act and selected_candidate and request.args.get("target") == "existing" and default_dest_cluster_id:
+        requested_target = (request.args.get("target") or request.args.get("target_mode") or "").strip().lower()
+        if can_act and selected_candidate and requested_target == "existing" and default_dest_cluster_id:
             target_mode = "existing"
             nojs_dest = _load_nojs_destination(
                 cluster_by_id[default_dest_cluster_id],

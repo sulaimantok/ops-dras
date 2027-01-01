@@ -51,6 +51,7 @@
     {% set nojs_selected_vol = (nojs_dest.selected_volume if (target_mode == 'existing' and nojs_dest and nojs_dest.selected_volume) else None) %}
     {% set nojs_overwrite = (nojs_selected_vol and not nojs_selected_vol.is_blocked) %}
     {% set nojs_blocked = (nojs_selected_vol and nojs_selected_vol.is_blocked) %}
+    {% set switch_new_href = url_for('protection.index', tab='restore', select=selected_candidate.id, dest_cluster_id=default_dest_cluster_id, target_mode='new', recovery_q=recovery_filters.q or None, recovery_cluster_id=recovery_filters.cluster_id, recovery_page=(recovery_page if recovery_page > 1 else None), month=cal_month_param, day=cal_day_param, confirm_retry=(confirm_retry if confirm_retry else None)) %}
     {% set dest_ns = namespace(name='') %}
     {% for c in clusters %}{% if default_dest_cluster_id and c.id == default_dest_cluster_id %}{% set dest_ns.name = c.name %}{% endif %}{% endfor %}
     {% set selected_dest_name = dest_ns.name %}
@@ -129,6 +130,7 @@
               {{ ui.select_field('nojs-dest-volume', 'Inspect volume on ' ~ nojs_dest.cluster.name, 'dest_volume_id', nojs_vol_opts, selected=(nojs_selected_vol.id if nojs_selected_vol else None), placeholder_option='Select a volume', required=True) }}
               <div class="plan-acts plan-nojs-acts">
                 {{ ui.button('Review overwrite', variant='secondary', type='submit') }}
+                <a class="btn btn-secondary" href="{{ switch_new_href }}">Switch to create a new volume</a>
               </div>
             </form>
             {% endif %}
@@ -244,7 +246,7 @@
               </div>
               <div id="plan-blocked-banner"{% if not nojs_blocked %} hidden{% endif %}>
                 {% if nojs_blocked %}
-                  {{ ui.notice(body='Overwrite blocked for ' ~ nojs_selected_vol.name ~ ': ' ~ (nojs_selected_vol.blocked_reasons|join('; ')) ~ '. Choose an eligible available target with verified capacity or switch to "Create a new volume".', tone='error') }}
+                  {{ ui.notice(body='Overwrite blocked for ' ~ nojs_selected_vol.name ~ ': ' ~ (nojs_selected_vol.blocked_reasons|join('; ')) ~ '. Choose an eligible available target with verified capacity or switch to "Create a new volume".', tone='error', action_label='Switch to create a new volume', action_href=switch_new_href) }}
                 {% endif %}
               </div>
             </div>

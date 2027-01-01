@@ -5,6 +5,9 @@
     <a class="small" href="{{ url_for('backups.list_backups', tab='in_progress') }}">View all {{ counts.in_progress }}</a>
   {% endif %}
 </div>
+{% if missing_selected_task_id %}
+  {{ ui.notice(body='Task #' ~ missing_selected_task_id ~ ' is unavailable in this tab.', tone='warning', action_label='View all tasks', action_href=url_for('backups.list_backups', tab='overview')) }}
+{% endif %}
 {% if not progress_tasks %}
   {% if active_tab == 'in_progress' and (filters.q or filters.type or filters.status) %}
     {{ ui.empty_state('No matching tasks in progress.', action_label='Clear filters', action_href=url_for('backups.list_backups', tab='in_progress')) }}
@@ -14,8 +17,8 @@
 {% else %}
   {% set use_split = (active_tab == 'in_progress') %}
   {% if use_split %}
-    {% set prog_sel = namespace(id=progress_tasks[0].id) %}
-    {% if selected_task_id %}
+    {% set prog_sel = namespace(id=(None if missing_selected_task_id else progress_tasks[0].id)) %}
+    {% if selected_task_id and not missing_selected_task_id %}
       {% for item in progress_tasks %}
         {% if item.id == selected_task_id %}{% set prog_sel.id = item.id %}{% endif %}
       {% endfor %}
@@ -89,7 +92,7 @@
 
             <div class="inc-detail-acts">
               {% if t.task_type == 'restore' %}
-                <a class="btn btn-primary" href="{{ url_for('topology.index', task=t.id) }}">View #{{ t.id }} in DR Topology</a>
+                <a class="btn btn-primary" href="{{ url_for('topology.index', task=t.id) }}" data-focus-key="topology-{{ t.id }}">View #{{ t.id }} in DR Topology</a>
               {% endif %}
               {% if t.status == 'queued' and not t.restore_requested_at and not t.restore_submission_started and can_act %}
                 <form method="post" action="{{ url_for('backups.cancel_task', task_id=t.id) }}" class="task-cancel-form">

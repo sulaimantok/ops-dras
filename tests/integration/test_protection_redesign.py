@@ -469,12 +469,33 @@ def test_protection_tabs_no_js_and_removes_decorative_chrome(openstack_client, c
 
     nojs_blocked = client.get(
         f"/protection?tab=restore&select={t1}&target=existing&dest_cluster_id={dst_id}&dest_volume_id=vol-mystery"
+        f"&month=2026-12&day=2026-12-21&recovery_q=db-primary&recovery_cluster_id={src_id}"
     )
     nb_html = nojs_blocked.data.decode()
     assert nojs_blocked.status_code == 200
     assert "Capacity check blocked: target size unknown" in nb_html
     assert 'id="plan-submit-btn" disabled>Overwrite blocked</button>' in nb_html
     assert 'class="lose" id="plan-overwrite-box" hidden' in nb_html
+    assert "Switch to create a new volume" in nb_html
+    assert "target_mode=new" in nb_html
+    assert "month=2026-12" in nb_html
+    assert "day=2026-12-21" in nb_html
+    assert "recovery_q=db-primary" in nb_html
+
+    # Following the No-JS escape link clears the blocked target, preserves context, and enables submit
+    escaped = client.get(
+        f"/protection?tab=restore&select={t1}&dest_cluster_id={dst_id}&target_mode=new"
+        f"&month=2026-12&day=2026-12-21&recovery_q=db-primary&recovery_cluster_id={src_id}"
+    )
+    esc_html = escaped.data.decode()
+    assert escaped.status_code == 200
+    assert "Overwrite blocked" not in esc_html
+    assert 'id="plan-target-new" type="radio" name="target_mode" value="new" checked' in esc_html
+    assert 'id="plan-submit-btn">Restore to a new volume</button>' in esc_html
+    assert 'name="month" value="2026-12"' in esc_html
+    assert 'name="day" value="2026-12-21"' in esc_html
+    assert 'name="recovery_q" value="db-primary"' in esc_html
+    assert f'name="recovery_cluster_id" value="{src_id}"' in esc_html
 
     nojs = client.get(
         f"/protection?tab=restore&select={t1}&target=existing&dest_cluster_id={dst_id}&dest_volume_id=vol-ok"

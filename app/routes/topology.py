@@ -91,7 +91,10 @@ def _build_route_milestones(route):
     else:
         final_title = "Waiting to start"
         final_tone = "muted"
-        final_detail = "Task is queued. Intermediate stage timestamps are not recorded until each stage completes."
+        final_detail = (
+            "Task is queued. Stage timestamps are not stored separately; "
+            "only recorded tasks timestamps are shown."
+        )
 
     final_ts = route.get("finished_at") or route.get("updated_at")
     return [
@@ -144,14 +147,10 @@ def _build_route_milestones(route):
 @login_required
 def index():
     clusters = db.list_clusters()
-    attention_raw = db.list_attention_tasks(limit=25)
-    progress_raw = db.list_in_progress_tasks(limit=25)
+    attention_raw = db.list_attention_tasks(limit=25, task_type="restore")
+    progress_raw = db.list_in_progress_tasks(limit=25, task_type="restore")
 
-    routes = [
-        _enrich_task_view(t)
-        for t in (attention_raw + progress_raw)
-        if t.get("task_type") == "restore"
-    ]
+    routes = [_enrich_task_view(t) for t in (attention_raw + progress_raw)]
     routes.sort(key=_route_sort_key)
 
     requested_task_id = request.args.get("task", type=int)

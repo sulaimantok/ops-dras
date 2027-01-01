@@ -5,6 +5,9 @@
     <a class="small" href="{{ url_for('backups.list_backups', tab='attention') }}">View all {{ counts.attention }}</a>
   {% endif %}
 </div>
+{% if missing_selected_task_id %}
+  {{ ui.notice(body='Task #' ~ missing_selected_task_id ~ ' is unavailable in this tab.', tone='warning', action_label='View all tasks', action_href=url_for('backups.list_backups', tab='overview')) }}
+{% endif %}
 {% if not attention_tasks %}
   {% if active_tab == 'attention' and (filters.q or filters.type or filters.status == 'unverified') %}
     {{ ui.empty_state('No matching tasks need attention.', action_label='Clear filters', action_href=url_for('backups.list_backups', tab='attention')) }}
@@ -14,8 +17,8 @@
 {% else %}
   {% set use_split = (active_tab == 'attention') %}
   {% if use_split %}
-    {% set att_sel = namespace(id=attention_tasks[0].id) %}
-    {% if selected_task_id %}
+    {% set att_sel = namespace(id=(None if missing_selected_task_id else attention_tasks[0].id)) %}
+    {% if selected_task_id and not missing_selected_task_id %}
       {% for item in attention_tasks %}
         {% if item.id == selected_task_id %}{% set att_sel.id = item.id %}{% endif %}
       {% endfor %}
@@ -106,7 +109,7 @@
                   {% if t.dest_volume_id %}
                     <div class="inc-copy-box">
                       <code id="target-id-code-{{ t.id }}">{{ t.dest_volume_id }}</code>
-                      <button type="button" class="btn btn-secondary btn-xs copy-id-btn" data-copy="{{ t.dest_volume_id }}" data-copy-target="target-id-code-{{ t.id }}" data-copy-status="copy-status-{{ t.id }}" data-focus-key="copy-{{ t.id }}">Copy ID</button>
+                      <button type="button" class="btn btn-secondary btn-xs copy-id-btn" data-copy="{{ t.dest_volume_id }}" data-copy-target="target-id-code-{{ t.id }}" data-copy-status="copy-status-{{ t.id }}" data-focus-key="copy-target-{{ t.id }}">Copy ID</button>
                     </div>
                     <p id="copy-status-{{ t.id }}" class="small inc-copy-status" role="status" aria-live="polite" hidden></p>
                   {% else %}
@@ -119,30 +122,30 @@
             </dl>
 
             {% if t.is_unverified and t.task_type == 'restore' %}
-              <section class="inc-checklist" data-checklist-task="{{ t.id }}" aria-label="Manual verification checklist for task {{ t.id }}">
+              <section class="inc-checklist" data-checklist-task="{{ t.id }}" data-checklist-user="{{ session.get('username') or '' }}" aria-label="Manual verification checklist for task {{ t.id }}">
                 <div class="inc-checklist-head">
                   <h4>Manual verification checklist</h4>
                   <span class="muted small inc-checklist-count" data-checklist-count="{{ t.id }}">0 of 3 checked locally</span>
                 </div>
                 <label class="inc-check-item">
-                  <input type="checkbox" data-check-idx="0">
+                  <input type="checkbox" data-check-idx="0" data-focus-key="checklist-{{ t.id }}-0">
                   <span>Checked {{ t.dest_cluster_name or 'destination' }} OpenStack volume list for {% if t.dest_volume_label %}{{ t.dest_volume_label }}{% else %}any newly created volume{% endif %}.</span>
                 </label>
                 <label class="inc-check-item">
-                  <input type="checkbox" data-check-idx="1">
+                  <input type="checkbox" data-check-idx="1" data-focus-key="checklist-{{ t.id }}-1">
                   <span>Verified volume attachment state and actual disk size on {{ t.dest_cluster_name or 'destination' }}.</span>
                 </label>
                 <label class="inc-check-item">
-                  <input type="checkbox" data-check-idx="2">
+                  <input type="checkbox" data-check-idx="2" data-focus-key="checklist-{{ t.id }}-2">
                   <span>Confirmed whether partial data exists before planning any new restore.</span>
                 </label>
-                <p class="muted small inc-checklist-note">Saved in this browser only (<code>localStorage</code>) &mdash; not persisted to server.</p>
+                <p class="muted small inc-checklist-note">Saved in this browser only per signed-in user (<code>localStorage</code>) &mdash; not persisted to server.</p>
               </section>
             {% endif %}
 
             <section class="inc-timeline-wrap" aria-label="Recorded timestamps for task {{ t.id }}">
               <h4>Recorded timestamps</h4>
-              <p class="muted small inc-timeline-note">Stage history not stored in database &middot; UTC</p>
+              <p class="muted small inc-timeline-note">Stage timestamps are not stored separately &middot; UTC</p>
               <dl class="inc-timeline-grid">
                 <div><dt>Queued</dt><dd>{{ t.created_at|fmt_utc }}</dd></div>
                 <div><dt>Started</dt><dd>{{ t.started_at|fmt_utc if t.started_at else 'Not recorded' }}</dd></div>
@@ -154,7 +157,7 @@
             </section>
 
             <details data-detail-key="att-{{ t.id }}">
-              <summary data-focus-key="att-sum-{{ t.id }}">Technical details</summary>
+              <summary data-focus-key="details-{{ t.id }}">Technical details</summary>
               <code>task {{ t.id }}, stage {{ t.stage }}, attempts {{ t.attempts }}/{{ t.max_attempts }}{% if t.error_code %}, {{ t.error_code }}{% endif %}</code>
               {% if t.error_detail and t.error_detail != t.message %}
                 <code>{{ t.error_detail }}</code>
@@ -163,7 +166,7 @@
 
             <div class="inc-detail-acts">
               {% if t.task_type == 'restore' %}
-                <a class="btn btn-primary" href="{{ url_for('topology.index', task=t.id) }}">View #{{ t.id }} in DR Topology</a>
+                <a class="btn btn-primary" href="{{ url_for('topology.index', task=t.id) }}" data-focus-key="topology-{{ t.id }}">View #{{ t.id }} in DR Topology</a>
               {% endif %}
               {% if is_admin and not t.needs_restore_confirmation %}
                 <form method="post" action="{{ url_for('backups.delete_task', task_id=t.id) }}" class="task-delete-form">
@@ -226,7 +229,7 @@
             {% endif %}
 
             <details data-detail-key="att-{{ t.id }}">
-              <summary data-focus-key="att-sum-{{ t.id }}">{% if t.is_unverified and t.dest_volume_id %}Volume ID and technical details{% else %}Technical details{% endif %}</summary>
+              <summary data-focus-key="details-{{ t.id }}">{% if t.is_unverified and t.dest_volume_id %}Volume ID and technical details{% else %}Technical details{% endif %}</summary>
               {% if t.dest_volume_id %}
                 <code id="ov-target-id-{{ t.id }}">{{ t.dest_volume_id }}</code>
               {% endif %}
@@ -245,7 +248,7 @@
 
           <div class="task-acts">
             {% if t.is_unverified and t.dest_volume_id %}
-              <button type="button" class="btn btn-secondary copy-id-btn" data-copy="{{ t.dest_volume_id }}" data-copy-target="ov-target-id-{{ t.id }}" data-copy-status="copy-status-{{ t.id }}" data-focus-key="copy-{{ t.id }}">Copy volume ID</button>
+              <button type="button" class="btn btn-secondary copy-id-btn" data-copy="{{ t.dest_volume_id }}" data-copy-target="ov-target-id-{{ t.id }}" data-copy-status="copy-status-{{ t.id }}" data-focus-key="copy-target-{{ t.id }}">Copy volume ID</button>
             {% endif %}
             {% if t.task_type == 'restore' %}
               <a class="btn btn-secondary" href="{{ url_for('topology.index', task=t.id) }}">Topology</a>
