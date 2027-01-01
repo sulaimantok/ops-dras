@@ -61,7 +61,8 @@ Restore plan panel, and the Back up tab lists the volumes of one cluster.
 ## Backup and restore details
 
 Flow diagrams and the incremental backup behavior are documented in
-the sections below. Cross-cluster restore transfers backup metadata, not
+the sections below. For a one-page overview, see the
+[current workflow](high-level-design.md#current-workflow). Cross-cluster restore transfers backup metadata, not
 backup payload data; source and destination Cinder services must access a
 compatible/shared backup backend.
 
