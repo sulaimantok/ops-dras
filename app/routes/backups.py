@@ -1,13 +1,13 @@
 from datetime import datetime, timezone
 import time
 
-from flask import Blueprint, current_app, flash, g, jsonify, redirect, render_template, request, session, url_for
+from flask import Blueprint, current_app, flash, g, redirect, render_template, request, url_for
 from sqlalchemy import and_, case, func, or_, select
 
 from app import db
 from app.db.schema import tasks as tasks_table
 from app.formatting import format_duration
-from app.security.auth import login_required, roles_required
+from app.security.auth import get_current_user, login_required, roles_required
 from app.services.openstack import OpenStackClient, OpenStackError, parse_size_gib
 
 bp = Blueprint("backups", __name__)
@@ -351,6 +351,8 @@ def _build_tasks_context():
             )
         ]
 
+    current_user = get_current_user()
+    role = current_user["role"] if current_user else None
     return {
         "active_tab": active_tab,
         "counts": counts,
@@ -373,8 +375,8 @@ def _build_tasks_context():
             "status": status,
         },
         "updated_time_utc": datetime.now(timezone.utc).strftime("%H:%M:%S UTC"),
-        "can_act": session.get("role") in ("admin", "operator"),
-        "is_admin": session.get("role") == "admin",
+        "can_act": role in ("admin", "operator"),
+        "is_admin": role == "admin",
     }
 
 
@@ -385,9 +387,8 @@ def list_backups():
 
 
 @bp.route("/backups/fragment")
+@login_required
 def list_backups_fragment():
-    if not session.get("user_id"):
-        return jsonify({"error": "session_expired"}), 401
     html = render_template("partials/tasks_content.html", **_build_tasks_context())
     response = current_app.response_class(html, mimetype="text/html")
     response.headers["Cache-Control"] = "no-store"
@@ -507,7 +508,7 @@ def restore_backup(task_id):
         source_backup_id=source_task["source_backup_id"],
         source_cluster_id=source_task["source_cluster_id"],
         dest_cluster_id=dest_cluster_id,
-        created_by=session.get("username"),
+        created_by=get_current_user()["username"],
         status="queued",
         message="Queued",
         dest_volume_id=dest_volume_id,
@@ -577,7 +578,7 @@ def delete_task(task_id):
             flash("Task not found", "error")
         return redirect(target)
 
-    db.create_audit_log(session.get("username"), "task.deleted", "task", task_id, ip_address=request.remote_addr)
+    db.create_audit_log(get_current_user()["username"], "task.deleted", "task", task_id, ip_address=request.remote_addr)
     flash(f"Task #{task_id} removed from history", "success")
     return redirect(target)
 
@@ -597,6 +598,6 @@ def cancel_task(task_id):
         else:
             flash("Only queued tasks can be cancelled", "error")
     else:
-        db.create_audit_log(session.get("username"), "task.cancelled", "task", task_id, ip_address=request.remote_addr)
+        db.create_audit_log(get_current_user()["username"], "task.cancelled", "task", task_id, ip_address=request.remote_addr)
         flash(f"Task #{task_id} cancelled", "success")
     return redirect(target)

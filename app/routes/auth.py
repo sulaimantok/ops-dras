@@ -4,6 +4,7 @@ from flask import Blueprint, current_app, render_template, request, redirect, ur
 from werkzeug.security import check_password_hash
 
 from app import db
+from app.security.auth import get_current_user
 
 bp = Blueprint("auth", __name__)
 
@@ -18,7 +19,7 @@ def _safe_next_url(value):
 
 @bp.route("/login", methods=["GET", "POST"])
 def login():
-    if session.get("user_id"):
+    if get_current_user():
         return redirect(url_for("volumes.list_volumes"))
 
     if request.method == "POST":
@@ -34,8 +35,6 @@ def login():
         if user and check_password_hash(user["password_hash"], password):
             session.clear()
             session["user_id"] = user["id"]
-            session["username"] = user["username"]
-            session["role"] = user["role"]
             session.permanent = True
             db.create_audit_log(username, "login.succeeded", "session", ip_address=client_ip)
             next_url = _safe_next_url(request.args.get("next")) or url_for("volumes.list_volumes")

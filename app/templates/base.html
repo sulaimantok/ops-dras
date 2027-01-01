@@ -8,9 +8,9 @@
   <script>document.documentElement.classList.add('js');</script>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
-<body class="{{ 'has-shell' if session.get('user_id') else 'auth-page' }}">
+<body class="{{ 'has-shell' if current_user else 'auth-page' }}">
   <a href="#main" class="skip-link">Skip to content</a>
-  {% set has_shell = session.get('user_id') %}
+  {% set has_shell = current_user is not none %}
   {% if has_shell %}
   {% set ep = request.endpoint or '' %}
   {% if ep.startswith('dashboard.') %}
@@ -120,7 +120,7 @@
                 <span class="nav-item-label">Clusters</span>
               </a>
             </li>
-            {% if session.get('role') == 'admin' %}
+            {% if current_user.role == 'admin' %}
             <li>
               <a class="nav-item" href="{{ url_for('admin.index') }}"{% if ep.startswith('admin.') %} aria-current="page"{% endif %}>
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l8 3v7q0 6-8 10-8-4-8-10V5zM8 12l3 3 5-6"/></svg>
@@ -134,8 +134,8 @@
 
       <div class="sidebar-foot">
         <div class="sidebar-user">
-          <strong>{{ session.get('username') }}</strong>
-          <span class="sidebar-role">{{ session.get('role', 'viewer')|title }}</span>
+          <strong>{{ current_user.username }}</strong>
+          <span class="sidebar-role">{{ (current_user.role or 'viewer')|title }}</span>
         </div>
         <a class="sidebar-logout" href="{{ url_for('auth.logout') }}">Log out</a>
       </div>
@@ -164,7 +164,7 @@
           </nav>
         </div>
         <div class="topbar-right">
-          <span class="topbar-meta">{{ session.get('username') }} &middot; {{ session.get('role', 'viewer')|title }}</span>
+          <span class="topbar-meta">{{ current_user.username }} &middot; {{ (current_user.role or 'viewer')|title }}</span>
         </div>
       </header>
   {% else %}

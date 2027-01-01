@@ -1,4 +1,5 @@
 import os
+import secrets
 from uuid import uuid4
 
 import pytest
@@ -52,7 +53,7 @@ def _make_app(database_url, monkeypatch):
     class TestConfig(Config):
         TESTING = True
         DATABASE_URL = database_url
-        SECRET_KEY = "test-secret"
+        SECRET_KEY = secrets.token_urlsafe(32)
         CLUSTER_CREDENTIALS_KEY = Fernet.generate_key().decode()
         SESSION_COOKIE_SECURE = False
         DEFAULT_ADMIN_USERNAME = "admin"

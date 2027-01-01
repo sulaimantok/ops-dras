@@ -90,7 +90,10 @@ def test_login_requires_csrf_and_sets_role(client):
     )
     assert response.status_code == 302
     with client.session_transaction() as session:
-        assert session["role"] == "admin"
+        assert session.get("user_id") is not None
+        assert "role" not in session
+        assert "username" not in session
+    assert client.get("/admin").status_code == 200
 
 
 def test_persistent_queue_claim_and_idempotency(app):

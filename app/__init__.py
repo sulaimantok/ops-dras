@@ -1,10 +1,11 @@
 import logging
 
-from flask import Flask, g, request, session
+from flask import Flask, g, request
 
-from config import Config
+from config import Config, validate_secret_key
 from app import db as db_module
 from app.formatting import DEFAULT_BACKUP_MODE, format_duration, format_gib, format_utc
+from app.security.auth import get_current_user
 from app.security.csrf import protect as csrf_protect, token as csrf_token
 from app.version import __version__
 
@@ -15,8 +16,7 @@ def create_app(config_object=Config):
 
     logging.basicConfig(level=logging.INFO)
 
-    if app.config["SECRET_KEY"] == "change-me-in-production":
-        app.logger.warning("SECRET_KEY is using the insecure default")
+    validate_secret_key(app.config.get("SECRET_KEY"))
     if not app.config["CLUSTER_CREDENTIALS_KEY"]:
         app.logger.warning("CLUSTER_CREDENTIALS_KEY is not configured; saving cluster credentials is disabled")
 
@@ -27,8 +27,8 @@ def create_app(config_object=Config):
     app.jinja_env.filters["fmt_gib"] = format_gib
     app.jinja_env.filters["fmt_duration"] = format_duration
 
-    def _attention_count():
-        if not session.get("user_id"):
+    def _attention_count(current_user):
+        if not current_user:
             return 0
         endpoint = request.endpoint or ""
         if endpoint in ("static", "backups.list_backups_fragment") or endpoint.startswith("api."):
@@ -44,14 +44,17 @@ def create_app(config_object=Config):
         g.attention_count = count
         return count
 
-    app.context_processor(
-        lambda: {
+    def _template_context():
+        user = get_current_user()
+        return {
             "csrf_token": csrf_token,
             "app_version": __version__,
             "default_backup_mode": DEFAULT_BACKUP_MODE,
-            "attention_count": _attention_count(),
+            "current_user": user,
+            "attention_count": _attention_count(user),
         }
-    )
+
+    app.context_processor(_template_context)
 
     from app.routes.auth import bp as auth_bp
     from app.routes.volumes import bp as volumes_bp

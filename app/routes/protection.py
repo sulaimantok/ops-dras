@@ -3,11 +3,11 @@ from collections import Counter
 from datetime import date, datetime, timezone
 import time
 
-from flask import Blueprint, current_app, render_template, request, session, url_for
+from flask import Blueprint, current_app, render_template, request, url_for
 
 from app import db
 from app.formatting import _parse_utc_datetime, format_utc
-from app.security.auth import login_required
+from app.security.auth import get_current_user, login_required
 from app.services.openstack import OpenStackClient, OpenStackError, friendly_cluster_error, parse_size_gib
 
 bp = Blueprint("protection", __name__, url_prefix="/protection")
@@ -244,7 +244,8 @@ def _load_nojs_destination(dest_cluster, source_size_gib, requested_volume_id):
 def index():
     clusters = db.list_clusters()
     cluster_by_id = {c["id"]: c for c in clusters}
-    can_act = session.get("role") in ("admin", "operator")
+    current_user = get_current_user()
+    can_act = bool(current_user and current_user["role"] in ("admin", "operator"))
     active_tab = _resolve_active_tab()
 
     cluster_id = request.args.get("cluster_id", type=int)

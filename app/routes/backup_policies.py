@@ -3,14 +3,14 @@ import json
 from functools import wraps
 from uuid import UUID
 
-from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, session, url_for
+from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, url_for
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app import db
 from app.db.schema import audit_logs, backup_schedules, clusters, notification_channels, notification_deliveries
 from app.db.schema import retention_policies
-from app.security.auth import login_required, roles_required
+from app.security.auth import get_current_user, login_required, roles_required
 from app.services.backup_scheduler import cron_expression, next_run, utcnow
 from app.services.failure_notifications import validate_channel
 
@@ -44,9 +44,13 @@ def _positive_int(field, maximum):
 
 
 def _audit(conn, action, table, identifier):
+    current_user = get_current_user()
     conn.execute(audit_logs.insert().values(
-        actor=session.get("username") or "system", action=action, resource_type=table.name,
-        resource_id=str(identifier), ip_address=request.remote_addr,
+        actor=(current_user["username"] if current_user else None) or "system",
+        action=action,
+        resource_type=table.name,
+        resource_id=str(identifier),
+        ip_address=request.remote_addr,
     ))
 
 
@@ -70,8 +74,10 @@ def _save(table, action, values, identifier=None):
 @bp.get("")
 @login_required
 def index():
-    can_schedule = session.get("role") in {"admin", "operator"}
-    admin = session.get("role") == "admin"
+    current_user = get_current_user()
+    role = current_user["role"] if current_user else None
+    can_schedule = role in {"admin", "operator"}
+    admin = role == "admin"
     with db.db_cursor() as conn:
         supported = conn.dialect.name == "postgresql"
         schedules = conn.execute(select(backup_schedules, clusters.c.name.label("cluster_name")).outerjoin(
