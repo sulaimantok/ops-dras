@@ -4,10 +4,29 @@ import threading
 import time
 from unittest.mock import patch
 
+import pytest
+
 from app import db
 from app.services.openstack import OpenStackError
 from config import Config
 from tests.conftest import csrf_token
+
+
+class _FixedClockMeta(type):
+    # Plain datetimes from the database must still pass isinstance checks.
+    def __instancecheck__(cls, instance):
+        return isinstance(instance, datetime)
+
+
+class _FixedClock(datetime, metaclass=_FixedClockMeta):
+    @classmethod
+    def now(cls, tz=None):
+        return datetime(2026, 12, 24, tzinfo=tz)
+
+
+@pytest.fixture()
+def display_clock_2026(monkeypatch):
+    monkeypatch.setattr("app.formatting.datetime", _FixedClock)
 
 
 def _login(client, username="admin", password="test-password"):
@@ -214,7 +233,9 @@ def test_restore_overwrite_confirmation_still_checked_before_size_validation(ope
 
 
 @patch("app.routes.api.OpenStackClient")
-def test_api_cluster_volumes_includes_last_backup_metadata_and_handles_missing(openstack_client, client):
+def test_api_cluster_volumes_includes_last_backup_metadata_and_handles_missing(
+    openstack_client, client, display_clock_2026,
+):
     _login(client)
     with client.application.app_context():
         cluster_id = _create_cluster("region-b")
@@ -242,9 +263,17 @@ def test_api_cluster_volumes_includes_last_backup_metadata_and_handles_missing(o
             status="failed",
             finished_at=datetime(2026, 12, 22, 1, 0),
         )
+        _create_backup(
+            cluster_id,
+            "db-archive",
+            backup_id="bkp-last-year",
+            volume_id="vol-last-year",
+            finished_at=datetime(2025, 12, 21, 23, 15),
+        )
 
     openstack_client.return_value.list_volumes.return_value = [
         {"id": "vol-with-bk", "name": "db-standby", "size": 120, "status": "available"},
+        {"id": "vol-last-year", "name": "db-archive", "size": 40, "status": "available"},
         {"id": "vol-no-bk", "name": "reports-archive", "size": "80", "status": "available"},
         {"id": "vol-unnamed", "name": "", "size": None, "status": "available"},
     ]
@@ -259,6 +288,8 @@ def test_api_cluster_volumes_includes_last_backup_metadata_and_handles_missing(o
     assert by_id["vol-with-bk"]["last_backup_type"] == "Incremental"
     assert by_id["vol-with-bk"]["size"] == 120
     assert by_id["vol-with-bk"]["raw_name"] == "db-standby"
+
+    assert by_id["vol-last-year"]["last_backup_at"] == "21 Dec 2025 23:15 UTC"
 
     assert by_id["vol-no-bk"]["last_backup_id"] is None
     assert by_id["vol-no-bk"]["last_backup_at"] is None
@@ -350,7 +381,7 @@ def test_backup_tab_and_api_bound_hung_source_cluster(client):
 
 
 @patch("app.routes.protection.OpenStackClient")
-def test_protection_tabs_no_js_and_removes_decorative_chrome(openstack_client, client):
+def test_protection_tabs_no_js_and_removes_decorative_chrome(openstack_client, client, display_clock_2026):
     _login(client)
     with client.application.app_context():
         src_id = _create_cluster("region-a")
@@ -442,7 +473,9 @@ def test_protection_roles_viewer_read_only_operator_can_act(openstack_client, ap
 
 
 @patch("app.routes.volumes.OpenStackClient")
-def test_shared_p2_active_nav_utc_filter_default_backup_mode_and_flash_roles(openstack_client, client):
+def test_shared_p2_active_nav_utc_filter_default_backup_mode_and_flash_roles(
+    openstack_client, client, display_clock_2026,
+):
     _login(client)
     with client.application.app_context():
         cluster_id = _create_cluster("region-a")
