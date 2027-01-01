@@ -82,6 +82,15 @@ docker compose -f docker-compose.quickstart.yml pull
 docker compose -f docker-compose.quickstart.yml up -d
 ```
 
+If you use a private CA bundle, include `-f docker-compose.ca.yml` on every
+Compose command that recreates containers (otherwise `ops-dras` and `worker`
+lose the CA mount and `REQUESTS_CA_BUNDLE`):
+
+```bash
+docker compose -f docker-compose.quickstart.yml -f docker-compose.ca.yml pull
+docker compose -f docker-compose.quickstart.yml -f docker-compose.ca.yml up -d
+```
+
 ### Prepare for upgrade
 
 1. Block operator and API access that could submit new tasks. Keep access to the
@@ -108,10 +117,39 @@ cookie carrying the CSRF token.
 
 - The quick-start Compose file binds to `127.0.0.1` for trying ops-dras on
   `localhost` only.
-- Set `SESSION_COOKIE_SECURE=0` in `.env` and recreate the stack only when
-  needed for local HTTP testing on `localhost`.
+- `SESSION_COOKIE_SECURE=0` in `.env` (followed by recreating the stack) is
+  only for local HTTP testing on `localhost`.
 - For network or remote access, terminate TLS at an HTTPS reverse proxy and
   keep `SESSION_COOKIE_SECURE=1`.
+
+### HTTPS reverse proxy templates
+
+Reference templates are provided under `docs/templates/`:
+
+- `docs/templates/Caddyfile.example` for Caddy v2 (automatic ACME or internal/custom TLS).
+- `docs/templates/nginx.conf.example` for Nginx (TLS 1.2/1.3, modern headers, HTTP-to-HTTPS redirect).
+
+To deploy behind either template:
+
+1. Keep `ops-dras` bound to `127.0.0.1:8080` (the default in
+   `docker-compose.quickstart.yml`). For `docker-compose.yml`, restrict port
+   `8080` to localhost or your proxy host instead of exposing it publicly.
+2. Keep `SESSION_COOKIE_SECURE=1` in `.env` (the default). Flask emits the
+   `Secure` attribute on session cookies alongside `HttpOnly` and `SameSite=Lax`.
+3. Copy the template to your proxy configuration, replace
+   `ops-dras.example.internal` and certificate paths with your own, and enable
+   the commented `Strict-Transport-Security` header only after HTTPS works
+   end-to-end.
+4. For a single-hop proxy, overwrite `X-Forwarded-For` with the peer address
+   (as shown in the templates) because login rate limiting reads the first
+   entry. If another load balancer sits in front of the proxy, configure
+   trusted proxy handling on the proxy before forwarding.
+
+Note: `app/__init__.py` does not currently wrap the WSGI app in Werkzeug
+`ProxyFix`, so `request.scheme` inside Flask reflects `http` behind a plain
+HTTP upstream unless Gunicorn's `--forwarded-allow-ips` matches the proxy.
+`SESSION_COOKIE_SECURE=1` still emits `Secure` cookies and app redirects use
+relative paths.
 
 ### Build from source
 
@@ -121,18 +159,29 @@ sh scripts/init_env.sh
 docker compose up --build
 ```
 
+For private CA deployments, always include the override file:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.ca.yml up --build
+```
+
 The application runs Alembic migrations before Gunicorn starts. Both Compose
 stacks contain PostgreSQL, the web service, and a persistent queue worker.
 
 For an existing source deployment, [prepare the stack for upgrade](#prepare-for-upgrade)
-before running `docker compose up -d --build`. Use the same preparation before
-downgrading below `20270101_06`.
+before running `docker compose up -d --build` (or
+`docker compose -f docker-compose.yml -f docker-compose.ca.yml up -d --build`
+when private CA is enabled). Use the same preparation before downgrading below
+`20270101_06`.
 
 Each worker can process a backup and a restore concurrently. With PostgreSQL,
 additional workers can share the queue. For example, on the source Compose
-stack run `docker compose up -d --scale worker=2`. Use a direct PostgreSQL
-connection or a session pool so each running task can hold its advisory lock.
-SQLite is intended for a single worker process.
+stack run `docker compose up -d --scale worker=2` (or
+`docker compose -f docker-compose.yml -f docker-compose.ca.yml up -d --scale worker=2`
+with private CA; for quick-start, use
+`-f docker-compose.quickstart.yml` plus `-f docker-compose.ca.yml` if enabled).
+Use a direct PostgreSQL connection or a session pool so each running task can
+hold its advisory lock. SQLite is intended for a single worker process.
 
 ### Container notices and OCI labels
 
@@ -159,41 +208,84 @@ The default destination is `$OPS_DRAS_DIR/backups` with 14-day retention.
 Protect database dumps together with `.env`; both are required to decrypt
 cluster credentials.
 
-## Private OpenStack CA (temporary injection)
+## Private OpenStack CA (permanent mount)
 
 Installing an internal CA on the Docker host does not automatically update the
-Python `certifi` bundle inside existing containers. Use a generic CA file path:
+Python `certifi` bundle inside existing containers. Use the optional
+`docker-compose.ca.yml` override to mount a PEM CA bundle read-only into both
+`ops-dras` and `worker` with `REQUESTS_CA_BUNDLE` set. The mount survives image
+rebuilds, container recreates, and upgrades without disabling TLS verification.
 
-```bash
-OPENSTACK_CA_FILE=/absolute/path/to/openstack-private-ca.crt
-docker compose cp "$OPENSTACK_CA_FILE" ops-dras:/tmp/openstack-private-ca.crt
-docker compose exec -T ops-dras sh -c \
-  'cat /tmp/openstack-private-ca.crt >> "$(python -m certifi)"'
-docker compose cp "$OPENSTACK_CA_FILE" worker:/tmp/openstack-private-ca.crt
-docker compose exec -T worker sh -c \
-  'cat /tmp/openstack-private-ca.crt >> "$(python -m certifi)"'
-```
+1. Place your CA bundle PEM file on the host with readable permissions (for
+   example, mode `0644`):
 
-Reload web workers and recreate the worker from a temporary image:
+   - **Private CA only:** use your internal CA PEM file directly.
+   - **Mixed private and public CAs:** because `REQUESTS_CA_BUNDLE` replaces
+     the default `certifi` trust store for `requests`, copy the host root
+     bundle and append your private CA certificate on the host:
 
-```bash
-docker compose exec -T ops-dras python -c \
-  'import os, signal; os.kill(1, signal.SIGHUP)'
-worker_id=$(docker compose ps -q worker)
-docker commit "$worker_id" ops-dras-worker:latest
-docker compose up -d --force-recreate --no-build worker
-```
+     ```bash
+     cp /etc/ssl/certs/ca-certificates.crt /etc/ops-dras/ca-bundle.crt
+     cat /path/to/openstack-private-ca.crt >> /etc/ops-dras/ca-bundle.crt
+     chmod 0644 /etc/ops-dras/ca-bundle.crt
+     ```
 
-Verify against your own Keystone URL:
+2. Set `OPENSTACK_CA_BUNDLE_HOST_PATH` in `.env`:
+
+   ```bash
+   OPENSTACK_CA_BUNDLE_HOST_PATH=/etc/ops-dras/ca-bundle.crt
+   ```
+
+3. Start or recreate the stack with `docker-compose.ca.yml` included:
+
+   ```bash
+   # Source deployment
+   docker compose -f docker-compose.yml -f docker-compose.ca.yml up -d
+
+   # Quick-start deployment
+   docker compose -f docker-compose.quickstart.yml -f docker-compose.ca.yml up -d
+   ```
+
+   Always include `-f docker-compose.ca.yml` on subsequent upgrades, rebuilds,
+   recreates, restarts, and `--scale` commands. Running plain
+   `docker compose up` without it recreates `ops-dras` and `worker` without the
+   CA mount and `REQUESTS_CA_BUNDLE`, breaking OpenStack TLS. As an optional
+   safeguard, set `COMPOSE_FILE` in `.env` so bare `docker compose` commands
+   include the override automatically:
+
+   ```bash
+   # Source deployment
+   COMPOSE_FILE=docker-compose.yml:docker-compose.ca.yml
+
+   # Quick-start deployment
+   COMPOSE_FILE=docker-compose.quickstart.yml:docker-compose.ca.yml
+   ```
+
+`docker-compose.ca.yml` sets `create_host_path: false`, so Docker refuses to
+start instead of creating an empty directory if the host file is missing.
+On source builds and releases after `0.2.4`, `OpenStackClient` also validates
+that `REQUESTS_CA_BUNDLE` points to a readable file before making HTTPS calls
+and reports `tls_ca_bundle_invalid` or `tls_verification_failed` without
+retrying. The currently published `0.2.4` image does not yet include that
+explicit preflight validation and relies on `requests`' default
+`REQUESTS_CA_BUNDLE` handling.
+
+Verify against your own Keystone URL (replace with your endpoint):
 
 ```bash
 OPENSTACK_IDENTITY_URL=https://identity.example.internal/v3
-docker compose exec -T ops-dras python -c \
+
+# Source deployment
+docker compose -f docker-compose.yml -f docker-compose.ca.yml exec -T ops-dras python -c \
+  "import requests; print(requests.get('$OPENSTACK_IDENTITY_URL', timeout=15).status_code)"
+
+# Quick-start deployment
+docker compose -f docker-compose.quickstart.yml -f docker-compose.ca.yml exec -T ops-dras python -c \
   "import requests; print(requests.get('$OPENSTACK_IDENTITY_URL', timeout=15).status_code)"
 ```
 
-This temporary injection is lost after image rebuild. A permanent CA mount or
-image-build integration is preferred for production.
+Keep **Verify SSL** enabled on every cluster in production. Do not inject CA
+certificates into running containers with `docker cp` or `docker commit`.
 
 ## SQLite migration
 

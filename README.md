@@ -156,8 +156,9 @@ Recommended sizes and network rules are in
 
 None of this is available yet:
 
-- **v0.3.0:** backup schedules, retention, failure alerts, permanent private CA
-  support, and an HTTPS deployment template.
+- **v0.3.0:** backup schedules, retention, and failure alerts (planned), plus
+  permanent private CA support (`docker-compose.ca.yml`) and HTTPS reverse
+  proxy templates (`docs/templates/`), not yet included in a published release.
 - **v0.4.0:** automatic rebuild of a whole boot-from-volume VM with its root and
   data disks, ports, and security groups. The VM is left `SHUTOFF` with no
   floating IP. A boot drill on an isolated network needs approval and has a time

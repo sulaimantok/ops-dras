@@ -20,9 +20,11 @@ recovery points shown on the current page are checked against
 authentication with no retries or re-auth on the same request. If a cluster
 fails verification, its remaining points on that page are marked `Not checked`
 with one warning showing the actual failure reason (authentication rejected,
-temporary Cinder error, or cluster unreachable) and a `Check again` link; those
+TLS certificate or CA bundle error, temporary Cinder error, or cluster
+unreachable) and a `Check again` link; those
 points remain restorable with an unverified notice, while healthy clusters are
-still checked. Backups returning `404` (`Not found`) or a status other than
+still checked. For private OpenStack CA setup, see
+[Private OpenStack CA (permanent mount)](deployment.md#private-openstack-ca-permanent-mount). Backups returning `404` (`Not found`) or a status other than
 `available` remain visible in the list without a restore action so totals and
 page numbers stay accurate.
 

@@ -1,0 +1,32 @@
+# Optional Compose override for mounting a permanent private CA bundle.
+# Usage with source stack:
+#   docker compose -f docker-compose.yml -f docker-compose.ca.yml up -d
+# Usage with quick-start stack:
+#   docker compose -f docker-compose.quickstart.yml -f docker-compose.ca.yml up -d
+#
+# When connecting to both private-CA and public-CA OpenStack clusters, append
+# your private CA PEM certificate to a copy of the system/certifi CA bundle on
+# the host and point OPENSTACK_CA_BUNDLE_HOST_PATH at that combined file.
+
+services:
+  ops-dras:
+    environment:
+      REQUESTS_CA_BUNDLE: /etc/ops-dras/ca/private-ca.crt
+    volumes:
+      - type: bind
+        source: ${OPENSTACK_CA_BUNDLE_HOST_PATH:?Set OPENSTACK_CA_BUNDLE_HOST_PATH to an existing PEM file}
+        target: /etc/ops-dras/ca/private-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+
+  worker:
+    environment:
+      REQUESTS_CA_BUNDLE: /etc/ops-dras/ca/private-ca.crt
+    volumes:
+      - type: bind
+        source: ${OPENSTACK_CA_BUNDLE_HOST_PATH:?Set OPENSTACK_CA_BUNDLE_HOST_PATH to an existing PEM file}
+        target: /etc/ops-dras/ca/private-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
