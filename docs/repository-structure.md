@@ -10,6 +10,7 @@ docs/                         Guides, screenshots, and diagrams (not copied into
 docs/diagrams/                Excalidraw sources and exported SVG files
 docs/templates/               HTTPS reverse proxy templates (Caddy and Nginx)
 worker.py                     Persistent database queue worker entrypoint
+policy_worker.py              Scheduler, retention, and notification worker entrypoint
 wsgi.py                       Gunicorn/Flask entrypoint
 config.py                     Environment-backed application configuration
 docker-compose.yml            Development Compose stack (builds from source)

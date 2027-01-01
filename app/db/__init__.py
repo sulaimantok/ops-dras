@@ -12,10 +12,12 @@ from uuid import uuid4
 from flask import current_app
 from sqlalchemy import and_, case, create_engine, exists, func, inspect, not_, or_, select, text, update
 from sqlalchemy.engine import make_url
+from werkzeug.exceptions import Conflict
 from werkzeug.security import generate_password_hash
 
-from app.db.schema import audit_logs, clusters, tasks, users
+from app.db.schema import audit_logs, clusters, metadata, retention_deletions, tasks, users
 from app.security.credentials import CredentialCipher
+from app.security.redaction import redact_error
 
 logger = logging.getLogger(__name__)
 TASK_LOCK_NAMESPACE = 0x4F445241
@@ -69,7 +71,7 @@ def _database_url(app):
 
 
 def _assert_schema(engine):
-    required = {"users", "clusters", "tasks", "audit_logs"}
+    required = set(metadata.tables)
     existing = set(inspect(engine).get_table_names())
     missing = required - existing
     if missing:
@@ -99,7 +101,7 @@ def _migrate_cluster_credentials(engine):
 
 
 def init_db(app):
-    engine = create_engine(_database_url(app), pool_pre_ping=True)
+    engine = create_engine(_database_url(app), pool_pre_ping=True, hide_parameters=True)
     app.extensions["ops_dras_db_engine"] = engine
     _assert_schema(engine)
     with app.app_context():
@@ -202,6 +204,8 @@ def create_task(task_type, volume_id=None, volume_name=None, source_backup_id=No
                 dest_volume_name=None,
                 idempotency_key=None, max_attempts=3, backup_mode="full",
                 parent_backup_id=None, confirmed_retry_task_id=None, restore_audit=None):
+    from app.services.backup_scheduler import active_backup, lock_cluster_operations
+
     values = dict(
         task_type=task_type, volume_id=volume_id, volume_name=volume_name,
         source_backup_id=source_backup_id, source_cluster_id=source_cluster_id,
@@ -212,6 +216,35 @@ def create_task(task_type, volume_id=None, volume_name=None, source_backup_id=No
         idempotency_key=idempotency_key, max_attempts=max_attempts,
     )
     with db_cursor() as conn:
+        for cluster_id in sorted({source_cluster_id, dest_cluster_id} - {None}):
+            lock_cluster_operations(conn, cluster_id)
+        if task_type == "backup" and status == "queued" and idempotency_key and conn.dialect.name == "postgresql":
+            existing_id = active_backup(conn, source_cluster_id, volume_id)
+            if existing_id is not None:
+                return existing_id, False
+        if task_type == "restore":
+            marker = conn.execute(select(
+                retention_deletions.c.task_id, retention_deletions.c.attempted_at, retention_deletions.c.deleted_at,
+            ).where(
+                retention_deletions.c.cluster_id == source_cluster_id,
+                retention_deletions.c.backup_id == source_backup_id,
+            )).first()
+            if marker is not None:
+                if marker.attempted_at is None and marker.deleted_at is None:
+                    conn.execute(retention_deletions.delete().where(
+                        retention_deletions.c.cluster_id == source_cluster_id,
+                        retention_deletions.c.backup_id == source_backup_id,
+                        retention_deletions.c.attempted_at.is_(None),
+                        retention_deletions.c.deleted_at.is_(None),
+                    ))
+                    conn.execute(audit_logs.insert().values(
+                        actor=created_by or "system", action="retention.skipped",
+                        resource_type="task", resource_id=str(marker.task_id),
+                    ))
+                else:
+                    raise Conflict(
+                        "This recovery point is being expired or has already expired under its retention policy."
+                    )
         if not idempotency_key:
             result = conn.execute(tasks.insert().values(**values))
             return result.inserted_primary_key[0], True
@@ -272,6 +305,15 @@ def _task_query():
     ).outerjoin(source, source.c.id == tasks.c.source_cluster_id).outerjoin(destination, destination.c.id == tasks.c.dest_cluster_id)
 
 
+def _public_task(row):
+    task = dict(row)
+    if task.get("error_detail") is not None:
+        task["error_detail"] = redact_error(task["error_detail"])
+    if task["status"] == "failed" and task.get("message") is not None:
+        task["message"] = redact_error(task["message"])
+    return task
+
+
 def _escape_like(value):
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
@@ -291,7 +333,7 @@ def list_tasks(limit=100, offset=0, status=None, task_type=None, search=None):
         ))
     with db_cursor() as conn:
         rows = conn.execute(query.order_by(tasks.c.id.desc()).limit(limit).offset(offset)).mappings()
-        return [dict(row) for row in rows]
+        return [_public_task(row) for row in rows]
 
 
 def count_tasks(status=None, task_type=None, search=None):
@@ -408,7 +450,7 @@ def list_attention_tasks(limit=20, offset=0, task_type=None, search=None, only_u
         rows = conn.execute(
             query.order_by(order_priority.asc(), tasks.c.id.desc()).limit(limit).offset(offset)
         ).mappings()
-        return [dict(row) for row in rows]
+        return [_public_task(row) for row in rows]
 
 
 def _apply_progress_filters(query, status=None, task_type=None, search=None):
@@ -445,7 +487,7 @@ def list_in_progress_tasks(limit=20, offset=0, status=None, task_type=None, sear
         rows = conn.execute(
             query.order_by(order_priority.asc(), tasks.c.id.desc()).limit(limit).offset(offset)
         ).mappings()
-        return [dict(row) for row in rows]
+        return [_public_task(row) for row in rows]
 
 
 def _apply_finished_filters(query, task_type=None, result=None, search=None):
@@ -487,7 +529,7 @@ def list_finished_tasks(limit=20, offset=0, task_type=None, result=None, search=
             .limit(limit)
             .offset(offset)
         ).mappings()
-        return [dict(row) for row in rows]
+        return [_public_task(row) for row in rows]
 
 
 def _utc_date_range_filter(conn, ts_expr, start_date, end_date):
@@ -531,6 +573,7 @@ def _recovery_points_filters(query, search=None, cluster_id=None, utc_date=None,
         tasks.c.status == "succeeded",
         tasks.c.source_backup_id.is_not(None),
         tasks.c.source_backup_id != "",
+        ~_retention_started(),
     )
     if cluster_id:
         query = query.where(tasks.c.source_cluster_id == cluster_id)
@@ -553,6 +596,13 @@ def _recovery_points_filters(query, search=None, cluster_id=None, utc_date=None,
             else:
                 query = query.where(and_(ts_expr >= start_dt, ts_expr < start_dt + timedelta(days=1)))
     return query
+
+
+def _retention_started():
+    return exists(select(retention_deletions.c.task_id).where(
+        retention_deletions.c.cluster_id == tasks.c.source_cluster_id,
+        retention_deletions.c.backup_id == tasks.c.source_backup_id,
+    ))
 
 
 def count_recovery_points(search=None, cluster_id=None, utc_date=None):
@@ -589,7 +639,7 @@ def list_recovery_points(limit=10, offset=0, search=None, cluster_id=None, utc_d
             dialect_name=conn.dialect.name,
         )
         rows = conn.execute(query.order_by(ts_expr.desc(), tasks.c.id.desc()).limit(limit).offset(offset)).mappings()
-        return [dict(row) for row in rows]
+        return [_public_task(row) for row in rows]
 
 
 def list_recovery_points_for_volume(cluster_id, volume_id, limit=3):
@@ -611,13 +661,14 @@ def list_recovery_points_for_volume(cluster_id, volume_id, limit=3):
             tasks.c.volume_id == volume_id,
             tasks.c.source_backup_id.is_not(None),
             tasks.c.source_backup_id != "",
+            ~_retention_started(),
         )
         .order_by(ts_expr.desc(), tasks.c.id.desc())
         .limit(limit)
     )
     with db_cursor() as conn:
         rows = conn.execute(query).mappings()
-        return [dict(row) for row in rows]
+        return [_public_task(row) for row in rows]
 
 
 def daily_backup_counts(days=30, now=None):
@@ -717,6 +768,7 @@ def backup_stats_for_volumes(cluster_id, volume_ids):
                     tasks.c.volume_id.in_(chunk),
                     tasks.c.source_backup_id.is_not(None),
                     tasks.c.source_backup_id != "",
+                    ~_retention_started(),
                 )
                 .order_by(func.coalesce(tasks.c.finished_at, tasks.c.updated_at).desc(), tasks.c.id.desc())
             )
@@ -765,7 +817,7 @@ def related_restore_incident_for_volume(cluster_id, volume_id):
     )
     with db_cursor() as conn:
         row = conn.execute(query).mappings().first()
-        return dict(row) if row else None
+        return _public_task(row) if row else None
 
 
 def latest_backups_for_volumes(cluster_id, volume_ids):
@@ -795,6 +847,7 @@ def latest_backups_for_volumes(cluster_id, volume_ids):
                     tasks.c.status == "succeeded",
                     tasks.c.source_cluster_id == cluster_id,
                     tasks.c.volume_id.in_(chunk),
+                    ~_retention_started(),
                 )
                 .order_by(func.coalesce(tasks.c.finished_at, tasks.c.updated_at).desc(), tasks.c.id.desc())
             )
@@ -815,14 +868,14 @@ def dashboard_stats():
         return {
             "clusters": cluster_count,
             "statuses": dict(status_rows),
-            "last_restore": dict(last_restore) if last_restore else None,
+            "last_restore": _public_task(last_restore) if last_restore else None,
         }
 
 
 def get_task(task_id):
     with db_cursor() as conn:
         row = conn.execute(_task_query().where(tasks.c.id == task_id)).mappings().first()
-        return dict(row) if row else None
+        return _public_task(row) if row else None
 
 
 def delete_task(task_id):
@@ -968,6 +1021,11 @@ def complete_task(task_id, audit_action, *, claim_token, actor=None, audit_detai
 
 def fail_task(task_id, stage, message, *, claim_token, error_code=None, error_detail=None,
               audit_action="task.failed", actor=None):
+    from app.services.failure_notifications import enqueue_failure
+
+    message = redact_error(message)
+    error_detail = redact_error(error_detail)
+    finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
     with db_cursor() as conn:
         result = conn.execute(
             update(tasks)
@@ -979,11 +1037,11 @@ def fail_task(task_id, stage, message, *, claim_token, error_code=None, error_de
                 message=message,
                 error_code=error_code,
                 error_detail=error_detail,
-                finished_at=text("CURRENT_TIMESTAMP"),
+                finished_at=finished_at,
                 updated_at=text("CURRENT_TIMESTAMP"),
-            )
-        )
-        if result.rowcount != 1:
+            ).returning(tasks)
+        ).mappings().first()
+        if result is None:
             return False
         conn.execute(audit_logs.insert().values(
             actor=actor or "system",
@@ -992,6 +1050,7 @@ def fail_task(task_id, stage, message, *, claim_token, error_code=None, error_de
             resource_id=str(task_id),
             details=message,
         ))
+        enqueue_failure(conn, result)
         return True
 
 
@@ -1060,9 +1119,13 @@ def create_audit_log(actor, action, resource_type, resource_id=None, details=Non
 
 def list_audit_logs(limit=200):
     with db_cursor() as conn:
-        return [dict(row) for row in conn.execute(
+        rows = [dict(row) for row in conn.execute(
             select(audit_logs).order_by(audit_logs.c.id.desc()).limit(limit)
         ).mappings()]
+    for row in rows:
+        if row["action"] in {"task.failed", "task.unverified"}:
+            row["details"] = redact_error(row["details"])
+    return rows
 
 
 def count_recent_login_failures(ip_address, window_seconds):

@@ -1,0 +1,200 @@
+{% extends "base.html" %}
+{% import "macros/ui.html" as ui %}
+{% block title %}Backup Policies - ops-dras{% endblock %}
+{% block content %}
+{% macro csrf() %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endmacro %}
+{% macro field(id, name, label, type="text", value="", required=false, maxlength=120) %}
+<div class="field">
+  <label class="f" for="{{ id }}">{{ label }}</label>
+  <input id="{{ id }}" name="{{ name }}" type="{{ type }}" value="{{ value }}"
+    {% if type == 'number' %}min="1"{% else %}maxlength="{{ maxlength }}"{% endif %}
+    {% if type == 'password' %}autocomplete="new-password"{% endif %} {{ 'required' if required }}>
+</div>
+{% endmacro %}
+<div class="page-header"><h1>Backup policies</h1></div>
+{% if not supported %}
+  {{ ui.notice('Backup policies require PostgreSQL. This SQLite instance is read-only for policies.') }}
+{% endif %}
+<div class="backup-policy-workspace">
+<section class="panel-card admin-section" aria-labelledby="schedules-heading">
+  <div class="section-heading"><h2 id="schedules-heading">Backup schedules</h2></div>
+  <p class="muted">If another schedule or manual backup is active for the same volume, a due schedule waits and runs its latest slot afterward. An active backup from the same schedule skips the duplicate slot.</p>
+  {% if can_schedule and cluster_options %}
+  <details class="cluster-form">
+    <summary>Create schedule</summary>
+    <form method="post" action="{{ url_for('.create_schedule') }}">
+      {{ csrf() }}
+      <div class="field-row">
+        {{ field('schedule-name', 'name', 'Schedule name', required=true) }}
+        <div class="field">
+          <label class="f" for="schedule-cluster">Source cluster</label>
+          <select id="schedule-cluster" name="cluster_id" required>
+            {% for cluster in cluster_options %}<option value="{{ cluster.id }}">{{ cluster.name }}</option>{% endfor %}
+          </select>
+        </div>
+        {{ field('volume-name', 'volume_name', 'Volume name', required=true, maxlength=255) }}
+        {{ field('volume-id', 'volume_id', 'OpenStack volume UUID', required=true, maxlength=36) }}
+        <div class="field">
+          <label class="f" for="schedule-cron">Cron expression (UTC)</label>
+          <input id="schedule-cron" name="cron_utc" required maxlength="120" aria-describedby="cron-help">
+          <p class="muted small field-help" id="cron-help">For example, <code>0 2 * * *</code> runs daily at 02:00 UTC.</p>
+        </div>
+        <div class="field">
+          <label class="f" for="schedule-mode">Backup mode</label>
+          <select id="schedule-mode" name="backup_mode" required>
+            <option value="automatic">Automatic</option><option value="full">Full</option>
+            <option value="incremental">Incremental</option>
+          </select>
+        </div>
+      </div>
+      <p><button class="btn btn-primary" type="submit">Create paused schedule</button></p>
+    </form>
+  </details>
+  {% elif can_schedule %}
+    <p class="muted">Add a source cluster before creating a schedule.</p>
+  {% endif %}
+  {% if schedules %}
+  <table class="admin-table">
+    <thead><tr>
+      <th scope="col">Schedule</th><th scope="col">Volume</th><th scope="col">Next run</th>
+      <th scope="col">Retention</th>{% if can_schedule %}<th scope="col">Actions</th>{% endif %}
+    </tr></thead>
+    <tbody>
+    {% for schedule in schedules %}
+      <tr>
+        <td data-label="Schedule">{{ schedule.name }}<br><code>{{ schedule.cron_utc }}</code> · {{ schedule.backup_mode|title }}</td>
+        <td data-label="Volume">{{ schedule.volume_name }}<br><span class="muted">{{ schedule.cluster_name or 'Cluster unavailable' }}</span></td>
+        <td data-label="Next run">
+          {{ schedule.next_run_at|fmt_utc if schedule.enabled and schedule.cluster_id else 'Paused' }}
+        </td>
+        <td data-label="Retention">
+          {% if admin and supported %}
+          <form method="post" action="{{ url_for('.schedule_retention', identifier=schedule.id) }}">
+            {{ csrf() }}
+            <select name="policy_id" aria-label="Retention policy for {{ schedule.name }}">
+              <option value="">No policy</option>
+              {% for policy in policies %}
+                <option value="{{ policy.id }}" {{ 'selected' if schedule.retention_policy_id == policy.id }}>{{ policy.name }}</option>
+              {% endfor %}
+            </select>
+            <button class="btn btn-secondary btn-xs" type="submit">Save policy</button>
+          </form>
+          {% else %}
+            {% set policy = policies|selectattr('id', 'equalto', schedule.retention_policy_id)|first %}
+            {{ policy.name if policy else 'No policy' }}
+          {% endif %}
+        </td>
+        {% if can_schedule %}
+        <td data-label="Actions">
+          {% if schedule.cluster_id %}
+          <form method="post" action="{{ url_for('.schedule_state', identifier=schedule.id) }}">
+            {{ csrf() }}
+            <input type="hidden" name="enabled" value="{{ '0' if schedule.enabled else '1' }}">
+            <button class="btn btn-secondary btn-xs" type="submit"
+              aria-label="{{ 'Pause' if schedule.enabled else 'Enable' }} {{ schedule.name }}">
+              {{ 'Pause' if schedule.enabled else 'Enable' }}
+            </button>
+          </form>
+          {% endif %}
+        </td>
+        {% endif %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+    {{ ui.empty_state('No backup schedules yet.') }}
+  {% endif %}
+</section>
+{% if admin and supported %}
+<section class="panel-card admin-section" aria-labelledby="retention-heading">
+  <div class="section-heading"><h2 id="retention-heading">Retention policies</h2></div>
+  <p>{{ 'Automatic deletion is enabled on this instance.' if deleting else 'Automatic deletion is disabled on this instance.' }}</p>
+  <p class="muted">Either limit can expire older backups. Each schedule keeps its newest available backup and any backups it depends on. Manual backups are kept.</p>
+  <form method="post" action="{{ url_for('.save_retention') }}" class="admin-create-form">
+    {{ csrf() }}
+    {{ field('policy-name', 'name', 'Policy name', required=true) }}
+    {{ field('policy-age', 'max_age_days', 'Maximum age (days)', 'number') }}
+    {{ field('policy-copies', 'max_copies', 'Maximum copies', 'number') }}
+    <button class="btn btn-primary" type="submit">Create policy</button>
+  </form>
+  {% for policy in policies %}
+  <details class="cluster-form">
+    <summary>{{ policy.name }} · {{ policy.max_age_days or 'No limit' }}{{ ' days' if policy.max_age_days }} / {{ policy.max_copies or 'No limit' }}{{ ' copies' if policy.max_copies }}</summary>
+    <form method="post" action="{{ url_for('.save_retention', identifier=policy.id) }}" class="admin-create-form">
+      {{ csrf() }}
+      {{ field('policy-name-' ~ policy.id, 'name', 'Policy name', value=policy.name, required=true) }}
+      {{ field('policy-age-' ~ policy.id, 'max_age_days', 'Maximum age (days)', 'number', policy.max_age_days or '') }}
+      {{ field('policy-copies-' ~ policy.id, 'max_copies', 'Maximum copies', 'number', policy.max_copies or '') }}
+      <button class="btn btn-secondary" type="submit">Save policy</button>
+    </form>
+  </details>
+  {% endfor %}
+</section>
+<section class="panel-card admin-section" aria-labelledby="notifications-heading">
+  <div class="section-heading"><h2 id="notifications-heading">Failure notifications</h2></div>
+  {% for kind, label in (('webhook', 'Webhook'), ('slack', 'Slack'), ('email', 'Email')) %}
+  <details class="cluster-form">
+    <summary>Add {{ label }} channel</summary>
+    <form method="post" action="{{ url_for('.create_channel') }}">
+      {{ csrf() }}
+      <input type="hidden" name="kind" value="{{ kind }}">
+      <div class="field-row">
+        {{ field(kind ~ '-name', 'name', 'Channel name', required=true) }}
+        {% if kind == 'email' %}
+          {{ field('smtp-host', 'host', 'SMTP host (implicit TLS, port 465)', required=true, maxlength=253) }}
+          {{ field('smtp-sender', 'sender', 'Sender address', 'email', required=true, maxlength=254) }}
+          {{ field('smtp-recipient', 'recipient', 'Recipient address', 'email', required=true, maxlength=254) }}
+          {{ field('smtp-user', 'username', 'SMTP username (optional)', maxlength=1024) }}
+          {{ field('smtp-password', 'password', 'SMTP password (optional)', 'password', maxlength=1024) }}
+        {% else %}
+          {{ field(kind ~ '-url', 'url', 'HTTPS destination URL', 'password', required=true, maxlength=2048) }}
+        {% endif %}
+      </div>
+      <p><button class="btn btn-primary" type="submit">Create disabled channel</button></p>
+    </form>
+  </details>
+  {% endfor %}
+  {% if channels %}
+  <table class="admin-table">
+    <thead><tr><th scope="col">Channel</th><th scope="col">Type</th><th scope="col">State</th><th scope="col">Actions</th></tr></thead>
+    <tbody>
+    {% for channel in channels %}
+      <tr>
+        <td data-label="Channel">{{ channel.name }}</td>
+        <td data-label="Type">{{ channel.kind|title }}</td>
+        <td data-label="State">{{ 'Enabled' if channel.enabled else 'Disabled' }}</td>
+        <td data-label="Actions">
+          <form method="post" action="{{ url_for('.channel_state', identifier=channel.id) }}">
+            {{ csrf() }}
+            <input type="hidden" name="enabled" value="{{ '0' if channel.enabled else '1' }}">
+            <button class="btn btn-secondary btn-xs" type="submit"
+              aria-label="{{ 'Disable' if channel.enabled else 'Enable' }} {{ channel.name }}">
+              {{ 'Disable' if channel.enabled else 'Enable' }}
+            </button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  <h3>Latest deliveries</h3>
+  {% if deliveries %}
+  <table class="admin-table">
+    <thead><tr><th scope="col">Task</th><th scope="col">Channel</th><th scope="col">State</th><th scope="col">Attempts</th><th scope="col">Last error</th></tr></thead>
+    <tbody>
+    {% for delivery in deliveries %}
+      <tr><td data-label="Task">#{{ delivery.task_id }}</td><td data-label="Channel">{{ delivery.name }}</td>
+        <td data-label="State">{{ delivery.status|title }}</td><td data-label="Attempts">{{ delivery.attempts }}</td>
+        <td data-label="Last error">{{ delivery.last_error or 'None' }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+    <p class="muted">No failure notifications have been queued.</p>
+  {% endif %}
+</section>
+{% endif %}
+</div>
+{% endblock %}

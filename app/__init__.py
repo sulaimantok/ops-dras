@@ -61,6 +61,7 @@ def create_app(config_object=Config):
     from app.routes.dashboard import bp as dashboard_bp
     from app.routes.admin import bp as admin_bp
     from app.routes.protection import bp as protection_bp
+    from app.routes.backup_policies import bp as backup_policies_bp
     from app.routes.topology import bp as topology_bp
 
     app.register_blueprint(auth_bp)
@@ -71,6 +72,7 @@ def create_app(config_object=Config):
     app.register_blueprint(dashboard_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(protection_bp)
+    app.register_blueprint(backup_policies_bp)
     app.register_blueprint(topology_bp)
 
     return app

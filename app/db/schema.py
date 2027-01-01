@@ -1,5 +1,8 @@
 """Database schema shared by the application and Alembic migrations."""
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, MetaData, String, Table, Text, func
+from sqlalchemy import (
+    Boolean, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer,
+    MetaData, String, Table, Text, UniqueConstraint, false, func,
+)
 
 metadata = MetaData()
 
@@ -32,6 +35,35 @@ clusters = Table(
     Column("updated_at", DateTime, nullable=False, server_default=func.now()),
 )
 
+retention_policies = Table(
+    "retention_policies", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("name", String(120), nullable=False, unique=True),
+    Column("max_age_days", Integer),
+    Column("max_copies", Integer),
+    CheckConstraint(
+        "(max_age_days IS NOT NULL OR max_copies IS NOT NULL) AND "
+        "(max_age_days IS NULL OR max_age_days > 0) AND (max_copies IS NULL OR max_copies > 0)",
+        name="ck_retention_limits",
+    ),
+)
+
+backup_schedules = Table(
+    "backup_schedules", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("name", String(120), nullable=False, unique=True),
+    Column("cluster_id", Integer, ForeignKey("clusters.id", ondelete="SET NULL")),
+    Column("volume_id", String(255), nullable=False),
+    Column("volume_name", String(255), nullable=False),
+    Column("cron_utc", String(120), nullable=False),
+    Column("backup_mode", String(32), nullable=False),
+    Column("enabled", Boolean, nullable=False, server_default=false()),
+    Column("next_run_at", DateTime, nullable=False),
+    Column("retention_policy_id", Integer, ForeignKey("retention_policies.id")),
+    CheckConstraint("backup_mode IN ('full', 'incremental', 'automatic')", name="ck_schedule_mode"),
+    Index("ix_schedules_due", "enabled", "next_run_at"),
+)
+
 tasks = Table(
     "tasks", metadata,
     Column("id", Integer, primary_key=True),
@@ -61,9 +93,49 @@ tasks = Table(
     Column("started_at", DateTime),
     Column("finished_at", DateTime),
     Column("idempotency_key", String(255), unique=True),
+    Column("schedule_id", Integer, ForeignKey("backup_schedules.id", name="fk_tasks_schedule")),
+    Column("scheduled_for_utc", DateTime),
     Column("created_by", String(255)),
     Column("created_at", DateTime, nullable=False, server_default=func.now()),
     Column("updated_at", DateTime, nullable=False, server_default=func.now()),
+    UniqueConstraint("schedule_id", "volume_id", "scheduled_for_utc", name="uq_tasks_schedule_slot"),
+    Index("ix_tasks_queue", "status", "available_at"),
+)
+
+retention_deletions = Table(
+    "retention_deletions", metadata,
+    Column("cluster_id", Integer, ForeignKey("clusters.id", ondelete="CASCADE"), primary_key=True),
+    Column("backup_id", String(255), primary_key=True),
+    Column("task_id", Integer, ForeignKey("tasks.id"), nullable=False, unique=True),
+    Column("requested_at", DateTime, nullable=False, server_default=func.now()),
+    Column("attempted_at", DateTime),
+    Column("deleted_at", DateTime),
+)
+
+notification_channels = Table(
+    "notification_channels", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("name", String(120), nullable=False, unique=True),
+    Column("kind", String(16), nullable=False),
+    Column("encrypted_config", Text, nullable=False),
+    Column("enabled", Boolean, nullable=False, server_default=false()),
+    CheckConstraint("kind IN ('webhook', 'slack', 'email')", name="ck_notification_kind"),
+)
+
+notification_deliveries = Table(
+    "notification_deliveries", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("task_id", Integer, nullable=False),
+    Column("channel_id", Integer, ForeignKey("notification_channels.id"), nullable=False),
+    Column("payload", Text, nullable=False),
+    Column("status", String(16), nullable=False, server_default="pending"),
+    Column("attempts", Integer, nullable=False, server_default="0"),
+    Column("available_at", DateTime, nullable=False, server_default=func.now()),
+    Column("claim_token", String(32)),
+    Column("last_error", String(120)),
+    Column("sent_at", DateTime),
+    UniqueConstraint("task_id", "channel_id", name="uq_notification_task_channel"),
+    Index("ix_notifications_due", "status", "available_at"),
 )
 
 audit_logs = Table(

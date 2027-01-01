@@ -59,6 +59,11 @@ Direct runtime packages (pinned in requirements.txt)
     Source: https://github.com/pallets/werkzeug/tree/3.0.3
     PyPI:   https://pypi.org/project/Werkzeug/3.0.3/
 
+11. croniter 8.0.1
+    License: MIT
+    Source: https://github.com/pallets-eco/croniter/tree/189e7a1c825a51d50754b4318624f4393d48f4c7
+    PyPI:   https://pypi.org/project/croniter/8.0.1/
+
 Transitive runtime packages
 ---------------------------
 

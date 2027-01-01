@@ -37,7 +37,7 @@ services:
       start_period: 15s
     restart: unless-stopped
 
-  worker:
+  worker: &worker
     image: ${OPS_DRAS_IMAGE:-ghcr.io/sulaimantok/ops-dras}:${OPS_DRAS_IMAGE_TAG:-0.2.4}
     command: ["python", "worker.py"]
     entrypoint: []
@@ -49,6 +49,12 @@ services:
       ops-dras:
         condition: service_healthy
     restart: unless-stopped
+
+  policy-worker:
+    <<: *worker
+    # The default published tag predates policy_worker.py.
+    profiles: ["backup-policies"]
+    command: ["python", "policy_worker.py"]
 
 volumes:
   ops_dras_postgres_data:

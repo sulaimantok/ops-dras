@@ -36,6 +36,11 @@ class Config:
     TASK_MAX_ATTEMPTS = int(os.environ.get("TASK_MAX_ATTEMPTS", "3"))
     TASK_RETRY_BASE_SECONDS = int(os.environ.get("TASK_RETRY_BASE_SECONDS", "5"))
     WORKER_POLL_INTERVAL = float(os.environ.get("WORKER_POLL_INTERVAL", "2"))
+    POLICY_WORKER_INTERVAL = max(1, int(os.environ.get("POLICY_WORKER_INTERVAL", "15")))
+    RETENTION_WORKER_INTERVAL = max(60, int(os.environ.get("RETENTION_WORKER_INTERVAL", "300")))
+    RETENTION_DELETE_ENABLED = os.environ.get("RETENTION_DELETE_ENABLED", "0").lower() in {"1", "true", "yes"}
+    NOTIFICATION_WEBHOOK_HOSTS = os.environ.get("NOTIFICATION_WEBHOOK_HOSTS", "")
+    NOTIFICATION_SMTP_HOSTS = os.environ.get("NOTIFICATION_SMTP_HOSTS", "")
     LOGIN_RATE_LIMIT_ATTEMPTS = int(os.environ.get("LOGIN_RATE_LIMIT_ATTEMPTS", "5"))
     LOGIN_RATE_LIMIT_WINDOW = int(os.environ.get("LOGIN_RATE_LIMIT_WINDOW", "300"))
     REQUIRE_HTTPS_AUTH_URL = os.environ.get("REQUIRE_HTTPS_AUTH_URL", "0").lower() not in {"0", "false", "no"}

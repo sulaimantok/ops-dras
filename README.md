@@ -46,18 +46,18 @@ ops-dras does those steps from one page and keeps a record of each run:
 
 - **Backups:** Automatic by default, which uses incremental when a parent backup
   exists and full when it does not. You can also choose Full or Incremental.
-- **Restores:** start from the Protection page. Pick a recovery point, then a
-  destination: the same cluster or another one, a new volume or an existing one.
+- **Restores:** choose a recovery point and destination in the Protection
+  workspace. The restore plan shows source and target details before submission.
 - **Overwrite checks:** to replace an existing volume, you type its name. The
-  volume must be available, and it is refused if it is known to be smaller than
-  the backup.
+  volume must be available and large enough for the backup. Missing size
+  information blocks overwrite.
 - **Recovery points:** search by volume or backup ID and filter by cluster. The
   ones on the current page are checked against the source Cinder. Deleted backups
   stay listed but cannot be restored. If a cluster cannot be reached, its backups
   are marked `Not checked`.
 - **Tasks:** separate tabs for what needs attention, what is in progress, and
-  what has finished. Queued tasks can be cancelled, temporary errors are retried,
-  and a second identical task is blocked while the first is active.
+  what has finished. Use the incident detail panel to review an unknown result,
+  and DR Topology to inspect observed backup and restore routes.
 - **Clusters:** sign in with a password or an Application Credential. Cluster
   secrets are encrypted in the database.
 - **Access:** admin, operator, and viewer roles, CSRF protection, and an audit
@@ -137,8 +137,10 @@ Recommended sizes and network rules are in
   a compatible backup backend.
 - **Volumes only.** It does not recover whole VMs, and it does not pause
   applications before backing up an attached volume.
-- **Backups start by hand.** There are no schedules, retention rules, or failure
-  alerts yet.
+- **Backup policies require PostgreSQL and a policy worker.** The development
+  branch has a separate worker for scheduling, retention, and alerts. Automatic
+  deletion starts disabled. Each schedule keeps its newest available backup
+  and its dependency chain. See [Backup policies](docs/operations.md#backup-policies-v030).
 - **Tested against a mocked OpenStack API.** Try a full backup and restore in
   your own lab before you depend on it.
 
@@ -154,11 +156,10 @@ Recommended sizes and network rules are in
 
 ## Roadmap
 
-None of this is available yet:
-
-- **v0.3.0:** backup schedules, retention, and failure alerts (planned), plus
-  permanent private CA support (`docker-compose.ca.yml`) and HTTPS reverse
-  proxy templates (`docs/templates/`), not yet included in a published release.
+- **v0.3.0 development:** Backup Policies in the Protection navigation adds
+  UTC schedules, incremental-aware retention, and redacted failure alerts.
+  The release also includes permanent private CA and HTTPS reverse proxy
+  templates.
 - **v0.4.0:** automatic rebuild of a whole boot-from-volume VM with its root and
   data disks, ports, and security groups. The VM is left `SHUTOFF` with no
   floating IP. A boot drill on an isolated network needs approval and has a time

@@ -1101,6 +1101,27 @@ label.f { display: block; font-size: 14px; font-weight: 600; margin-bottom: var(
 .inline-form { display: flex; gap: 6px; align-items: center; }
 .inline-form select { width: auto; min-height: 32px; background: var(--panel); }
 
+.backup-policy-workspace details {
+  border-bottom: 1px solid var(--line);
+  margin-bottom: var(--s3);
+}
+.backup-policy-workspace summary {
+  cursor: pointer;
+  font-weight: 600;
+  min-height: 44px;
+  padding-block: var(--s3);
+}
+.backup-policy-workspace summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.backup-policy-workspace .admin-table td form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+
 .task-list { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; }
 .task-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel); padding: 14px 18px; }
 .task-card-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
