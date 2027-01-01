@@ -251,7 +251,7 @@
               <button type="button" class="btn btn-secondary copy-id-btn" data-copy="{{ t.dest_volume_id }}" data-copy-target="ov-target-id-{{ t.id }}" data-copy-status="copy-status-{{ t.id }}" data-focus-key="copy-target-{{ t.id }}">Copy volume ID</button>
             {% endif %}
             {% if t.task_type == 'restore' %}
-              <a class="btn btn-secondary" href="{{ url_for('topology.index', task=t.id) }}">Topology</a>
+              <a class="btn btn-secondary" href="{{ url_for('topology.index', task=t.id) }}" data-focus-key="overview-topology-{{ t.id }}">Topology</a>
             {% endif %}
             {% if is_admin and not t.needs_restore_confirmation %}
               <form method="post" action="{{ url_for('backups.delete_task', task_id=t.id) }}" class="task-delete-form">

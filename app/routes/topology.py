@@ -143,10 +143,25 @@ def _build_route_milestones(route):
     ]
 
 
+def _load_enriched_eligible_restore(task_id, cluster_names):
+    raw = db.get_task(task_id)
+    if not raw or raw.get("task_type") != "restore":
+        return None
+    # Restores are never superseded (only failed backups can be superseded), so active buckets
+    # are exactly status in ('queued', 'running', 'failed').
+    if raw.get("status") not in ("queued", "running", "failed"):
+        return None
+    enriched = dict(raw)
+    enriched["source_cluster_name"] = cluster_names.get(raw.get("source_cluster_id"))
+    enriched["dest_cluster_name"] = cluster_names.get(raw.get("dest_cluster_id"))
+    return _enrich_task_view(enriched)
+
+
 @bp.route("/topology")
 @login_required
 def index():
     clusters = db.list_clusters()
+    cluster_names = {c["id"]: c["name"] for c in clusters}
     attention_raw = db.list_attention_tasks(limit=25, task_type="restore")
     progress_raw = db.list_in_progress_tasks(limit=25, task_type="restore")
 
@@ -155,11 +170,18 @@ def index():
 
     requested_task_id = request.args.get("task", type=int)
     selected_route = None
-    if routes:
-        if requested_task_id is not None:
-            selected_route = next((r for r in routes if r["id"] == requested_task_id), None)
+    missing_task_id = None
+    if requested_task_id is not None:
+        selected_route = next((r for r in routes if r["id"] == requested_task_id), None)
         if selected_route is None:
-            selected_route = routes[0]
+            selected_route = _load_enriched_eligible_restore(requested_task_id, cluster_names)
+            if selected_route is not None:
+                routes.append(selected_route)
+                routes.sort(key=_route_sort_key)
+        if selected_route is None:
+            missing_task_id = requested_task_id
+    elif routes:
+        selected_route = routes[0]
 
     session_results = session.get("cluster_test_results", {})
     session_test_summary = _build_session_test_summary(selected_route, session_results)
@@ -170,6 +192,7 @@ def index():
         clusters=clusters,
         routes=routes,
         selected_route=selected_route,
+        missing_task_id=missing_task_id,
         session_test_summary=session_test_summary,
         milestones=milestones,
     )

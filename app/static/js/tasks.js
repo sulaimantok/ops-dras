@@ -42,7 +42,21 @@
     });
   }
 
-  function applySelected(group, taskId) {
+  function clearGroupSelection(group) {
+    selectedByGroup[group] = null;
+    const split = document.querySelector(`.inc-split[data-split-group="${group}"]`);
+    if (!split) return;
+    split.querySelectorAll(".inc-queue-card[data-queue-id]").forEach((card) => {
+      card.classList.remove("is-selected");
+      const link = card.querySelector("a[data-select-task]");
+      if (link) link.setAttribute("aria-current", "false");
+    });
+    split.querySelectorAll(`.inc-detail-card[data-detail-group="${group}"]`).forEach((detail) => {
+      detail.hidden = true;
+    });
+  }
+
+  function applySelected(group, taskId, allowFallback) {
     const split = document.querySelector(`.inc-split[data-split-group="${group}"]`);
     if (!split) return;
     const queueCards = Array.from(split.querySelectorAll(".inc-queue-card[data-queue-id]"));
@@ -50,7 +64,16 @@
     if (!queueCards.length || !detailCards.length) return;
 
     const validIds = new Set(queueCards.map((c) => c.dataset.queueId));
-    const targetId = taskId && validIds.has(String(taskId)) ? String(taskId) : queueCards[0].dataset.queueId;
+    const requested = taskId ? String(taskId) : "";
+    let targetId = "";
+    if (requested && validIds.has(requested)) {
+      targetId = requested;
+    } else if (allowFallback) {
+      targetId = queueCards[0].dataset.queueId;
+    } else {
+      clearGroupSelection(group);
+      return;
+    }
     selectedByGroup[group] = targetId;
 
     queueCards.forEach((card) => {
@@ -225,7 +248,7 @@
     return clone.innerHTML;
   }
 
-  function swapRegion(currentEl, incomingEl) {
+  function swapRegion(currentEl, incomingEl, missingSelectedTaskId) {
     if (!currentEl || !incomingEl) return;
     if (regionSignature(currentEl) === regionSignature(incomingEl)) return;
 
@@ -246,8 +269,21 @@
     const adopted = Array.from(incomingEl.childNodes, (node) => document.importNode(node, true));
     currentEl.replaceChildren(...adopted);
 
+    const hasExplicitTask = new URLSearchParams(window.location.search).has("task");
+    const allowFallback = !missingSelectedTaskId && !hasExplicitTask;
+
     Object.keys(selectedByGroup).forEach((group) => {
-      if (selectedByGroup[group]) applySelected(group, selectedByGroup[group]);
+      const split = currentEl.querySelector(`.inc-split[data-split-group="${group}"]`);
+      if (!split) return;
+      if (missingSelectedTaskId) {
+        clearGroupSelection(group);
+      } else if (selectedByGroup[group]) {
+        applySelected(group, selectedByGroup[group], allowFallback);
+      } else if (allowFallback) {
+        const firstCard = split.querySelector(".inc-queue-card.is-selected[data-queue-id]")
+          || split.querySelector(".inc-queue-card[data-queue-id]");
+        if (firstCard) applySelected(group, firstCard.dataset.queueId, true);
+      }
     });
     hydrateChecklists(currentEl);
 
@@ -304,8 +340,9 @@
         return;
       }
 
+      const missingSelectedTaskId = (meta.dataset.missingSelectedTaskId || "").trim();
       REGION_IDS.forEach((id) => {
-        swapRegion(document.getElementById(id), doc.getElementById(id));
+        swapRegion(document.getElementById(id), doc.getElementById(id), missingSelectedTaskId);
       });
       updateCounts(meta);
 
@@ -383,7 +420,7 @@
       event.preventDefault();
       const group = selLink.dataset.selectGroup;
       const taskId = selLink.dataset.selectTask;
-      applySelected(group, taskId);
+      applySelected(group, taskId, false);
       if (window.history && typeof window.history.replaceState === "function") {
         const url = new URL(window.location.href);
         url.searchParams.set("task", taskId);

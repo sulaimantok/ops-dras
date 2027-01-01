@@ -2,8 +2,10 @@ from datetime import datetime, timezone
 import time
 
 from flask import Blueprint, current_app, flash, g, jsonify, redirect, render_template, request, session, url_for
+from sqlalchemy import and_, case, func, or_, select
 
 from app import db
+from app.db.schema import tasks as tasks_table
 from app.formatting import format_duration
 from app.security.auth import login_required, roles_required
 from app.services.openstack import OpenStackClient, OpenStackError, parse_size_gib
@@ -191,22 +193,61 @@ def _build_tasks_context():
     finished_pages = 1
     missing_selected_task_id = None
 
-    def _locate_task_page(list_fn, total_count, target_id, **filter_kwargs):
-        if target_id is None or total_count <= 0:
+    def _locate_task_page(bucket, target_id, task_type_filter=None, search_filter=None,
+                          status_filter=None, only_unverified_flag=False):
+        if target_id is None:
             return None
-        if not db.get_task(target_id):
+        target = db.get_task(target_id)
+        if not target:
             return None
-        scan_batch = 200
-        offset = 0
-        while offset < total_count:
-            chunk = list_fn(limit=scan_batch, offset=offset, **filter_kwargs)
-            if not chunk:
-                break
-            for idx, item in enumerate(chunk):
-                if item["id"] == target_id:
-                    return ((offset + idx) // per_page) + 1
-            offset += len(chunk)
-        return None
+        if task_type_filter and target.get("task_type") != task_type_filter:
+            return None
+
+        if bucket == "attention":
+            if target.get("status") != "failed":
+                return None
+            if only_unverified_flag and target.get("stage") != "unverified":
+                return None
+            target_prio = 0 if target.get("stage") == "unverified" else 1
+            prio_expr = case((tasks_table.c.stage == "unverified", 0), else_=1)
+
+            def _apply_filters(q):
+                return db._apply_attention_filters(
+                    q,
+                    task_type=task_type_filter,
+                    search=search_filter,
+                    only_unverified=only_unverified_flag,
+                )
+        else:
+            if target.get("status") not in ("queued", "running"):
+                return None
+            if status_filter in ("queued", "running") and target.get("status") != status_filter:
+                return None
+            target_prio = 0 if target.get("status") == "running" else 1
+            prio_expr = case((tasks_table.c.status == "running", 0), else_=1)
+
+            def _apply_filters(q):
+                return db._apply_progress_filters(
+                    q,
+                    status=status_filter,
+                    task_type=task_type_filter,
+                    search=search_filter,
+                )
+
+        before_cond = or_(
+            prio_expr < target_prio,
+            and_(prio_expr == target_prio, tasks_table.c.id > target_id),
+        )
+        with db.db_cursor() as conn:
+            in_bucket = conn.execute(
+                _apply_filters(select(tasks_table.c.id).select_from(tasks_table)).where(tasks_table.c.id == target_id)
+            ).first()
+            if not in_bucket:
+                return None
+            rank = conn.execute(
+                _apply_filters(select(func.count()).select_from(tasks_table)).where(before_cond)
+            ).scalar_one()
+        return (int(rank) // per_page) + 1
 
     if active_tab == "overview":
         attention_tasks = [_enrich_task_view(t) for t in db.list_attention_tasks(limit=5)]
@@ -234,12 +275,11 @@ def _build_tasks_context():
         attention_pages = max(1, (attention_total + per_page - 1) // per_page)
         if selected_task_id is not None:
             resolved_page = _locate_task_page(
-                db.list_attention_tasks,
-                attention_total,
+                "attention",
                 selected_task_id,
-                task_type=task_type or None,
-                search=search or None,
-                only_unverified=only_unverified,
+                task_type_filter=task_type or None,
+                search_filter=search or None,
+                only_unverified_flag=only_unverified,
             )
             if resolved_page is not None:
                 page = resolved_page
@@ -256,6 +296,9 @@ def _build_tasks_context():
                 only_unverified=only_unverified,
             )
         ]
+        if selected_task_id is not None and missing_selected_task_id is None:
+            if not any(t["id"] == selected_task_id for t in attention_tasks):
+                missing_selected_task_id = selected_task_id
     elif active_tab == "in_progress":
         progress_total = db.count_in_progress_tasks(
             status=progress_status or None,
@@ -265,12 +308,11 @@ def _build_tasks_context():
         progress_pages = max(1, (progress_total + per_page - 1) // per_page)
         if selected_task_id is not None:
             resolved_page = _locate_task_page(
-                db.list_in_progress_tasks,
-                progress_total,
+                "in_progress",
                 selected_task_id,
-                status=progress_status or None,
-                task_type=task_type or None,
-                search=search or None,
+                task_type_filter=task_type or None,
+                search_filter=search or None,
+                status_filter=progress_status or None,
             )
             if resolved_page is not None:
                 page = resolved_page
@@ -287,6 +329,9 @@ def _build_tasks_context():
                 search=search or None,
             )
         ]
+        if selected_task_id is not None and missing_selected_task_id is None:
+            if not any(t["id"] == selected_task_id for t in progress_tasks):
+                missing_selected_task_id = selected_task_id
     else:
         finished_total = db.count_finished_tasks(
             task_type=task_type or None,

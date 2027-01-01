@@ -20,7 +20,20 @@
   {% endif %}
 </div>
 
-{% if not selected_route %}
+{% if missing_task_id %}
+  <section class="topo-empty-canvas" aria-label="Requested restore task unavailable">
+    <div class="topo-empty-inner">
+      <h2>Restore task #{{ missing_task_id }} is unavailable in DR Topology.</h2>
+      <p class="topo-empty-copy">
+        This task may be finished, cancelled, deleted, a backup task, or does not exist.
+      </p>
+      <div class="topo-empty-acts">
+        <a class="btn btn-topo" href="{{ url_for('topology.index') }}">View active DR routes</a>
+        <a class="btn btn-topo-ghost" href="{{ url_for('backups.list_backups') }}">Open Tasks</a>
+      </div>
+    </div>
+  </section>
+{% elif not selected_route %}
   <section class="topo-empty-canvas" aria-label="No active restore routes">
     <div class="topo-empty-inner">
       <svg class="topo-empty-svg" viewBox="0 0 280 96" aria-hidden="true" fill="none">

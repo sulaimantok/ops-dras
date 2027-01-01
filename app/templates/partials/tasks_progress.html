@@ -148,7 +148,7 @@
 
           <div class="task-acts">
             {% if t.task_type == 'restore' %}
-              <a class="btn btn-secondary" href="{{ url_for('topology.index', task=t.id) }}">Topology</a>
+              <a class="btn btn-secondary" href="{{ url_for('topology.index', task=t.id) }}" data-focus-key="overview-topology-{{ t.id }}">Topology</a>
             {% endif %}
             {% if t.status == 'queued' and not t.restore_requested_at and not t.restore_submission_started and can_act %}
               <form method="post" action="{{ url_for('backups.cancel_task', task_id=t.id) }}" class="task-cancel-form">

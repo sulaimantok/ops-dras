@@ -244,3 +244,130 @@ def test_backups_resolves_cross_page_tasks_20_21_25_and_handles_missing(app, cli
         assert f"Task #{missing_id} is unavailable in this tab." in html
         assert 'aria-current="true"' not in html
         assert "inc-queue-card is-warn is-selected" not in html
+
+
+def test_topology_explicit_task_beyond_cap_and_no_routes0_fallback(app, client):
+    _login(client)
+    with app.app_context():
+        east = _create_cluster("east-prod")
+        west = _create_cluster("west-dr")
+        created_ids = []
+        for i in range(26):
+            tid, _ = db.create_task(
+                task_type="restore",
+                volume_id=f"vol-cap-{i:02d}",
+                volume_name=f"restore-cap-{i:02d}",
+                source_backup_id=f"bkp-cap-{i:02d}",
+                source_cluster_id=east,
+                dest_cluster_id=west,
+                created_by="admin",
+            )
+            set_task_fields(tid, status="running", stage="importing", message=f"Importing {i:02d}")
+            created_ids.append(tid)
+        # Rank 26 is the oldest running restore (not in top-25 cap).
+        rank_26_id = created_ids[0]
+
+        finished_id, _ = db.create_task(
+            task_type="restore",
+            volume_id="vol-fin",
+            volume_name="finished-restore-vol",
+            source_backup_id="bkp-fin",
+            source_cluster_id=east,
+            dest_cluster_id=west,
+            created_by="admin",
+        )
+        set_task_fields(finished_id, status="succeeded", stage="succeeded", message="Done")
+
+        backup_id, _ = db.create_task(
+            task_type="backup",
+            volume_id="vol-bkp-only",
+            volume_name="active-backup-vol",
+            source_cluster_id=east,
+            created_by="admin",
+        )
+        set_task_fields(backup_id, status="running", stage="creating_backup", message="Backing up")
+
+    # Explicit rank-26 live restore resolves directly and renders its own route
+    r26 = client.get(f"/topology?task={rank_26_id}")
+    assert r26.status_code == 200
+    r26_html = r26.data.decode()
+    assert f"RESTORE #{rank_26_id}" in r26_html
+    assert "restore-cap-00" in r26_html
+    assert "is unavailable in DR Topology" not in r26_html
+
+    # Stale, absent, finished, and backup IDs must NOT fall back to routes[0]
+    for bad_id in (999999, finished_id, backup_id):
+        resp = client.get(f"/topology?task={bad_id}")
+        assert resp.status_code == 200
+        html = resp.data.decode()
+        assert f"Restore task #{bad_id} is unavailable in DR Topology." in html
+        assert "restore-cap-25" not in html
+        assert 'href="/topology"' in html
+        assert 'href="/backups"' in html
+
+
+def test_in_progress_cross_page_resolution_and_single_rank_query(app, client):
+    from unittest.mock import patch
+
+    _login(client)
+    with app.app_context():
+        east = _create_cluster("east-prod")
+        west = _create_cluster("west-dr")
+        created_ids = []
+        for i in range(25):
+            tid, _ = db.create_task(
+                task_type="restore",
+                volume_id=f"vol-ip-{i:02d}",
+                volume_name=f"ip-restore-{i:02d}",
+                source_backup_id=f"bkp-ip-{i:02d}",
+                source_cluster_id=east,
+                dest_cluster_id=west,
+                created_by="admin",
+            )
+            set_task_fields(tid, status="running", stage="importing", message=f"Running {i:02d}")
+            created_ids.append(tid)
+        ranked = list(reversed(created_ids))
+        rank_20_id, rank_21_id, rank_25_id = ranked[19], ranked[20], ranked[24]
+
+        wrong_tab_id, _ = db.create_task(
+            task_type="restore",
+            volume_id="vol-wrong-tab",
+            volume_name="attention-only-vol",
+            source_backup_id="bkp-wt",
+            source_cluster_id=east,
+            dest_cluster_id=west,
+            created_by="admin",
+        )
+        set_task_fields(wrong_tab_id, status="failed", stage="unverified", message="Unknown")
+
+    real_list_ip = db.list_in_progress_tasks
+    with patch("app.db.list_in_progress_tasks", wraps=real_list_ip) as spy:
+        for target_id, expected_page in ((rank_20_id, "Page 1 of 2"), (rank_21_id, "Page 2 of 2"), (rank_25_id, "Page 2 of 2")):
+            spy.reset_mock()
+            resp = client.get(f"/backups?tab=in_progress&task={target_id}")
+            assert resp.status_code == 200
+            html = resp.data.decode()
+            assert expected_page in html
+            assert f'data-task-id="{target_id}" data-detail-group="progress" data-stage="importing">' in html
+            assert "is unavailable in this tab" not in html
+            # Exactly one page fetch (no 200-row OFFSET scan loop)
+            assert spy.call_count == 1
+
+        # Wrong-tab ID returns unavailable notice with single page fetch (zero scan loop)
+        spy.reset_mock()
+        wt_resp = client.get(f"/backups?tab=in_progress&task={wrong_tab_id}")
+        assert wt_resp.status_code == 200
+        wt_html = wt_resp.data.decode()
+        assert f"Task #{wrong_tab_id} is unavailable in this tab." in wt_html
+        assert 'aria-current="true"' not in wt_html
+        assert spy.call_count == 1
+
+    # Fragment response exposes data-missing-selected-task-id for JS polling guard
+    frag_missing = client.get(f"/backups/fragment?tab=in_progress&task={wrong_tab_id}")
+    assert frag_missing.status_code == 200
+    assert f'data-missing-selected-task-id="{wrong_tab_id}"'.encode() in frag_missing.data
+
+    # Overview topology links expose stable focus keys
+    ov_html = client.get("/backups?tab=overview").data.decode()
+    assert f'data-focus-key="overview-topology-{wrong_tab_id}"' in ov_html
+    assert f'data-focus-key="overview-topology-{ranked[0]}"' in ov_html
