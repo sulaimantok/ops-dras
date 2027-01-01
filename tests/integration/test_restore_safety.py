@@ -125,7 +125,8 @@ def test_restore_overwrite_with_exact_confirmation_succeeds_and_audits_volume_id
         cluster_id = _create_cluster("prod")
         backup_task_id = _create_succeeded_backup(cluster_id, "db-main")
 
-    openstack_client.return_value.get_volume.return_value = {"id": "vol-target", "status": "available"}
+    openstack_client.return_value.get_volume.return_value = {"id": "vol-target", "status": "available", "size": 80}
+    openstack_client.return_value.get_backup.return_value = {"id": "bkp-db-main", "status": "available", "size": 80}
     token = _session_csrf_token(client)
     resp = client.post(
         f"/backups/{backup_task_id}/restore",
@@ -139,6 +140,7 @@ def test_restore_overwrite_with_exact_confirmation_succeeds_and_audits_volume_id
     )
 
     assert resp.status_code == 302
+    assert resp.headers["Location"].endswith("/backups")
     openstack_client.return_value.get_volume.assert_called_once_with("vol-target")
     with client.application.app_context():
         restores = db.list_tasks(task_type="restore")
@@ -205,7 +207,8 @@ def test_restore_role_enforcement_viewer_denied_operator_allowed(openstack_clien
     with app.app_context():
         assert db.count_tasks(task_type="restore") == 0
 
-    openstack_client.return_value.get_volume.return_value = {"id": "vol-target", "status": "available"}
+    openstack_client.return_value.get_volume.return_value = {"id": "vol-target", "status": "available", "size": 80}
+    openstack_client.return_value.get_backup.return_value = {"id": "bkp-db-main", "status": "available", "size": 80}
     operator = _create_user_client(app, "operator-user", "operator")
     op_token = _session_csrf_token(operator)
     op_resp = operator.post(
@@ -218,6 +221,7 @@ def test_restore_role_enforcement_viewer_denied_operator_allowed(openstack_clien
         },
     )
     assert op_resp.status_code == 302
+    assert op_resp.headers["Location"].endswith("/backups")
     with app.app_context():
         assert db.count_tasks(task_type="restore") == 1
 

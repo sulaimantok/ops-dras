@@ -1,0 +1,283 @@
+{% extends "base.html" %}
+{% import "macros/ui.html" as ui %}
+{% block title %}DR Topology - ops-dras{% endblock %}
+{% block content %}
+<div class="topo-head">
+  <div>
+    <h1>DR Topology</h1>
+    <p class="muted small">Cross-cluster restore routes recorded in ops-dras. All times in UTC.</p>
+  </div>
+  {% if selected_route %}
+    {% if selected_route.is_unverified %}
+      <span class="topo-recorded-pill is-warn">Recorded task #{{ selected_route.id }} &middot; Result unknown</span>
+    {% elif selected_route.status == 'failed' %}
+      <span class="topo-recorded-pill is-bad">Recorded task #{{ selected_route.id }} &middot; Failed</span>
+    {% else %}
+      <span class="topo-recorded-pill is-info">Recorded task #{{ selected_route.id }} &middot; {{ selected_route.progress_label }}</span>
+    {% endif %}
+  {% else %}
+    <span class="topo-recorded-pill">{{ clusters|length }} configured cluster{{ '' if clusters|length == 1 else 's' }}</span>
+  {% endif %}
+</div>
+
+{% if not selected_route %}
+  <section class="topo-empty-canvas" aria-label="No active restore routes">
+    <div class="topo-empty-inner">
+      <svg class="topo-empty-svg" viewBox="0 0 280 96" aria-hidden="true" fill="none">
+        <polygon points="48,26 84,12 120,26 84,40" stroke="#60a5fa" stroke-width="1.6" fill="#111b2e"/>
+        <polygon points="48,40 84,54 120,40 84,26" stroke="#38bdf8" stroke-width="1.2" opacity="0.5"/>
+        <path d="M126 36h28" stroke="#64748b" stroke-width="2" stroke-dasharray="5 5"/>
+        <polygon points="160,26 196,12 232,26 196,40" stroke="#60a5fa" stroke-width="1.6" fill="#111b2e"/>
+        <polygon points="160,40 196,54 232,40 196,26" stroke="#38bdf8" stroke-width="1.2" opacity="0.5"/>
+        <text x="84" y="76" text-anchor="middle" fill="#94a3b8" font-size="11">Source</text>
+        <text x="196" y="76" text-anchor="middle" fill="#94a3b8" font-size="11">Destination</text>
+      </svg>
+      <h2>No active or unresolved restore routes</h2>
+      <p class="topo-empty-copy">
+        {% if clusters %}
+          {{ clusters|length }} OpenStack cluster{{ '' if clusters|length == 1 else 's' }} configured. Start a restore from Backup &amp; Recovery to inspect its route here.
+        {% else %}
+          No OpenStack clusters configured yet. Add clusters before running backups or restores.
+        {% endif %}
+      </p>
+      <div class="topo-empty-acts">
+        {% if clusters %}
+          <a class="btn btn-topo" href="{{ url_for('protection.index', tab='restore') }}">Open Backup &amp; Recovery</a>
+        {% else %}
+          <a class="btn btn-topo" href="{{ url_for('clusters.list_clusters') }}">Open Clusters</a>
+        {% endif %}
+        <a class="btn btn-topo-ghost" href="{{ url_for('backups.list_backups') }}">View Tasks</a>
+      </div>
+    </div>
+  </section>
+{% else %}
+  {% set r = selected_route %}
+  {% set src_cluster = r.source_cluster_name or 'Unknown source' %}
+  {% set dst_cluster = r.dest_cluster_name or 'Unknown destination' %}
+  {% set src_vol = r.volume_name or r.volume_id or 'Unknown volume' %}
+  {% set dst_vol = r.dest_volume_label or 'New volume' %}
+  {% set route_tone = 'warn' if r.is_unverified else ('bad' if r.status == 'failed' else 'info') %}
+  {% set status_label = 'Result unknown' if r.is_unverified else ('Failed' if r.status == 'failed' else r.progress_label) %}
+  {% set incident_tab = 'attention' if r.status == 'failed' else 'in_progress' %}
+  {% set dst_stroke = '#f59e0b' if route_tone == 'warn' else ('#f87171' if route_tone == 'bad' else '#38bdf8') %}
+  {% set dst_fill_top = '#2d2210' if route_tone == 'warn' else ('#2d1518' if route_tone == 'bad' else '#132742') %}
+  {% set dst_ink = '#ffc571' if route_tone == 'warn' else ('#fca5a5' if route_tone == 'bad' else '#7dd3fc') %}
+
+  <div class="topo-grid">
+    <section class="topo-canvas-card" aria-label="Cross-cluster route diagram">
+      <div class="topo-canvas-bar">
+        <div class="topo-route-heading is-{{ route_tone }}">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h6v10H3zM15 7h6v10h-6zM9 12h6M13 10l2 2-2 2"/></svg>
+          <span>{{ src_cluster }} to {{ dst_cluster }}</span>
+        </div>
+        {% if session_test_summary %}
+          <a
+            href="{{ url_for('clusters.list_clusters') }}"
+            class="topo-session-badge is-{{ session_test_summary.tone }}"
+            title="{{ session_test_summary.detail }}"
+          >
+            {{ session_test_summary.label }}
+          </a>
+        {% endif %}
+      </div>
+
+      <div class="topo-stage">
+        <svg class="topo-svg topo-svg-desktop" viewBox="0 0 740 284" role="img" aria-label="Restore task #{{ r.id }} from {{ src_cluster }} to {{ dst_cluster }}, status {{ status_label }}">
+          <defs>
+            <pattern id="topoDots" width="18" height="18" patternUnits="userSpaceOnUse">
+              <circle cx="1" cy="1" r="1" fill="#1e293b"/>
+            </pattern>
+            <marker id="topoArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M1 1.5L8.5 5 1 8.5" fill="none" stroke="{{ dst_stroke }}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            </marker>
+          </defs>
+          <rect x="0" y="0" width="740" height="284" fill="url(#topoDots)"/>
+
+          <text x="152" y="28" text-anchor="middle" fill="#94a3b8" font-size="11" font-weight="600" letter-spacing="1.4">SOURCE</text>
+          <text x="588" y="28" text-anchor="middle" fill="#94a3b8" font-size="11" font-weight="600" letter-spacing="1.4">DESTINATION</text>
+
+          <!-- Source isometric base & stack -->
+          <polygon points="152,96 244,142 152,188 60,142" fill="#0f1b2f" stroke="#334155" stroke-width="1.2" stroke-dasharray="4 4"/>
+          <g stroke="#60a5fa" stroke-width="1.6" fill="#132742">
+            <polygon points="152,130 206,156 152,182 98,156"/>
+            <polygon points="98,156 152,182 152,194 98,168" fill="#0e1e36"/>
+            <polygon points="206,156 152,182 152,194 206,168" fill="#11243f"/>
+            <polygon points="152,102 206,128 152,154 98,128"/>
+            <polygon points="98,128 152,154 152,166 98,140" fill="#0e1e36"/>
+            <polygon points="206,128 152,154 152,166 206,140" fill="#11243f"/>
+            <polygon points="152,74 206,100 152,126 98,100" fill="#183254" stroke="#38bdf8"/>
+            <polygon points="98,100 152,126 152,138 98,112" fill="#112640" stroke="#38bdf8"/>
+            <polygon points="206,100 152,126 152,138 206,112" fill="#142d4c" stroke="#38bdf8"/>
+            <polygon points="152,92 169,100 152,108 135,100" fill="#0b1220" stroke="#7dd3fc"/>
+          </g>
+
+          <!-- Destination isometric base & stack -->
+          <polygon points="588,96 680,142 588,188 496,142" fill="#0f1b2f" stroke="#334155" stroke-width="1.2" stroke-dasharray="4 4"/>
+          <g stroke="{{ dst_stroke }}" stroke-width="1.6" fill="{{ dst_fill_top }}">
+            <polygon points="588,130 642,156 588,182 534,156"/>
+            <polygon points="534,156 588,182 588,194 534,168" opacity="0.88"/>
+            <polygon points="642,156 588,182 588,194 642,168" opacity="0.96"/>
+            <polygon points="588,102 642,128 588,154 534,128"/>
+            <polygon points="534,128 588,154 588,166 534,140" opacity="0.88"/>
+            <polygon points="642,128 588,154 588,166 642,140" opacity="0.96"/>
+            <polygon points="588,74 642,100 588,126 534,100"/>
+            <polygon points="534,100 588,126 588,138 534,112" opacity="0.88"/>
+            <polygon points="642,100 588,126 588,138 642,112" opacity="0.96"/>
+            <polygon points="588,92 605,100 588,108 571,100" fill="#0b1220" stroke="{{ dst_ink }}"/>
+          </g>
+
+          <!-- Connector path -->
+          <line x1="252" y1="142" x2="486" y2="142" stroke="{{ dst_stroke }}" stroke-width="2.4"{% if route_tone in ('warn', 'bad') %} stroke-dasharray="8 6"{% endif %} marker-end="url(#topoArrow)"/>
+          <circle cx="370" cy="142" r="6" fill="#0b1220" stroke="{{ dst_stroke }}" stroke-width="2.2"/>
+          <text x="370" y="120" text-anchor="middle" fill="{{ dst_ink }}" font-size="14" font-weight="700">{{ status_label }}</text>
+          <text x="370" y="170" text-anchor="middle" fill="#cbd5e1" font-size="13">Restore #{{ r.id }}</text>
+
+          <text x="152" y="236" text-anchor="middle" fill="#f1f5f9" font-size="16" font-weight="700">{{ src_cluster|truncate(24, True, '...') }}</text>
+          <text x="152" y="258" text-anchor="middle" fill="#94a3b8" font-size="12">{{ src_vol|truncate(30, True, '...') }}</text>
+          <text x="588" y="236" text-anchor="middle" fill="#f1f5f9" font-size="16" font-weight="700">{{ dst_cluster|truncate(24, True, '...') }}</text>
+          <text x="588" y="258" text-anchor="middle" fill="#94a3b8" font-size="12">{{ dst_vol|truncate(30, True, '...') }}</text>
+        </svg>
+
+        <svg class="topo-svg topo-svg-mobile" viewBox="0 0 340 310" role="img" aria-label="Restore task #{{ r.id }} from {{ src_cluster }} to {{ dst_cluster }}, status {{ status_label }}">
+          <defs>
+            <pattern id="topoDotsM" width="16" height="16" patternUnits="userSpaceOnUse">
+              <circle cx="1" cy="1" r="1" fill="#1e293b"/>
+            </pattern>
+            <marker id="topoArrowM" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M1 1.5L8.5 5 1 8.5" fill="none" stroke="{{ dst_stroke }}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            </marker>
+          </defs>
+          <rect x="0" y="0" width="340" height="310" fill="url(#topoDotsM)"/>
+
+          <g stroke="#60a5fa" stroke-width="1.5" fill="#132742">
+            <polygon points="80,68 122,88 80,108 38,88"/>
+            <polygon points="80,48 122,68 80,88 38,68"/>
+            <polygon points="80,28 122,48 80,68 38,48" stroke="#38bdf8"/>
+            <polygon points="80,42 93,48 80,54 67,48" fill="#0b1220" stroke="#7dd3fc"/>
+          </g>
+          <text x="148" y="48" fill="#f1f5f9" font-size="15" font-weight="700">{{ src_cluster|truncate(20, True, '...') }}</text>
+          <text x="148" y="68" fill="#94a3b8" font-size="12">Source cluster</text>
+          <text x="148" y="86" fill="#cbd5e1" font-size="12">{{ src_vol|truncate(24, True, '...') }}</text>
+
+          <path d="M80 116V150H260V188" fill="none" stroke="{{ dst_stroke }}" stroke-width="2.2"{% if route_tone in ('warn', 'bad') %} stroke-dasharray="7 5"{% endif %} marker-end="url(#topoArrowM)"/>
+          <rect x="96" y="136" width="148" height="28" rx="6" fill="#111b2e" stroke="{{ dst_stroke }}" stroke-width="1.4"/>
+          <text x="170" y="154" text-anchor="middle" fill="{{ dst_ink }}" font-size="12" font-weight="700">{{ status_label }}</text>
+
+          <text x="192" y="232" text-anchor="end" fill="#f1f5f9" font-size="15" font-weight="700">{{ dst_cluster|truncate(20, True, '...') }}</text>
+          <text x="192" y="252" text-anchor="end" fill="#94a3b8" font-size="12">Destination</text>
+          <text x="192" y="270" text-anchor="end" fill="#cbd5e1" font-size="12">{{ dst_vol|truncate(24, True, '...') }}</text>
+          <g stroke="{{ dst_stroke }}" stroke-width="1.5" fill="{{ dst_fill_top }}">
+            <polygon points="260,248 302,268 260,288 218,268"/>
+            <polygon points="260,228 302,248 260,268 218,248"/>
+            <polygon points="260,208 302,228 260,248 218,228"/>
+            <polygon points="260,222 273,228 260,234 247,228" fill="#0b1220" stroke="{{ dst_ink }}"/>
+          </g>
+        </svg>
+      </div>
+
+      <nav class="topo-switcher" aria-label="Recorded restore routes">
+        {% for item in routes %}
+          {% set item_tone = 'warn' if item.is_unverified else ('bad' if item.status == 'failed' else 'info') %}
+          {% set item_label = 'Result unknown' if item.is_unverified else ('Failed' if item.status == 'failed' else item.progress_label) %}
+          <a
+            href="{{ url_for('topology.index', task=item.id) }}"
+            class="topo-route-tab is-{{ item_tone }}{% if item.id == r.id %} is-active{% endif %}"
+            {% if item.id == r.id %}aria-current="true"{% endif %}
+          >
+            <strong class="topo-tab-title">#{{ item.id }} &middot; {{ item.volume_name or item.volume_id or 'volume' }}</strong>
+            <span class="topo-tab-meta">{{ item_label }} &middot; {{ (item.finished_at or item.updated_at)|fmt_utc }}</span>
+          </a>
+        {% endfor %}
+      </nav>
+    </section>
+
+    <aside class="topo-inspector" aria-labelledby="topo-inspector-heading">
+      <div class="topo-insp-kicker">RESTORE #{{ r.id }}</div>
+      <h2 id="topo-inspector-heading">{{ src_vol }}</h2>
+
+      {% if r.is_unverified %}
+        <div class="topo-insp-alert is-warn">
+          <strong>Result unknown</strong>
+          <p>Do not retry blindly. {% if r.dest_volume_label %}Check {{ r.dest_volume_label }} on {{ dst_cluster }} in OpenStack first.{% else %}Look for a newly created volume on {{ dst_cluster }} in OpenStack first.{% endif %}</p>
+        </div>
+      {% elif r.status == 'failed' %}
+        <div class="topo-insp-alert is-bad">
+          <strong>Restore failed</strong>
+          <p>{{ r.message or 'Inspect this task in Incident Monitoring for technical details.' }}</p>
+        </div>
+      {% else %}
+        <div class="topo-insp-alert is-info">
+          <strong>{{ r.progress_label }}</strong>
+          <p>{{ r.message or 'Restore task is active in ops-dras.' }}</p>
+        </div>
+      {% endif %}
+
+      <dl class="topo-insp-dl">
+        <div>
+          <dt>Source ID</dt>
+          <dd><code>{{ r.volume_id or 'Not recorded' }}</code></dd>
+        </div>
+        <div>
+          <dt>Destination</dt>
+          <dd>{{ dst_vol }} ({{ dst_cluster }})</dd>
+        </div>
+        <div>
+          <dt>Target ID</dt>
+          <dd><code>{{ r.dest_volume_id or 'Not yet recorded' }}</code></dd>
+        </div>
+        <div>
+          <dt>Stage</dt>
+          <dd><code>{{ r.stage or r.status }}</code></dd>
+        </div>
+        <div>
+          <dt>Last update</dt>
+          <dd>{{ (r.finished_at or r.updated_at)|fmt_utc }}</dd>
+        </div>
+        <div>
+          <dt>Connection test</dt>
+          <dd><a class="topo-inline-link" href="{{ url_for('clusters.list_clusters') }}">{{ session_test_summary.label if session_test_summary else 'Run on Clusters' }}</a></dd>
+        </div>
+      </dl>
+
+      <a class="btn btn-topo topo-cta" href="{{ url_for('backups.list_backups', tab=incident_tab, task=r.id) }}">Open in Incident Monitoring</a>
+      <p class="topo-session-note">Connection test status reflects your current browser session only (run or re-test on Clusters).</p>
+    </aside>
+  </div>
+
+  <section class="panel-card topo-timeline-card" aria-labelledby="topo-timeline-heading">
+    <div class="topo-timeline-head">
+      <div>
+        <h2 id="topo-timeline-heading">Route timeline (Restore #{{ r.id }})</h2>
+        <p class="muted small">Stage history not stored in database &middot; Showing recorded <code>tasks</code> timestamps only (UTC).</p>
+      </div>
+      <span class="muted small">No continuous replication</span>
+    </div>
+
+    <div class="topo-milestones" role="group" aria-label="Recorded task milestones">
+      {% for ms in milestones %}
+        <button
+          type="button"
+          class="topo-ms-card is-{{ ms.tone }}{% if ms.is_current %} is-current{% endif %}"
+          data-ms-title="{{ ms.title }}"
+          data-ms-time="{{ ms.timestamp|fmt_utc if ms.timestamp else 'Not recorded' }}"
+          data-ms-cluster="{{ ms.cluster }}"
+          data-ms-detail="{{ ms.detail }}"
+          aria-pressed="{{ 'true' if ms.is_current else 'false' }}"
+        >
+          <span class="topo-ms-time">{{ ms.timestamp|fmt_utc if ms.timestamp else 'Not recorded' }}</span>
+          <strong class="topo-ms-title">{{ ms.title }}</strong>
+          <span class="topo-ms-cluster muted small">{{ ms.cluster }}</span>
+        </button>
+      {% endfor %}
+    </div>
+
+    {% set current_ms = milestones[-1] %}
+    <div class="topo-ms-detail" id="topo-ms-detail" role="status" aria-live="polite">
+      <strong>{{ current_ms.title }}</strong>
+      ({{ current_ms.timestamp|fmt_utc if current_ms.timestamp else 'Not recorded' }} &middot; {{ current_ms.cluster }}):
+      {{ current_ms.detail }}
+    </div>
+  </section>
+{% endif %}
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/topology.js') }}"></script>{% endblock %}

@@ -12,57 +12,155 @@
     <p class="muted tasks-none">No tasks are queued or running right now.</p>
   {% endif %}
 {% else %}
-  <div class="att">
-    {% for t in progress_tasks %}
-      {% set vol_label = t.volume_name or t.volume_id or 'volume' %}
-      <article class="task-row" data-task-id="{{ t.id }}" data-stage="{{ t.stage }}">
-        <div class="task-state">
-          {{ ui.status(t.progress_label, tone='wait' if t.status == 'running' or t.restore_requested_at else 'muted') }}
-          <p class="muted small">
-            {% if t.started_at %}Started {{ t.started_at|fmt_utc }}{% else %}Since {{ t.created_at|fmt_utc }}{% endif %}
-          </p>
-        </div>
+  {% set use_split = (active_tab == 'in_progress') %}
+  {% if use_split %}
+    {% set prog_sel = namespace(id=progress_tasks[0].id) %}
+    {% if selected_task_id %}
+      {% for item in progress_tasks %}
+        {% if item.id == selected_task_id %}{% set prog_sel.id = item.id %}{% endif %}
+      {% endfor %}
+    {% endif %}
+    <div class="inc-split" data-split-group="progress">
+      <div class="inc-queue" role="list" aria-label="In progress queue">
+        {% for t in progress_tasks %}
+          {% set vol_label = t.volume_name or t.volume_id or 'volume' %}
+          {% set is_sel = (t.id == prog_sel.id) %}
+          <article class="inc-queue-card{% if t.status == 'running' or t.restore_requested_at %} is-info{% endif %}{% if is_sel %} is-selected{% endif %}" data-queue-id="{{ t.id }}" role="listitem">
+            <a
+              href="{{ url_for('backups.list_backups', tab='in_progress', page=page if page > 1 else None, q=filters.q or None, type=filters.type or None, status=filters.status or None, task=t.id) }}"
+              class="inc-queue-select"
+              data-select-group="progress"
+              data-select-task="{{ t.id }}"
+              data-focus-key="prog-q-{{ t.id }}"
+              aria-current="{{ 'true' if is_sel else 'false' }}"
+            >
+              <div class="inc-queue-top">
+                <strong class="inc-queue-title">{{ 'Restore' if t.task_type == 'restore' else 'Back up' }} #{{ t.id }} &middot; {{ vol_label }}</strong>
+                {{ ui.status(t.progress_label, tone='info' if t.status == 'running' or t.restore_requested_at else 'muted', pill=True) }}
+              </div>
+              <p class="inc-queue-meta muted small">
+                {% if t.task_type == 'restore' %}
+                  {{ t.source_cluster_name or 'unknown' }} to {{ t.dest_cluster_name or 'unknown' }}{% if t.is_overwrite and t.dest_volume_label %}, overwriting {{ t.dest_volume_label }}{% elif t.dest_volume_label %}, volume {{ t.dest_volume_label }}{% endif %}
+                {% else %}
+                  {{ t.source_cluster_name or 'unknown' }}{% if t.backup_mode %}, {{ t.backup_mode }} type{% endif %}
+                {% endif %}
+              </p>
+              <p class="inc-queue-meta muted small">Stage: <code>{{ t.stage }}</code> &middot; {% if t.started_at %}Started {{ t.started_at|fmt_utc }}{% else %}Since {{ t.created_at|fmt_utc }}{% endif %}</p>
+            </a>
+          </article>
+        {% endfor %}
+      </div>
 
-        <div class="task-body">
-          <p>
-            <span class="name">{{ 'Restore' if t.task_type == 'restore' else 'Back up' }} {{ vol_label }}</span>
-            <span class="muted">
+      <div class="inc-detail-col">
+        {% for t in progress_tasks %}
+          {% set vol_label = t.volume_name or t.volume_id or 'volume' %}
+          {% set is_sel = (t.id == prog_sel.id) %}
+          <article class="panel-card task-row inc-detail-card{% if t.status == 'running' or t.restore_requested_at %} is-info{% endif %}" data-task-id="{{ t.id }}" data-detail-group="progress" data-stage="{{ t.stage }}"{% if not is_sel %} hidden{% endif %}>
+            <div class="inc-detail-head">
+              <div>
+                <p class="muted small">{{ 'Restore' if t.task_type == 'restore' else 'Back up' }} #{{ t.id }}{% if t.task_type == 'restore' %} &middot; {{ t.source_cluster_name or 'unknown cluster' }} to {{ t.dest_cluster_name or 'unknown cluster' }}{% if t.is_overwrite and t.dest_volume_label %}, overwriting {{ t.dest_volume_label }}{% elif t.dest_volume_label %}, volume {{ t.dest_volume_label }}{% endif %}{% else %} &middot; {{ t.source_cluster_name or 'unknown cluster' }}{% if t.backup_mode %}, {{ t.backup_mode }} type{% endif %}{% endif %}</p>
+                <h3 class="inc-detail-title">{{ vol_label }}</h3>
+              </div>
+              {{ ui.status(t.progress_label, tone='info' if t.status == 'running' or t.restore_requested_at else 'muted', pill=True) }}
+            </div>
+
+            {% if t.show_steps and t.steps %}
+              <ol class="steps" aria-label="Progress for task {{ t.id }}">
+                {% for step in t.steps %}
+                  <li class="{% if step.state == 'done' %}d{% elif step.state == 'current' %}n{% endif %}"{% if step.state == 'current' %} aria-current="step"{% endif %}>{{ step.label }}</li>
+                {% endfor %}
+              </ol>
+            {% endif %}
+
+            {% if t.message and t.message|lower != 'queued' %}
+              <p class="muted small task-live-msg">{{ t.message }}</p>
+            {% endif %}
+            <span class="sr-only">stage {{ t.stage }}</span>
+
+            <dl class="inc-meta-dl">
+              <div><dt>Source ID</dt><dd><code>{{ t.volume_id or 'Not recorded' }}</code></dd></div>
               {% if t.task_type == 'restore' %}
-                from {{ t.source_cluster_name or 'unknown cluster' }} to {{ t.dest_cluster_name or 'unknown cluster' }}{% if t.is_overwrite and t.dest_volume_label %}, overwriting {{ t.dest_volume_label }}{% elif t.dest_volume_label %}, volume {{ t.dest_volume_label }}{% endif %}
-              {% else %}
-                on {{ t.source_cluster_name or 'unknown cluster' }}{% if t.backup_mode %}, {{ t.backup_mode }} type{% endif %}
+                <div><dt>Destination</dt><dd>{{ t.dest_volume_label or 'New volume' }} ({{ t.dest_cluster_name or 'unknown cluster' }})</dd></div>
               {% endif %}
-            </span>
-          </p>
+              <div><dt>Stage</dt><dd><code>{{ t.stage }}</code></dd></div>
+              <div><dt>Queued</dt><dd>{{ t.created_at|fmt_utc }}</dd></div>
+              <div><dt>Started</dt><dd>{{ t.started_at|fmt_utc if t.started_at else 'Not started' }}</dd></div>
+            </dl>
 
-          {% if t.show_steps and t.steps %}
-            <ol class="steps" aria-label="Progress for task {{ t.id }}">
-              {% for step in t.steps %}
-                <li class="{% if step.state == 'done' %}d{% elif step.state == 'current' %}n{% endif %}"{% if step.state == 'current' %} aria-current="step"{% endif %}>{{ step.label }}</li>
-              {% endfor %}
-            </ol>
-          {% endif %}
+            <div class="inc-detail-acts">
+              {% if t.task_type == 'restore' %}
+                <a class="btn btn-primary" href="{{ url_for('topology.index', task=t.id) }}">View #{{ t.id }} in DR Topology</a>
+              {% endif %}
+              {% if t.status == 'queued' and not t.restore_requested_at and not t.restore_submission_started and can_act %}
+                <form method="post" action="{{ url_for('backups.cancel_task', task_id=t.id) }}" class="task-cancel-form">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <input type="hidden" name="tab" value="{{ active_tab }}">
+                  <button type="submit" class="btn btn-secondary" data-focus-key="cancel-{{ t.id }}">Cancel task</button>
+                </form>
+              {% elif t.status == 'running' or t.restore_requested_at %}
+                <span class="muted small">Cannot be cancelled now</span>
+              {% endif %}
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+    </div>
+  {% else %}
+    <div class="att">
+      {% for t in progress_tasks %}
+        {% set vol_label = t.volume_name or t.volume_id or 'volume' %}
+        <article class="task-row" data-task-id="{{ t.id }}" data-stage="{{ t.stage }}">
+          <div class="task-state">
+            {{ ui.status(t.progress_label, tone='wait' if t.status == 'running' or t.restore_requested_at else 'muted') }}
+            <p class="muted small">
+              {% if t.started_at %}Started {{ t.started_at|fmt_utc }}{% else %}Since {{ t.created_at|fmt_utc }}{% endif %}
+            </p>
+          </div>
 
-          {% if t.message and t.message|lower != 'queued' %}
-            <p class="muted small task-live-msg">{{ t.message }}</p>
-          {% endif %}
-          <span class="sr-only">stage {{ t.stage }}</span>
-        </div>
+          <div class="task-body">
+            <p>
+              <span class="name">{{ 'Restore' if t.task_type == 'restore' else 'Back up' }} {{ vol_label }}</span>
+              <span class="muted">
+                {% if t.task_type == 'restore' %}
+                  from {{ t.source_cluster_name or 'unknown cluster' }} to {{ t.dest_cluster_name or 'unknown cluster' }}{% if t.is_overwrite and t.dest_volume_label %}, overwriting {{ t.dest_volume_label }}{% elif t.dest_volume_label %}, volume {{ t.dest_volume_label }}{% endif %}
+                {% else %}
+                  on {{ t.source_cluster_name or 'unknown cluster' }}{% if t.backup_mode %}, {{ t.backup_mode }} type{% endif %}
+                {% endif %}
+              </span>
+            </p>
 
-        <div class="task-acts">
-          {% if t.status == 'queued' and not t.restore_requested_at and not t.restore_submission_started and can_act %}
-            <form method="post" action="{{ url_for('backups.cancel_task', task_id=t.id) }}" class="task-cancel-form">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-              <input type="hidden" name="tab" value="{{ active_tab }}">
-              <button type="submit" class="btn btn-secondary" data-focus-key="cancel-{{ t.id }}">Cancel task</button>
-            </form>
-          {% elif t.status == 'running' or t.restore_requested_at %}
-            <span class="muted small">Cannot be cancelled now</span>
-          {% endif %}
-        </div>
-      </article>
-    {% endfor %}
-  </div>
+            {% if t.show_steps and t.steps %}
+              <ol class="steps" aria-label="Progress for task {{ t.id }}">
+                {% for step in t.steps %}
+                  <li class="{% if step.state == 'done' %}d{% elif step.state == 'current' %}n{% endif %}"{% if step.state == 'current' %} aria-current="step"{% endif %}>{{ step.label }}</li>
+                {% endfor %}
+              </ol>
+            {% endif %}
+
+            {% if t.message and t.message|lower != 'queued' %}
+              <p class="muted small task-live-msg">{{ t.message }}</p>
+            {% endif %}
+            <span class="sr-only">stage {{ t.stage }}</span>
+          </div>
+
+          <div class="task-acts">
+            {% if t.task_type == 'restore' %}
+              <a class="btn btn-secondary" href="{{ url_for('topology.index', task=t.id) }}">Topology</a>
+            {% endif %}
+            {% if t.status == 'queued' and not t.restore_requested_at and not t.restore_submission_started and can_act %}
+              <form method="post" action="{{ url_for('backups.cancel_task', task_id=t.id) }}" class="task-cancel-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="tab" value="{{ active_tab }}">
+                <button type="submit" class="btn btn-secondary" data-focus-key="cancel-{{ t.id }}">Cancel task</button>
+              </form>
+            {% elif t.status == 'running' or t.restore_requested_at %}
+              <span class="muted small">Cannot be cancelled now</span>
+            {% endif %}
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+  {% endif %}
 
   {% if active_tab == 'in_progress' and progress_pages > 1 %}
     <nav class="pagination" aria-label="In progress pages">

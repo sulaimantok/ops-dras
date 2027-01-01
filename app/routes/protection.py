@@ -124,8 +124,9 @@ def _load_nojs_destination(dest_cluster, source_size_gib, requested_volume_id):
         "cluster": dest_cluster,
         "error": None,
         "error_detail": None,
+        "volumes": [],
         "eligible": [],
-        "hidden": [],
+        "blocked": [],
         "selected_volume": None,
     }
     try:
@@ -146,16 +147,6 @@ def _load_nojs_destination(dest_cluster, source_size_gib, requested_volume_id):
         size = parse_size_gib(v)
         status = v.get("status") or "unknown"
 
-        if status != "available":
-            result["hidden"].append({"name": display_name, "reason": f"{status} (must be available)"})
-            continue
-        if source_size_gib is not None and size is not None and size < source_size_gib:
-            result["hidden"].append({
-                "name": display_name,
-                "reason": f"{size:,} GiB, smaller than this {source_size_gib:,} GiB backup",
-            })
-            continue
-
         lb = latest_map.get(vol_id)
         if lb:
             if lb["is_incremental"] is None:
@@ -167,21 +158,82 @@ def _load_nojs_destination(dest_cluster, source_size_gib, requested_volume_id):
             lb_type = None
             last_backup_at = None
 
+        status_blocked = status != "available"
+        if size is None:
+            capacity_state = "unknown_dest"
+            capacity_title = "Capacity check blocked: target size unknown"
+            capacity_detail = (
+                f"{display_name} does not report a known size in OpenStack. "
+                "Overwriting is blocked until capacity can be verified. Restore to a new volume instead."
+            )
+        elif source_size_gib is None:
+            capacity_state = "unknown_source"
+            capacity_title = "Capacity check blocked: source size unknown"
+            capacity_detail = (
+                "Source backup size could not be verified. "
+                "Overwriting is blocked until both capacities are known. Restore to a new volume instead."
+            )
+        elif size < source_size_gib:
+            capacity_state = "too_small"
+            capacity_title = f"Capacity check blocked ({size:,} GiB < {source_size_gib:,} GiB)"
+            capacity_detail = (
+                f"{display_name} ({size:,} GiB) is smaller than this {source_size_gib:,} GiB backup. "
+                f"Select a volume of at least {source_size_gib:,} GiB or restore to a new volume."
+            )
+        else:
+            capacity_state = "ok"
+            capacity_title = f"Capacity check passed ({size:,} GiB >= {source_size_gib:,} GiB)"
+            capacity_detail = f"{display_name} can accommodate this {source_size_gib:,} GiB backup."
+
+        blocked_reasons = []
+        option_tags = []
+        if status_blocked:
+            blocked_reasons.append(f"{status} (must be available)")
+            option_tags.append(status)
+        if capacity_state == "unknown_dest":
+            blocked_reasons.append("Size unknown")
+            option_tags.append("Size unknown")
+        elif capacity_state == "unknown_source":
+            blocked_reasons.append("Source size unknown")
+            option_tags.append("Source size unknown")
+        elif capacity_state == "too_small":
+            blocked_reasons.append(f"{size:,} GiB < {source_size_gib:,} GiB")
+            option_tags.append(f"{size:,} GiB < {source_size_gib:,} GiB")
+
+        is_blocked = bool(blocked_reasons)
+        size_label = f"{size:,} GiB" if size is not None else "Size unknown"
+        if is_blocked:
+            option_label = f"{display_name} · {' · '.join(option_tags)} (blocked)"
+        else:
+            option_label = f"{display_name} · Available · {size_label}"
+
         is_duplicate = bool(raw_name) and name_counts[raw_name.lower()] > 1
-        result["eligible"].append({
+        entry = {
             "id": vol_id,
             "name": display_name,
             "raw_name": raw_name,
             "size": size,
             "status": status,
+            "status_blocked": status_blocked,
+            "capacity_state": capacity_state,
+            "capacity_title": capacity_title,
+            "capacity_detail": capacity_detail,
+            "is_blocked": is_blocked,
+            "blocked_reasons": blocked_reasons,
+            "option_label": option_label,
             "last_backup_at": last_backup_at,
             "last_backup_type": lb_type,
             "needs_id_confirm": (not raw_name) or is_duplicate,
-        })
+        }
+        result["volumes"].append(entry)
+        if is_blocked:
+            result["blocked"].append(entry)
+        else:
+            result["eligible"].append(entry)
 
     if requested_volume_id:
         result["selected_volume"] = next(
-            (v for v in result["eligible"] if v["id"] == requested_volume_id),
+            (v for v in result["volumes"] if v["id"] == requested_volume_id),
             None,
         )
     return result

@@ -1,13 +1,27 @@
 {% extends "base.html" %}
 {% import "macros/ui.html" as ui %}
-{% block title %}Tasks - ops-dras{% endblock %}
+{% block title %}Tasks &amp; Incident Monitoring - ops-dras{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>Tasks</h1>
+  <div>
+    <h1>{% if active_tab in ('attention', 'in_progress') %}Incident Monitoring{% else %}Tasks{% endif %}</h1>
+    <p class="muted small">Mutually exclusive buckets for recorded backup and restore tasks. All times in UTC.</p>
+  </div>
   <p class="muted small live-meta" id="tasks-live-status">Updated {{ updated_time_utc }}, refreshes every 4 seconds</p>
 </div>
 
 <div id="tasks-poll-warning" hidden></div>
+
+<div class="inc-kpis" aria-label="Active task bucket counts">
+  <a href="{{ url_for('backups.list_backups', tab='attention') }}" class="inc-kpi{% if counts.attention > 0 %} is-warn{% endif %}{% if active_tab == 'attention' %} is-active{% endif %}">
+    <span class="inc-kpi-label">Needs attention</span>
+    <strong class="inc-kpi-num" id="kpi-count-attention">{{ counts.attention }}</strong>
+  </a>
+  <a href="{{ url_for('backups.list_backups', tab='in_progress') }}" class="inc-kpi{% if counts.in_progress > 0 %} is-info{% endif %}{% if active_tab == 'in_progress' %} is-active{% endif %}">
+    <span class="inc-kpi-label">In progress</span>
+    <strong class="inc-kpi-num" id="kpi-count-in-progress">{{ counts.in_progress }}</strong>
+  </a>
+</div>
 
 <div class="tabs" role="navigation" aria-label="Task views">
   <a href="{{ url_for('backups.list_backups', tab='overview') }}"{% if active_tab == 'overview' %} aria-current="page"{% endif %}>Overview</a>

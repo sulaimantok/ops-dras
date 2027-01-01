@@ -12,85 +12,262 @@
     <p class="muted tasks-none">No failed or unverified tasks need attention.</p>
   {% endif %}
 {% else %}
-  <div class="att">
-    {% for t in attention_tasks %}
-      {% set vol_label = t.volume_name or t.volume_id or 'volume' %}
-      <article class="task-row" data-task-id="{{ t.id }}" data-stage="{{ t.stage }}">
-        <div class="task-state">
-          {% if t.is_unverified %}
-            {{ ui.status('Result unknown', tone='wait', icon='warn') }}
-          {% else %}
-            {{ ui.status('Failed', tone='bad', icon='cross') }}
-          {% endif %}
-          <p class="muted small">{{ (t.finished_at or t.updated_at)|fmt_utc }}</p>
-        </div>
+  {% set use_split = (active_tab == 'attention') %}
+  {% if use_split %}
+    {% set att_sel = namespace(id=attention_tasks[0].id) %}
+    {% if selected_task_id %}
+      {% for item in attention_tasks %}
+        {% if item.id == selected_task_id %}{% set att_sel.id = item.id %}{% endif %}
+      {% endfor %}
+    {% endif %}
+    <div class="inc-split" data-split-group="attention">
+      <div class="inc-queue" role="list" aria-label="Needs attention queue">
+        {% for t in attention_tasks %}
+          {% set vol_label = t.volume_name or t.volume_id or 'volume' %}
+          {% set is_sel = (t.id == att_sel.id) %}
+          <article class="inc-queue-card{% if t.is_unverified %} is-warn{% else %} is-bad{% endif %}{% if is_sel %} is-selected{% endif %}" data-queue-id="{{ t.id }}" role="listitem">
+            <a
+              href="{{ url_for('backups.list_backups', tab='attention', page=page if page > 1 else None, q=filters.q or None, type=filters.type or None, status=filters.status or None, task=t.id) }}"
+              class="inc-queue-select"
+              data-select-group="attention"
+              data-select-task="{{ t.id }}"
+              data-focus-key="att-q-{{ t.id }}"
+              aria-current="{{ 'true' if is_sel else 'false' }}"
+            >
+              <div class="inc-queue-top">
+                <strong class="inc-queue-title">{{ 'Restore' if t.task_type == 'restore' else 'Back up' }} #{{ t.id }} &middot; {{ vol_label }}</strong>
+                {% if t.is_unverified %}
+                  {{ ui.status('Result unknown', tone='wait', pill=True) }}
+                {% else %}
+                  {{ ui.status('Failed', tone='bad', pill=True) }}
+                {% endif %}
+              </div>
+              <p class="inc-queue-meta muted small">
+                {% if t.task_type == 'restore' %}
+                  {{ t.source_cluster_name or 'unknown' }} to {{ t.dest_cluster_name or 'unknown' }} &middot; Target: {{ t.dest_volume_label or 'Unrecorded' }}
+                {% else %}
+                  {{ t.source_cluster_name or 'unknown' }}
+                {% endif %}
+              </p>
+              <p class="inc-queue-meta muted small">Stage: <code>{{ t.stage }}</code> &middot; {{ (t.finished_at or t.updated_at)|fmt_utc }}</p>
+            </a>
+          </article>
+        {% endfor %}
+        <p class="muted small inc-queue-note">Counts cover recorded tasks only. Direct retry is withheld for unverified restores.</p>
+      </div>
 
-        <div class="task-body">
-          <p>
-            <span class="name">{{ 'Restore' if t.task_type == 'restore' else 'Back up' }} {{ vol_label }}</span>
-            <span class="muted">
-              {% if t.task_type == 'restore' %}
-                from {{ t.source_cluster_name or 'unknown cluster' }} to {{ t.dest_cluster_name or 'unknown cluster' }}{% if t.is_overwrite and t.dest_volume_label %}, overwriting {{ t.dest_volume_label }}{% elif t.dest_volume_label %}, volume {{ t.dest_volume_label }}{% endif %}
+      <div class="inc-detail-col">
+        {% for t in attention_tasks %}
+          {% set vol_label = t.volume_name or t.volume_id or 'volume' %}
+          {% set is_sel = (t.id == att_sel.id) %}
+          <article class="panel-card task-row inc-detail-card{% if t.is_unverified %} is-warn{% else %} is-bad{% endif %}" data-task-id="{{ t.id }}" data-detail-group="attention" data-stage="{{ t.stage }}"{% if not is_sel %} hidden{% endif %}>
+            <div class="inc-detail-head">
+              <div>
+                <p class="muted small">{{ 'Restore' if t.task_type == 'restore' else 'Back up' }} #{{ t.id }}{% if t.task_type == 'restore' %} &middot; {{ t.source_cluster_name or 'unknown cluster' }} to {{ t.dest_cluster_name or 'unknown cluster' }}{% if t.is_overwrite and t.dest_volume_label %}, overwriting {{ t.dest_volume_label }}{% elif t.dest_volume_label %}, volume {{ t.dest_volume_label }}{% endif %}{% else %} &middot; {{ t.source_cluster_name or 'unknown cluster' }}{% endif %}</p>
+                <h3 class="inc-detail-title">{{ vol_label }}</h3>
+              </div>
+              {% if t.is_unverified %}
+                {{ ui.status('Result unknown', tone='wait', icon='warn', pill=True) }}
               {% else %}
-                on {{ t.source_cluster_name or 'unknown cluster' }}
+                {{ ui.status('Failed', tone='bad', icon='cross', pill=True) }}
               {% endif %}
-            </span>
-          </p>
+            </div>
 
-          {% if t.is_unverified %}
-            {% if t.dest_volume_label %}
-              <p>
-                Do not retry blindly. Check volume <strong>{{ t.dest_volume_label }}</strong> in OpenStack first.
-                {% if t.message %} {{ t.message }}{% endif %}
-              </p>
-            {% else %}
-              <p>
-                Do not retry blindly. The restored destination volume has not been recorded yet. Look for a newly created volume on <strong>{{ t.dest_cluster_name or 'the destination cluster' }}</strong> in OpenStack before restoring again.
-                {% if t.message %} {{ t.message }}{% endif %}
-              </p>
+            {% if t.is_unverified %}
+              <div class="inc-alert is-warn">
+                <strong>Result unknown: manual OpenStack check required</strong>
+                {% if t.dest_volume_label %}
+                  <p>
+                    Do not retry blindly. Check volume <strong>{{ t.dest_volume_label }}</strong> in OpenStack first.
+                    {% if t.message %} {{ t.message }}{% endif %}
+                  </p>
+                {% else %}
+                  <p>
+                    Do not retry blindly. The restored destination volume has not been recorded yet. Look for a newly created volume on <strong>{{ t.dest_cluster_name or 'the destination cluster' }}</strong> in OpenStack before restoring again.
+                    {% if t.message %} {{ t.message }}{% endif %}
+                  </p>
+                {% endif %}
+              </div>
+            {% elif t.message %}
+              <div class="inc-alert is-bad">
+                <strong>Task failed</strong>
+                <p>{{ t.message }}</p>
+              </div>
             {% endif %}
-          {% elif t.message %}
-            <p>{{ t.message }}</p>
-          {% endif %}
 
-          <details data-detail-key="att-{{ t.id }}">
-            <summary data-focus-key="att-sum-{{ t.id }}">{% if t.is_unverified and t.dest_volume_id %}Volume ID and technical details{% else %}Technical details{% endif %}</summary>
-            {% if t.dest_volume_id %}
-              <code>Destination volume ID: {{ t.dest_volume_id }}</code>
-            {% endif %}
-            <code>task {{ t.id }}, stage {{ t.stage }}, attempts {{ t.attempts }}/{{ t.max_attempts }}{% if t.error_code %}, {{ t.error_code }}{% endif %}</code>
-            {% if t.error_detail and t.error_detail != t.message %}
-              <code>{{ t.error_detail }}</code>
-            {% endif %}
-            <dl class="task-timeline">
-              <div><dt>Queued</dt><dd>{{ t.created_at|fmt_utc }}</dd></div>
-              <div><dt>Started</dt><dd>{{ t.started_at|fmt_utc if t.started_at else 'Not started' }}</dd></div>
-              <div><dt>Finished</dt><dd>{{ t.finished_at|fmt_utc if t.finished_at else 'Not recorded' }}</dd></div>
+            <dl class="inc-meta-dl">
+              <div><dt>Source ID</dt><dd><code>{{ t.volume_id or 'Not recorded' }}</code></dd></div>
+              {% if t.task_type == 'restore' %}
+                <div><dt>Destination</dt><dd>{{ t.dest_volume_label or 'Unrecorded' }} ({{ t.dest_cluster_name or 'unknown cluster' }})</dd></div>
+              {% endif %}
+              <div>
+                <dt>Target ID</dt>
+                <dd>
+                  {% if t.dest_volume_id %}
+                    <div class="inc-copy-box">
+                      <code id="target-id-code-{{ t.id }}">{{ t.dest_volume_id }}</code>
+                      <button type="button" class="btn btn-secondary btn-xs copy-id-btn" data-copy="{{ t.dest_volume_id }}" data-copy-target="target-id-code-{{ t.id }}" data-copy-status="copy-status-{{ t.id }}" data-focus-key="copy-{{ t.id }}">Copy ID</button>
+                    </div>
+                    <p id="copy-status-{{ t.id }}" class="small inc-copy-status" role="status" aria-live="polite" hidden></p>
+                  {% else %}
+                    <span class="muted">Not yet recorded</span>
+                  {% endif %}
+                </dd>
+              </div>
+              <div><dt>Stage</dt><dd><code>{{ t.stage }}</code></dd></div>
+              <div><dt>Last update</dt><dd>{{ (t.finished_at or t.updated_at)|fmt_utc }}</dd></div>
             </dl>
-          </details>
-        </div>
 
-        <div class="task-acts">
-          {% if t.is_unverified and t.dest_volume_id %}
-            <button type="button" class="btn btn-secondary copy-id-btn" data-copy="{{ t.dest_volume_id }}" data-focus-key="copy-{{ t.id }}">Copy volume ID</button>
-          {% endif %}
-          {% if is_admin and not t.needs_restore_confirmation %}
-            <form method="post" action="{{ url_for('backups.delete_task', task_id=t.id) }}" class="task-delete-form">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-              <input type="hidden" name="tab" value="{{ active_tab }}">
-              <button
-                type="submit"
-                class="btn btn-secondary"
-                data-focus-key="del-{{ t.id }}"
-                aria-label="Delete task #{{ t.id }} from history"
-                onclick="return confirm('Remove task #{{ t.id }} from history?\n\nThis only clears the record in ops-dras; it does not delete any backup or volume in OpenStack.');"
-              >Delete</button>
-            </form>
-          {% endif %}
-        </div>
-      </article>
-    {% endfor %}
-  </div>
+            {% if t.is_unverified and t.task_type == 'restore' %}
+              <section class="inc-checklist" data-checklist-task="{{ t.id }}" aria-label="Manual verification checklist for task {{ t.id }}">
+                <div class="inc-checklist-head">
+                  <h4>Manual verification checklist</h4>
+                  <span class="muted small inc-checklist-count" data-checklist-count="{{ t.id }}">0 of 3 checked locally</span>
+                </div>
+                <label class="inc-check-item">
+                  <input type="checkbox" data-check-idx="0">
+                  <span>Checked {{ t.dest_cluster_name or 'destination' }} OpenStack volume list for {% if t.dest_volume_label %}{{ t.dest_volume_label }}{% else %}any newly created volume{% endif %}.</span>
+                </label>
+                <label class="inc-check-item">
+                  <input type="checkbox" data-check-idx="1">
+                  <span>Verified volume attachment state and actual disk size on {{ t.dest_cluster_name or 'destination' }}.</span>
+                </label>
+                <label class="inc-check-item">
+                  <input type="checkbox" data-check-idx="2">
+                  <span>Confirmed whether partial data exists before planning any new restore.</span>
+                </label>
+                <p class="muted small inc-checklist-note">Saved in this browser only (<code>localStorage</code>) &mdash; not persisted to server.</p>
+              </section>
+            {% endif %}
+
+            <section class="inc-timeline-wrap" aria-label="Recorded timestamps for task {{ t.id }}">
+              <h4>Recorded timestamps</h4>
+              <p class="muted small inc-timeline-note">Stage history not stored in database &middot; UTC</p>
+              <dl class="inc-timeline-grid">
+                <div><dt>Queued</dt><dd>{{ t.created_at|fmt_utc }}</dd></div>
+                <div><dt>Started</dt><dd>{{ t.started_at|fmt_utc if t.started_at else 'Not recorded' }}</dd></div>
+                {% if t.task_type == 'restore' %}
+                  <div><dt>Restore requested</dt><dd>{{ t.restore_requested_at|fmt_utc if t.restore_requested_at else 'Not recorded' }}</dd></div>
+                {% endif %}
+                <div><dt>Finished</dt><dd>{{ t.finished_at|fmt_utc if t.finished_at else 'Not recorded' }}</dd></div>
+              </dl>
+            </section>
+
+            <details data-detail-key="att-{{ t.id }}">
+              <summary data-focus-key="att-sum-{{ t.id }}">Technical details</summary>
+              <code>task {{ t.id }}, stage {{ t.stage }}, attempts {{ t.attempts }}/{{ t.max_attempts }}{% if t.error_code %}, {{ t.error_code }}{% endif %}</code>
+              {% if t.error_detail and t.error_detail != t.message %}
+                <code>{{ t.error_detail }}</code>
+              {% endif %}
+            </details>
+
+            <div class="inc-detail-acts">
+              {% if t.task_type == 'restore' %}
+                <a class="btn btn-primary" href="{{ url_for('topology.index', task=t.id) }}">View #{{ t.id }} in DR Topology</a>
+              {% endif %}
+              {% if is_admin and not t.needs_restore_confirmation %}
+                <form method="post" action="{{ url_for('backups.delete_task', task_id=t.id) }}" class="task-delete-form">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <input type="hidden" name="tab" value="{{ active_tab }}">
+                  <button
+                    type="submit"
+                    class="btn btn-secondary"
+                    data-focus-key="del-{{ t.id }}"
+                    aria-label="Delete task #{{ t.id }} from history"
+                    onclick="return confirm('Remove task #{{ t.id }} from history?\n\nThis only clears the record in ops-dras; it does not delete any backup or volume in OpenStack.');"
+                  >Delete</button>
+                </form>
+              {% endif %}
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+    </div>
+  {% else %}
+    <div class="att">
+      {% for t in attention_tasks %}
+        {% set vol_label = t.volume_name or t.volume_id or 'volume' %}
+        <article class="task-row" data-task-id="{{ t.id }}" data-stage="{{ t.stage }}">
+          <div class="task-state">
+            {% if t.is_unverified %}
+              {{ ui.status('Result unknown', tone='wait', icon='warn') }}
+            {% else %}
+              {{ ui.status('Failed', tone='bad', icon='cross') }}
+            {% endif %}
+            <p class="muted small">{{ (t.finished_at or t.updated_at)|fmt_utc }}</p>
+          </div>
+
+          <div class="task-body">
+            <p>
+              <span class="name">{{ 'Restore' if t.task_type == 'restore' else 'Back up' }} {{ vol_label }}</span>
+              <span class="muted">
+                {% if t.task_type == 'restore' %}
+                  from {{ t.source_cluster_name or 'unknown cluster' }} to {{ t.dest_cluster_name or 'unknown cluster' }}{% if t.is_overwrite and t.dest_volume_label %}, overwriting {{ t.dest_volume_label }}{% elif t.dest_volume_label %}, volume {{ t.dest_volume_label }}{% endif %}
+                {% else %}
+                  on {{ t.source_cluster_name or 'unknown cluster' }}
+                {% endif %}
+              </span>
+            </p>
+
+            {% if t.is_unverified %}
+              {% if t.dest_volume_label %}
+                <p>
+                  Do not retry blindly. Check volume <strong>{{ t.dest_volume_label }}</strong> in OpenStack first.
+                  {% if t.message %} {{ t.message }}{% endif %}
+                </p>
+              {% else %}
+                <p>
+                  Do not retry blindly. The restored destination volume has not been recorded yet. Look for a newly created volume on <strong>{{ t.dest_cluster_name or 'the destination cluster' }}</strong> in OpenStack before restoring again.
+                  {% if t.message %} {{ t.message }}{% endif %}
+                </p>
+              {% endif %}
+            {% elif t.message %}
+              <p>{{ t.message }}</p>
+            {% endif %}
+
+            <details data-detail-key="att-{{ t.id }}">
+              <summary data-focus-key="att-sum-{{ t.id }}">{% if t.is_unverified and t.dest_volume_id %}Volume ID and technical details{% else %}Technical details{% endif %}</summary>
+              {% if t.dest_volume_id %}
+                <code id="ov-target-id-{{ t.id }}">{{ t.dest_volume_id }}</code>
+              {% endif %}
+              <code>task {{ t.id }}, stage {{ t.stage }}, attempts {{ t.attempts }}/{{ t.max_attempts }}{% if t.error_code %}, {{ t.error_code }}{% endif %}</code>
+              {% if t.error_detail and t.error_detail != t.message %}
+                <code>{{ t.error_detail }}</code>
+              {% endif %}
+              <dl class="task-timeline">
+                <div><dt>Queued</dt><dd>{{ t.created_at|fmt_utc }}</dd></div>
+                <div><dt>Started</dt><dd>{{ t.started_at|fmt_utc if t.started_at else 'Not started' }}</dd></div>
+                <div><dt>Finished</dt><dd>{{ t.finished_at|fmt_utc if t.finished_at else 'Not recorded' }}</dd></div>
+              </dl>
+            </details>
+            <p id="copy-status-{{ t.id }}" class="small inc-copy-status" role="status" aria-live="polite" hidden></p>
+          </div>
+
+          <div class="task-acts">
+            {% if t.is_unverified and t.dest_volume_id %}
+              <button type="button" class="btn btn-secondary copy-id-btn" data-copy="{{ t.dest_volume_id }}" data-copy-target="ov-target-id-{{ t.id }}" data-copy-status="copy-status-{{ t.id }}" data-focus-key="copy-{{ t.id }}">Copy volume ID</button>
+            {% endif %}
+            {% if t.task_type == 'restore' %}
+              <a class="btn btn-secondary" href="{{ url_for('topology.index', task=t.id) }}">Topology</a>
+            {% endif %}
+            {% if is_admin and not t.needs_restore_confirmation %}
+              <form method="post" action="{{ url_for('backups.delete_task', task_id=t.id) }}" class="task-delete-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="tab" value="{{ active_tab }}">
+                <button
+                  type="submit"
+                  class="btn btn-secondary"
+                  data-focus-key="del-{{ t.id }}"
+                  aria-label="Delete task #{{ t.id }} from history"
+                  onclick="return confirm('Remove task #{{ t.id }} from history?\n\nThis only clears the record in ops-dras; it does not delete any backup or volume in OpenStack.');"
+                >Delete</button>
+              </form>
+            {% endif %}
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+  {% endif %}
 
   {% if active_tab == 'attention' and attention_pages > 1 %}
     <nav class="pagination" aria-label="Needs attention pages">

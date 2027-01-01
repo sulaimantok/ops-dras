@@ -145,3 +145,89 @@ def test_dashboard_activity_postgres_compatible(pg_app):
         assert sum(d["count"] for d in series) == 1
         month_counts = db.monthly_recovery_point_counts(now.year, now.month)
         assert month_counts.get(now.date().isoformat()) == 1
+
+
+def test_dashboard_footer_scope_sync_across_ranges(client):
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    _login(client)
+    html = client.get("/dashboard").data.decode()
+    assert 'id="dash-activity-footer-scope">UTC &middot; Last 30 days</span>' in html
+
+    js_path = Path(__file__).resolve().parents[2] / "app" / "static" / "js" / "dashboard.js"
+    js_src = js_path.read_text(encoding="utf-8")
+    assert "dash-activity-footer-scope" in js_src
+    assert "`UTC · Last ${days} days`" in js_src
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return
+
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const code = fs.readFileSync(process.argv[1], "utf8");
+function mkEl(id) {
+  const listeners = {};
+  return {
+    id, value: "30", textContent: "", hidden: false, dataset: {},
+    style: {},
+    classList: { toggle() {} },
+    attributes: {},
+    getAttribute(k) { return this.attributes[k] || null; },
+    setAttribute(k, v) { this.attributes[k] = String(v); },
+    addEventListener(type, fn) { listeners[type] = fn; },
+    dispatch(type) { if (listeners[type]) listeners[type](); },
+    replaceChildren() {},
+    append() {},
+    querySelector() { return { style: {}, classList: { toggle() {} } }; },
+  };
+}
+const bars = Array.from({ length: 30 }, (_, i) => {
+  const b = mkEl(`b-${i}`);
+  b.dataset = { count: i % 3 === 0 ? "2" : "0", dateLabel: `Day ${i + 1}`, shortLabel: `D${i + 1}` };
+  return b;
+});
+const els = {
+  "dash-activity-chart": Object.assign(mkEl("dash-activity-chart"), { querySelectorAll() { return bars; } }),
+  "dash-range-select": mkEl("dash-range-select"),
+  "dash-activity-total": mkEl("dash-activity-total"),
+  "dash-activity-range-label": mkEl("dash-activity-range-label"),
+  "dash-activity-readout": mkEl("dash-activity-readout"),
+  "dash-activity-footer-scope": mkEl("dash-activity-footer-scope"),
+  "dash-axis-start": mkEl("dash-axis-start"),
+  "dash-axis-mid": mkEl("dash-axis-mid"),
+  "dash-axis-end": mkEl("dash-axis-end"),
+  "dash-scale-max": mkEl("dash-scale-max"),
+  "dash-scale-mid": mkEl("dash-scale-mid"),
+};
+const ctx = {
+  document: {
+    getElementById(id) { return els[id] || null; },
+    createTextNode(t) { return t; },
+    createElement() { return mkEl("tmp"); },
+  },
+};
+vm.runInNewContext(code, ctx);
+const out = {};
+for (const d of ["30", "14", "7"]) {
+  els["dash-range-select"].value = d;
+  els["dash-range-select"].dispatch("change");
+  out[d] = {
+    scope: els["dash-activity-footer-scope"].textContent,
+    total: els["dash-activity-total"].textContent,
+  };
+}
+console.log(JSON.stringify(out));
+"""
+    proc = subprocess.run([node_bin, "-e", harness, str(js_path)], capture_output=True, text=True, check=True)
+    result = json.loads(proc.stdout.strip())
+    assert result["30"]["scope"] == "UTC · Last 30 days"
+    assert result["14"]["scope"] == "UTC · Last 14 days"
+    assert result["7"]["scope"] == "UTC · Last 7 days"
+    assert result["30"]["total"] == "20"
+    assert result["14"]["total"] == "8"
+    assert result["7"]["total"] == "4"

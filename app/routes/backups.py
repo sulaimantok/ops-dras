@@ -46,9 +46,10 @@ _PROGRESS_STAGE_LABELS = {
 
 def _restore_return_params(backup_id=None):
     params = {"tab": "restore"}
-    recovery_q = (request.form.get("recovery_q") or "").strip()
-    if recovery_q:
-        params["recovery_q"] = recovery_q
+    if "recovery_q" in request.form:
+        recovery_q = (request.form.get("recovery_q") or "").strip()
+        if recovery_q:
+            params["recovery_q"] = recovery_q
     elif backup_id:
         params["recovery_q"] = backup_id
     recovery_cluster_id = request.form.get("recovery_cluster_id", type=int)
@@ -151,6 +152,7 @@ def _build_tasks_context():
         result = ""
     search = request.args.get("q", "").strip()
     page = max(1, request.args.get("page", 1, type=int))
+    selected_task_id = request.args.get("task", type=int)
 
     only_unverified = False
     progress_status = ""
@@ -273,6 +275,7 @@ def _build_tasks_context():
         "finished_total": finished_total,
         "finished_pages": finished_pages,
         "page": page,
+        "selected_task_id": selected_task_id,
         "filters": {
             "q": search,
             "type": task_type,
@@ -339,7 +342,6 @@ def restore_backup(task_id):
     # Blank/omitted means "create a new volume" (Cinder's default restore
     # behavior); a value here means "restore into this existing volume".
     dest_volume_name = None
-    size_unverified = False
     if dest_volume_id:
         confirm_overwrite_volume_id = request.form.get("confirm_overwrite_volume_id") or ""
         if confirm_overwrite_volume_id != dest_volume_id:
@@ -362,8 +364,16 @@ def restore_backup(task_id):
         dest_volume_name = raw_vol_name or dest_volume_id
 
         dest_size = parse_size_gib(volume)
+        if dest_size is None:
+            flash(
+                "Overwrite blocked: destination volume capacity is unknown and could not be verified. "
+                "Select a volume with known capacity or restore to a new volume.",
+                "error",
+            )
+            return _restore_reject_redirect(task_id, source_backup_id)
+
         source_size = None
-        if dest_size is not None and source_task.get("source_cluster_id"):
+        if source_task.get("source_cluster_id"):
             source_cluster = db.get_cluster(source_task["source_cluster_id"])
             if source_cluster:
                 recovery_timeout = max(0.1, float(current_app.config.get("RECOVERY_CHECK_TIMEOUT", 5)))
@@ -383,14 +393,21 @@ def restore_backup(task_id):
                         exc,
                     )
 
-        if source_size is not None and dest_size is not None and dest_size < source_size:
+        if source_size is None:
+            flash(
+                "Overwrite blocked: source backup capacity is unknown and could not be verified. "
+                "Restore to a new volume instead.",
+                "error",
+            )
+            return _restore_reject_redirect(task_id, source_backup_id)
+
+        if dest_size < source_size:
             flash(
                 f"Destination volume is too small ({dest_size} GiB) for this {source_size} GiB backup. "
                 f"Select a volume of at least {source_size} GiB or restore to a new volume.",
                 "error",
             )
             return _restore_reject_redirect(task_id, source_backup_id)
-        size_unverified = source_size is None or dest_size is None
 
     confirmed_retry_task_id = request.form.get("confirmed_retry_task_id", type=int)
     restore_task_id, created = db.create_task(
@@ -412,12 +429,6 @@ def restore_backup(task_id):
     )
     if created:
         flash(f"Restore to {dest_cluster['name']} queued (task #{restore_task_id})", "success")
-        if dest_volume_id and size_unverified:
-            flash(
-                "Backup or destination volume size was unknown and could not be verified; "
-                "confirm capacity in OpenStack.",
-                "warning",
-            )
     else:
         existing = db.get_task(restore_task_id)
         if existing and existing["stage"] == "unverified":

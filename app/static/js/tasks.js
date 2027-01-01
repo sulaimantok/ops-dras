@@ -1,5 +1,6 @@
 // Poll /backups/fragment every 4 seconds and swap server-rendered task regions.
-// Preserves filter inputs, open <details>, and active keyboard focus.
+// Preserves filter inputs, open <details>, active keyboard focus, selected incident,
+// queue scroll position, localStorage verification checklists, and sidebar badge count.
 (function () {
   const liveStatus = document.getElementById("tasks-live-status");
   const warningHost = document.getElementById("tasks-poll-warning");
@@ -11,6 +12,7 @@
     "tasks-finished-region",
   ];
   const INTERVAL_MS = 4000;
+  const CHECKLIST_PREFIX = "opsdras_verify_checklist_";
 
   let timerId = null;
   let controller = null;
@@ -19,11 +21,87 @@
   let lastUpdated = "";
   let activeWarningKey = null;
 
+  const selectedByGroup = {
+    attention: null,
+    progress: null,
+  };
+
   const initialMatch = liveStatus.textContent.match(/Updated\s+([0-9:]+\s+UTC)/);
   if (initialMatch) lastUpdated = initialMatch[1];
 
   function clearEl(el) {
     if (el) el.replaceChildren();
+  }
+
+  function initSelectedFromDom() {
+    Object.keys(selectedByGroup).forEach((group) => {
+      const active = document.querySelector(`.inc-queue-card.is-selected[data-queue-id] a[data-select-group="${group}"]`);
+      if (active && active.dataset.selectTask) {
+        selectedByGroup[group] = active.dataset.selectTask;
+      }
+    });
+  }
+
+  function applySelected(group, taskId) {
+    const split = document.querySelector(`.inc-split[data-split-group="${group}"]`);
+    if (!split) return;
+    const queueCards = Array.from(split.querySelectorAll(".inc-queue-card[data-queue-id]"));
+    const detailCards = Array.from(split.querySelectorAll(`.inc-detail-card[data-detail-group="${group}"]`));
+    if (!queueCards.length || !detailCards.length) return;
+
+    const validIds = new Set(queueCards.map((c) => c.dataset.queueId));
+    const targetId = taskId && validIds.has(String(taskId)) ? String(taskId) : queueCards[0].dataset.queueId;
+    selectedByGroup[group] = targetId;
+
+    queueCards.forEach((card) => {
+      const isSel = card.dataset.queueId === targetId;
+      card.classList.toggle("is-selected", isSel);
+      const link = card.querySelector("a[data-select-task]");
+      if (link) link.setAttribute("aria-current", isSel ? "true" : "false");
+    });
+
+    detailCards.forEach((detail) => {
+      detail.hidden = detail.dataset.taskId !== targetId;
+    });
+  }
+
+  function checklistKey(taskId) {
+    return `${CHECKLIST_PREFIX}${taskId}`;
+  }
+
+  function loadChecklistState(taskId) {
+    try {
+      const raw = window.localStorage.getItem(checklistKey(taskId));
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_err) {
+      return [];
+    }
+  }
+
+  function saveChecklistState(taskId, checkedIndices) {
+    try {
+      window.localStorage.setItem(checklistKey(taskId), JSON.stringify(checkedIndices));
+    } catch (_err) {
+      // Ignore storage quota/privacy mode failures; checkboxes remain interactive in memory.
+    }
+  }
+
+  function hydrateChecklists(root) {
+    const scope = root || document;
+    scope.querySelectorAll(".inc-checklist[data-checklist-task]").forEach((box) => {
+      const taskId = box.dataset.checklistTask;
+      const saved = new Set(loadChecklistState(taskId));
+      const inputs = Array.from(box.querySelectorAll('input[type="checkbox"][data-check-idx]'));
+      let count = 0;
+      inputs.forEach((cb) => {
+        const idx = Number(cb.dataset.checkIdx);
+        cb.checked = saved.has(idx);
+        if (cb.checked) count += 1;
+      });
+      const countEl = box.querySelector("[data-checklist-count]");
+      if (countEl) countEl.textContent = `${count} of ${inputs.length} checked locally`;
+    });
   }
 
   function showWarning(message, linkHref, linkLabel) {
@@ -69,11 +147,34 @@
     timerId = window.setTimeout(refresh, INTERVAL_MS);
   }
 
+  function syncSidebarAttentionBadge(rawCount) {
+    const num = Number.parseInt(rawCount, 10);
+    if (Number.isNaN(num)) return;
+    const tasksLink = document.querySelector('#main-nav a.nav-item[href="/backups"]');
+    if (!tasksLink) return;
+    const existing = tasksLink.querySelector(".nav-count");
+    if (num > 0) {
+      const badge = existing || document.createElement("span");
+      badge.className = "nav-count";
+      badge.replaceChildren();
+      badge.appendChild(document.createTextNode(String(num)));
+      const sr = document.createElement("span");
+      sr.className = "sr-only";
+      sr.textContent = num === 1 ? " task needing attention" : " tasks needing attention";
+      badge.appendChild(sr);
+      if (!existing) tasksLink.appendChild(badge);
+    } else if (existing) {
+      existing.remove();
+    }
+  }
+
   function updateCounts(meta) {
     const map = [
       ["tab-count-attention", meta.dataset.countAttention],
       ["tab-count-in-progress", meta.dataset.countInProgress],
       ["tab-count-finished", meta.dataset.countFinished],
+      ["kpi-count-attention", meta.dataset.countAttention],
+      ["kpi-count-in-progress", meta.dataset.countInProgress],
     ];
     map.forEach(([id, val]) => {
       const el = document.getElementById(id);
@@ -81,11 +182,35 @@
         el.textContent = val;
       }
     });
+    const attnCard = document.getElementById("kpi-count-attention")?.closest(".inc-kpi");
+    if (attnCard && meta.dataset.countAttention !== undefined) {
+      attnCard.classList.toggle("is-warn", Number.parseInt(meta.dataset.countAttention, 10) > 0);
+    }
+    const progCard = document.getElementById("kpi-count-in-progress")?.closest(".inc-kpi");
+    if (progCard && meta.dataset.countInProgress !== undefined) {
+      progCard.classList.toggle("is-info", Number.parseInt(meta.dataset.countInProgress, 10) > 0);
+    }
+    if (meta.dataset.countAttention !== undefined) {
+      syncSidebarAttentionBadge(meta.dataset.countAttention);
+    }
   }
 
   function regionSignature(el) {
     const clone = el.cloneNode(true);
     clone.querySelectorAll("details").forEach((d) => d.removeAttribute("open"));
+    clone.querySelectorAll(".inc-queue-card").forEach((c) => c.classList.remove("is-selected"));
+    clone.querySelectorAll("a[data-select-task]").forEach((a) => a.removeAttribute("aria-current"));
+    clone.querySelectorAll(".inc-detail-card").forEach((d) => d.removeAttribute("hidden"));
+    clone.querySelectorAll('input[type="checkbox"][data-check-idx]').forEach((cb) => {
+      cb.checked = false;
+      cb.removeAttribute("checked");
+    });
+    clone.querySelectorAll("[data-checklist-count]").forEach((s) => { s.textContent = ""; });
+    clone.querySelectorAll(".inc-copy-status").forEach((s) => {
+      s.textContent = "";
+      s.setAttribute("hidden", "");
+      s.classList.remove("is-error", "is-ok");
+    });
     return clone.innerHTML;
   }
 
@@ -98,6 +223,9 @@
       openKeys.add(d.dataset.detailKey);
     });
 
+    const queueEl = currentEl.querySelector(".inc-queue");
+    const savedScrollTop = queueEl ? queueEl.scrollTop : 0;
+
     const active = document.activeElement;
     const focusKey =
       active && currentEl.contains(active) && active.dataset
@@ -106,6 +234,14 @@
 
     const adopted = Array.from(incomingEl.childNodes, (node) => document.importNode(node, true));
     currentEl.replaceChildren(...adopted);
+
+    Object.keys(selectedByGroup).forEach((group) => {
+      if (selectedByGroup[group]) applySelected(group, selectedByGroup[group]);
+    });
+    hydrateChecklists(currentEl);
+
+    const nextQueue = currentEl.querySelector(".inc-queue");
+    if (nextQueue && savedScrollTop) nextQueue.scrollTop = savedScrollTop;
 
     openKeys.forEach((key) => {
       const match = currentEl.querySelector(`details[data-detail-key="${CSS.escape(key)}"]`);
@@ -177,6 +313,31 @@
     }
   }
 
+  function selectCodeFallback(targetId) {
+    if (!targetId || !window.getSelection) return;
+    const codeEl = document.getElementById(targetId);
+    if (!codeEl) return;
+    const details = codeEl.closest("details");
+    if (details) details.open = true;
+    const range = document.createRange();
+    range.selectNodeContents(codeEl);
+    const sel = window.getSelection();
+    if (sel) {
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+  }
+
+  function setCopyFeedback(btn, message, isError) {
+    const statusId = btn.dataset.copyStatus;
+    const statusEl = statusId ? document.getElementById(statusId) : null;
+    if (!statusEl) return;
+    statusEl.hidden = false;
+    statusEl.textContent = message;
+    statusEl.classList.toggle("is-error", Boolean(isError));
+    statusEl.classList.toggle("is-ok", !isError);
+  }
+
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
       clearTimeout(timerId);
@@ -187,36 +348,85 @@
     }
   });
 
+  document.addEventListener("change", (event) => {
+    const cb = event.target.closest('.inc-checklist input[type="checkbox"][data-check-idx]');
+    if (!cb) return;
+    const box = cb.closest(".inc-checklist[data-checklist-task]");
+    if (!box) return;
+    const taskId = box.dataset.checklistTask;
+    const inputs = Array.from(box.querySelectorAll('input[type="checkbox"][data-check-idx]'));
+    const checked = inputs
+      .filter((input) => input.checked)
+      .map((input) => Number(input.dataset.checkIdx));
+    saveChecklistState(taskId, checked);
+    const countEl = box.querySelector("[data-checklist-count]");
+    if (countEl) countEl.textContent = `${checked.length} of ${inputs.length} checked locally`;
+  });
+
   document.addEventListener("click", (event) => {
+    const selLink = event.target.closest("a[data-select-task][data-select-group]");
+    if (selLink) {
+      event.preventDefault();
+      const group = selLink.dataset.selectGroup;
+      const taskId = selLink.dataset.selectTask;
+      applySelected(group, taskId);
+      if (window.history && typeof window.history.replaceState === "function") {
+        const url = new URL(window.location.href);
+        url.searchParams.set("task", taskId);
+        window.history.replaceState(null, "", url.toString());
+      }
+      return;
+    }
+
     const btn = event.target.closest(".copy-id-btn");
     if (!btn) return;
     const value = btn.dataset.copy || "";
-    if (!value) return;
+    const targetId = btn.dataset.copyTarget || "";
     const markCopied = () => {
-      const prev = btn.textContent;
+      const prev = btn.dataset.defaultLabel || btn.textContent;
+      btn.dataset.defaultLabel = prev;
       btn.textContent = "Copied";
+      setCopyFeedback(btn, "Volume ID copied to clipboard.", false);
       window.setTimeout(() => {
         if (btn.isConnected) btn.textContent = prev;
       }, 1500);
     };
+    const markFailed = () => {
+      setCopyFeedback(btn, "Copy failed. Select and copy the Volume ID manually.", true);
+      selectCodeFallback(targetId);
+    };
+    if (!value) {
+      markFailed();
+      return;
+    }
     if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      navigator.clipboard.writeText(value).then(markCopied).catch(() => {});
+      navigator.clipboard.writeText(value).then(markCopied).catch(() => {
+        markFailed();
+      });
+      return;
+    }
+    const ta = document.createElement("textarea");
+    ta.value = value;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch (_err) {
+      ok = false;
+    }
+    ta.remove();
+    if (ok) {
+      markCopied();
     } else {
-      const ta = document.createElement("textarea");
-      ta.value = value;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      try {
-        document.execCommand("copy");
-        markCopied();
-      } catch (_err) {
-        // Leave button text unchanged when clipboard access is unavailable.
-      }
-      ta.remove();
+      markFailed();
     }
   });
 
+  initSelectedFromDom();
+  hydrateChecklists(document);
   scheduleNext();
 })();
