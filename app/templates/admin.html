@@ -1,30 +1,108 @@
 {% extends "base.html" %}
+{% import "macros/ui.html" as ui %}
 {% block title %}Administration - ops-dras{% endblock %}
 {% block content %}
-<h1>Administration</h1>
-<p class="muted">Manage access roles and review security-sensitive activity.</p>
+<div class="page-header">
+  <div>
+    <h1>Administration</h1>
+    <p class="muted">Manage access roles and review security-sensitive activity.</p>
+  </div>
+</div>
 
-<section class="admin-section">
-  <div class="section-heading"><h2>Users</h2></div>
-  <form method="post" action="{{ url_for('admin.create_user') }}" class="filter-bar">
+<section class="panel-card admin-section" aria-labelledby="users-heading">
+  <div class="section-heading">
+    <h2 id="users-heading">Users</h2>
+    <span class="muted small">{{ users|length }} account{{ '' if users|length == 1 else 's' }}</span>
+  </div>
+
+  <form method="post" action="{{ url_for('admin.create_user') }}" class="admin-create-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <input name="username" required maxlength="255" placeholder="Username" aria-label="New username">
-    <input type="password" name="password" required minlength="12" autocomplete="new-password" placeholder="Password (12+ characters)" aria-label="New password">
-    <select name="role" aria-label="New user role"><option value="viewer">Viewer</option><option value="operator">Operator</option><option value="admin">Admin</option></select>
+    <div class="field">
+      <label class="f" for="new-username">Username</label>
+      <input id="new-username" name="username" required maxlength="255" autocomplete="off">
+    </div>
+    <div class="field">
+      <label class="f" for="new-password">Password</label>
+      <input id="new-password" type="password" name="password" required minlength="12" autocomplete="new-password" placeholder="12+ characters">
+    </div>
+    <div class="field">
+      <label class="f" for="new-role">Role</label>
+      <select id="new-role" name="role">
+        <option value="viewer">Viewer</option>
+        <option value="operator">Operator</option>
+        <option value="admin">Admin</option>
+      </select>
+    </div>
     <button class="btn btn-primary" type="submit">Create user</button>
   </form>
-  <div class="table-scroll"><table class="data-table"><thead><tr><th>Username</th><th>Role</th><th>Created</th><th>Change role</th></tr></thead><tbody>
-  {% for user in users %}<tr><td>{{ user.username }}</td><td><span class="badge badge-role">{{ user.role }}</span></td><td>{{ user.created_at|fmt_utc }}</td><td>
-    <form method="post" action="{{ url_for('admin.update_role', username=user.username) }}" class="inline-form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><select name="role" aria-label="Role for {{ user.username }}">{% for role in ('viewer','operator','admin') %}<option value="{{ role }}" {{ 'selected' if user.role == role else '' }}>{{ role }}</option>{% endfor %}</select><button class="btn btn-secondary btn-xs" type="submit">Save</button>
-    </form>
-  </td></tr>{% endfor %}
-  </tbody></table></div>
+
+  <table class="admin-table">
+    <thead>
+      <tr>
+        <th>Username</th>
+        <th>Role</th>
+        <th>Created (UTC)</th>
+        <th>Change role</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for user in users %}
+      <tr>
+        <td data-label="Username" class="name">{{ user.username }}</td>
+        <td data-label="Role">
+          {% set role_tone = 'info' if user.role == 'admin' else 'muted' %}
+          {{ ui.status(user.role|title, tone=role_tone, pill=True) }}
+        </td>
+        <td data-label="Created (UTC)" class="muted">{{ user.created_at|fmt_utc }}</td>
+        <td data-label="Change role">
+          <form method="post" action="{{ url_for('admin.update_role', username=user.username) }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <select name="role" aria-label="Role for {{ user.username }}">
+              {% for role in ('viewer', 'operator', 'admin') %}
+              <option value="{{ role }}" {{ 'selected' if user.role == role else '' }}>{{ role|title }}</option>
+              {% endfor %}
+            </select>
+            <button class="btn btn-secondary btn-xs" type="submit">Save</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
 </section>
 
-<section class="admin-section"><div class="section-heading"><h2>Audit log</h2><span class="muted">Latest {{ audit_logs|length }}</span></div>
-  <div class="table-scroll"><table class="data-table"><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Resource</th><th>Source IP</th><th>Details</th></tr></thead><tbody>
-  {% for log in audit_logs %}<tr><td>{{ log.created_at|fmt_utc }}</td><td>{{ log.actor }}</td><td><code>{{ log.action }}</code></td><td>{{ log.resource_type }} {{ log.resource_id or '' }}</td><td>{{ log.ip_address or '—' }}</td><td>{{ log.details or '—' }}</td></tr>{% endfor %}
-  </tbody></table></div>
+<section class="panel-card admin-section" aria-labelledby="audit-heading">
+  <div class="section-heading">
+    <h2 id="audit-heading">Audit log</h2>
+    <span class="muted small">Latest {{ audit_logs|length }}</span>
+  </div>
+  {% if not audit_logs %}
+    {{ ui.empty_state('No audit log entries recorded yet.') }}
+  {% else %}
+  <table class="admin-table">
+    <thead>
+      <tr>
+        <th>Time (UTC)</th>
+        <th>Actor</th>
+        <th>Action</th>
+        <th>Resource</th>
+        <th>Source IP</th>
+        <th>Details</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for log in audit_logs %}
+      <tr>
+        <td data-label="Time (UTC)" class="muted">{{ log.created_at|fmt_utc }}</td>
+        <td data-label="Actor" class="name">{{ log.actor }}</td>
+        <td data-label="Action"><code>{{ log.action }}</code></td>
+        <td data-label="Resource">{{ log.resource_type }} {{ log.resource_id or '' }}</td>
+        <td data-label="Source IP" class="mono muted">{{ log.ip_address or 'N/A' }}</td>
+        <td data-label="Details">{{ log.details or 'N/A' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
 </section>
 {% endblock %}

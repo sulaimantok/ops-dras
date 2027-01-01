@@ -1,6 +1,6 @@
 import logging
 
-from flask import Flask
+from flask import Flask, g, request, session
 
 from config import Config
 from app import db as db_module
@@ -26,11 +26,30 @@ def create_app(config_object=Config):
     app.jinja_env.filters["fmt_utc"] = format_utc
     app.jinja_env.filters["fmt_gib"] = format_gib
     app.jinja_env.filters["fmt_duration"] = format_duration
+
+    def _attention_count():
+        if not session.get("user_id"):
+            return 0
+        endpoint = request.endpoint or ""
+        if endpoint in ("static", "backups.list_backups_fragment") or endpoint.startswith("api."):
+            return 0
+        cached = getattr(g, "attention_count", None)
+        if cached is not None:
+            return cached
+        try:
+            count = int(db_module.task_tab_counts().get("attention", 0))
+        except Exception:
+            app.logger.warning("Failed to compute attention count", exc_info=True)
+            count = 0
+        g.attention_count = count
+        return count
+
     app.context_processor(
         lambda: {
             "csrf_token": csrf_token,
             "app_version": __version__,
             "default_backup_mode": DEFAULT_BACKUP_MODE,
+            "attention_count": _attention_count(),
         }
     )
 

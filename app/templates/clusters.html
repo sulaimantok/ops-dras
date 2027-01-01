@@ -1,75 +1,92 @@
 {% extends "base.html" %}
+{% import "macros/ui.html" as ui %}
 {% block title %}Clusters - ops-dras{% endblock %}
 {% block content %}
-{% macro cluster_fields(cfg) %}
-  <label>Display name</label>
-  <input type="text" name="name" value="{{ cfg.name if cfg else '' }}" required>
-
-  <label>Keystone Auth URL</label>
-  <input type="text" name="auth_url" placeholder="https://cluster.example.com:5000/v3" value="{{ cfg.auth_url if cfg else '' }}" required>
-
+{% macro cluster_fields(cfg, id_prefix) %}
   {% set method = (cfg.auth_method if cfg else 'password') or 'password' %}
-  <label>Authentication Method</label>
-  <div class="auth-method-toggle">
-    <label class="radio-label">
-      <input type="radio" name="auth_method" value="password"
-             {{ 'checked' if method == 'password' else '' }}
-             onchange="opsDrasToggleAuth(this)">
-      Username &amp; Password
-    </label>
-    <label class="radio-label">
-      <input type="radio" name="auth_method" value="application_credential"
-             {{ 'checked' if method == 'application_credential' else '' }}
-             onchange="opsDrasToggleAuth(this)">
-      Application Credential
-    </label>
+  <div class="field">
+    <label class="f" for="{{ id_prefix }}-name">Display name</label>
+    <input id="{{ id_prefix }}-name" type="text" name="name" value="{{ cfg.name if cfg else '' }}" required>
   </div>
 
-  <div class="auth-fields" data-method="password" style="{{ '' if method == 'password' else 'display:none;' }}">
-    <label>Username</label>
-    <input type="text" name="username" value="{{ cfg.username if cfg else '' }}">
-
-    <label>Password</label>
-    <input type="password" name="password" placeholder="{{ '(unchanged)' if cfg and cfg.password else '' }}" autocomplete="new-password">
-
-    <label>User Domain</label>
-    <input type="text" name="user_domain" value="{{ cfg.user_domain if cfg else 'Default' }}">
+  <div class="field">
+    <label class="f" for="{{ id_prefix }}-auth-url">Keystone Auth URL</label>
+    <input id="{{ id_prefix }}-auth-url" type="text" name="auth_url" placeholder="https://cluster.example.com:5000/v3" value="{{ cfg.auth_url if cfg else '' }}" required>
   </div>
 
-  <div class="auth-fields" data-method="application_credential" style="{{ '' if method == 'application_credential' else 'display:none;' }}">
-    <label>Application Credential ID</label>
-    <input type="text" name="app_cred_id" value="{{ cfg.app_cred_id if cfg else '' }}">
+  <fieldset class="auth-method-fieldset">
+    <legend>Authentication Method</legend>
+    <div class="auth-method-toggle">
+      <label class="radio-label" for="{{ id_prefix }}-method-password">
+        <input id="{{ id_prefix }}-method-password" type="radio" name="auth_method" value="password"
+               {{ 'checked' if method == 'password' else '' }}
+               onchange="opsDrasToggleAuth(this)">
+        Username &amp; Password
+      </label>
+      <label class="radio-label" for="{{ id_prefix }}-method-appcred">
+        <input id="{{ id_prefix }}-method-appcred" type="radio" name="auth_method" value="application_credential"
+               {{ 'checked' if method == 'application_credential' else '' }}
+               onchange="opsDrasToggleAuth(this)">
+        Application Credential
+      </label>
+    </div>
+  </fieldset>
 
-    <label>Application Credential Secret</label>
-    <input type="password" name="app_cred_secret" placeholder="{{ '(unchanged)' if cfg and cfg.app_cred_secret else '' }}" autocomplete="new-password">
+  <div class="auth-fields" data-method="password"{{ '' if method == 'password' else ' hidden' }}>
+    <div class="field">
+      <label class="f" for="{{ id_prefix }}-username">Username</label>
+      <input id="{{ id_prefix }}-username" type="text" name="username" value="{{ cfg.username if cfg else '' }}">
+    </div>
 
-    <p class="muted small">Application credentials are already scoped to a project by Keystone — Project ID below is optional and auto-fills from the token on "Test connection" if left blank.</p>
+    <div class="field">
+      <label class="f" for="{{ id_prefix }}-password">Password</label>
+      <input id="{{ id_prefix }}-password" type="password" name="password" placeholder="{{ '(unchanged)' if cfg and cfg.password else '' }}" autocomplete="new-password">
+    </div>
+
+    <div class="field">
+      <label class="f" for="{{ id_prefix }}-user-domain">User Domain</label>
+      <input id="{{ id_prefix }}-user-domain" type="text" name="user_domain" value="{{ cfg.user_domain if cfg else 'Default' }}">
+    </div>
+  </div>
+
+  <div class="auth-fields" data-method="application_credential"{{ '' if method == 'application_credential' else ' hidden' }}>
+    <div class="field">
+      <label class="f" for="{{ id_prefix }}-app-cred-id">Application Credential ID</label>
+      <input id="{{ id_prefix }}-app-cred-id" type="text" name="app_cred_id" value="{{ cfg.app_cred_id if cfg else '' }}">
+    </div>
+
+    <div class="field">
+      <label class="f" for="{{ id_prefix }}-app-cred-secret">Application Credential Secret</label>
+      <input id="{{ id_prefix }}-app-cred-secret" type="password" name="app_cred_secret" placeholder="{{ '(unchanged)' if cfg and cfg.app_cred_secret else '' }}" autocomplete="new-password">
+    </div>
+
+    <p class="muted small field-help">Application credentials are already scoped to a project by Keystone. Project ID below is optional and auto-fills from the token on "Test connection" if left blank.</p>
   </div>
 
   <div class="field-row">
-    <div>
-      <label>Project Name <span class="muted">(password auth, if Project ID blank)</span></label>
-      <input type="text" name="project_name" value="{{ cfg.project_name if cfg else '' }}">
+    <div class="field">
+      <label class="f" for="{{ id_prefix }}-project-name">Project Name <span class="muted small">(password auth, if Project ID blank)</span></label>
+      <input id="{{ id_prefix }}-project-name" type="text" name="project_name" value="{{ cfg.project_name if cfg else '' }}">
     </div>
-    <div>
-      <label>Project ID</label>
-      <input type="text" name="project_id" value="{{ cfg.project_id if cfg else '' }}">
+    <div class="field">
+      <label class="f" for="{{ id_prefix }}-project-id">Project ID</label>
+      <input id="{{ id_prefix }}-project-id" type="text" name="project_id" value="{{ cfg.project_id if cfg else '' }}">
     </div>
   </div>
 
   <div class="field-row">
-    <div>
-      <label>Project Domain</label>
-      <input type="text" name="project_domain" value="{{ cfg.project_domain if cfg else 'Default' }}">
+    <div class="field">
+      <label class="f" for="{{ id_prefix }}-project-domain">Project Domain</label>
+      <input id="{{ id_prefix }}-project-domain" type="text" name="project_domain" value="{{ cfg.project_domain if cfg else 'Default' }}">
     </div>
-    <div>
-      <label>Region</label>
-      <input type="text" name="region" value="{{ cfg.region if cfg else 'RegionOne' }}">
+    <div class="field">
+      <label class="f" for="{{ id_prefix }}-region">Region</label>
+      <input id="{{ id_prefix }}-region" type="text" name="region" value="{{ cfg.region if cfg else 'RegionOne' }}">
     </div>
   </div>
 
-  <label class="checkbox-label">
-    <input type="checkbox" name="verify_ssl" {{ 'checked' if (cfg.verify_ssl if cfg else True) else '' }}>
+  <label class="checkbox-label" for="{{ id_prefix }}-verify-ssl">
+    <input id="{{ id_prefix }}-verify-ssl" type="checkbox" name="verify_ssl" {{ 'checked' if (cfg.verify_ssl if cfg else True) else '' }}>
     Verify SSL certificates
   </label>
 {% endmacro %}
@@ -81,7 +98,8 @@
   </div>
 </div>
 
-{% if session.get('role') == 'admin' %}<details class="cluster-item cluster-item-new" id="cluster-new">
+{% if session.get('role') == 'admin' %}
+<details class="cluster-item cluster-item-new" id="cluster-new">
   <summary class="cluster-summary">
     <span class="cluster-add-icon" aria-hidden="true">+</span>
     <span class="cluster-summary-main">
@@ -90,15 +108,20 @@
   </summary>
   <form method="post" action="{{ url_for('clusters.create_cluster') }}" class="cluster-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    {{ cluster_fields(None) }}
+    {{ cluster_fields(None, 'cluster-new') }}
     <div class="settings-actions">
       <button type="submit" class="btn btn-primary">Add Cluster</button>
     </div>
   </form>
-</details>{% endif %}
+</details>
+{% endif %}
 
 {% if not clusters %}
-<p class="muted empty-state">No clusters yet — click "Add New Cluster" above to register the first one.</p>
+  {% if session.get('role') == 'admin' %}
+    {{ ui.empty_state('No clusters yet. Use "Add New Cluster" above to register the first one.') }}
+  {% else %}
+    {{ ui.empty_state('No clusters registered yet. Ask an administrator to register an OpenStack cluster.') }}
+  {% endif %}
 {% else %}
 <ul class="cluster-list">
   {% for c in clusters %}
@@ -113,19 +136,23 @@
         </span>
         <span class="cluster-summary-meta">
           {% if tr %}
-            <span class="badge {{ 'badge-available' if tr.ok else 'badge-error' }}">{{ 'ONLINE (' ~ tr.latency_ms ~ 'ms)' if tr.ok else 'FAILED' }}</span>
+            {% if tr.ok %}
+              {{ ui.status('ONLINE (' ~ tr.latency_ms ~ 'ms)', tone='ok', icon='check', pill=True) }}
+            {% else %}
+              {{ ui.status('FAILED', tone='bad', icon='cross', pill=True) }}
+            {% endif %}
           {% else %}
-            <span class="badge badge-type">Untested</span>
+            {{ ui.status('Untested', tone='muted', pill=True) }}
           {% endif %}
-          <span class="badge badge-auth">{{ 'Application Credential' if method == 'application_credential' else 'Username & Password' }}</span>
-          <span class="muted">{{ c.region or 'RegionOne' }}</span>
+          {{ ui.status('Application Credential' if method == 'application_credential' else 'Username & Password', tone='info', pill=True) }}
+          <span class="muted small">{{ c.region or 'RegionOne' }}</span>
         </span>
       </summary>
 
-      <div class="cluster-quick-bar" style="display: flex; justify-content: space-between; align-items: center; padding: 12px 18px; border-bottom: 1px solid var(--border); background: var(--panel-2); flex-wrap: wrap; gap: 10px;">
+      <div class="cluster-quick-bar">
         <div>
           <strong>Connection Health &amp; Discovery</strong>
-          <span class="muted small" style="display: block; margin-top: 2px;">
+          <span class="muted small">
             {% if tr %}
               Last checked: {{ 'ONLINE (' ~ tr.latency_ms ~ 'ms)' if tr.ok else 'FAILED' }}
             {% else %}
@@ -134,32 +161,36 @@
           </span>
         </div>
         {% if session.get('role') in ('admin', 'operator') %}
-        <form method="post" action="{{ url_for('clusters.test_connection', cluster_id=c.id) }}" style="margin: 0;">
+        <form method="post" action="{{ url_for('clusters.test_connection', cluster_id=c.id) }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-          <button type="submit" class="btn btn-secondary" style="padding: 6px 14px; font-size: 0.84rem;">
-            ⚡ Run Test Connection
-          </button>
+          <button type="submit" class="btn btn-secondary btn-xs">Run Test Connection</button>
         </form>
         {% endif %}
       </div>
 
       {% if tr %}
-      <div style="padding: 0 18px;">
+      <div class="cluster-test-wrap">
         <div class="test-result-box {{ 'test-success' if tr.ok else 'test-error' }}">
           <div class="test-result-header">
-            <strong>Connectivity: <span class="badge {{ 'badge-available' if tr.ok else 'badge-error' }}">{{ 'ONLINE (' ~ tr.latency_ms ~ 'ms)' if tr.ok else 'FAILED' }}</span></strong>
+            <strong>Connectivity:
+              {% if tr.ok %}
+                {{ ui.status('ONLINE (' ~ tr.latency_ms ~ 'ms)', tone='ok', icon='check', pill=True) }}
+              {% else %}
+                {{ ui.status('FAILED', tone='bad', icon='cross', pill=True) }}
+              {% endif %}
+            </strong>
             <span class="muted small">{{ 'Keystone ' ~ tr.keystone_latency_ms ~ 'ms · Cinder ' ~ tr.cinder_latency_ms ~ 'ms' if tr.ok else (tr.code or 'Error') }}</span>
           </div>
           {% if tr.ok %}
-          <div class="test-result-grid">
+          <dl class="test-result-grid">
             <div><dt>Project ID</dt><dd><code>{{ tr.project_id }}</code></dd></div>
             <div><dt>Project Name</dt><dd>{{ tr.project_name }}</dd></div>
             <div><dt>Cinder Endpoint</dt><dd><code>{{ tr.cinder_endpoint }}</code></dd></div>
             <div><dt>Region / Auth</dt><dd>{{ tr.region }} ({{ tr.auth_method }})</dd></div>
             {% if tr.catalog_services %}<div><dt>Catalog Services</dt><dd>{{ tr.catalog_services|join(', ') }}</dd></div>{% endif %}
-          </div>
+          </dl>
           {% else %}
-          <div class="task-error" style="margin-top: 6px;">
+          <div class="task-error">
             <p><strong>{{ tr.code or 'openstack_error' }}</strong>: {{ tr.error }}</p>
           </div>
           {% endif %}
@@ -167,27 +198,35 @@
       </div>
       {% endif %}
 
-      {% if session.get('role') == 'admin' %}<form method="post" action="{{ url_for('clusters.update_cluster', cluster_id=c.id) }}" class="cluster-form">
+      {% if session.get('role') == 'admin' %}
+      <form method="post" action="{{ url_for('clusters.update_cluster', cluster_id=c.id) }}" class="cluster-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        {{ cluster_fields(c) }}
+        {{ cluster_fields(c, 'cluster-' ~ c.id) }}
         <div class="settings-actions">
           <button type="submit" class="btn btn-primary">Save</button>
           <button type="submit" formaction="{{ url_for('clusters.test_connection', cluster_id=c.id) }}" class="btn btn-secondary">
             Test connection
           </button>
           <button type="submit" formaction="{{ url_for('clusters.delete_cluster', cluster_id=c.id) }}" class="btn btn-danger"
-                  onclick="return confirm('Delete cluster {{ c.name }}? Past task history referencing it will keep showing its name but can no longer be used for new backups/restores.')">
+                  data-confirm-message="Delete cluster {{ c.name }}? Past task history referencing it will keep showing its name but can no longer be used for new backups/restores.">
             Delete
           </button>
         </div>
-      </form>{% elif session.get('role') == 'operator' %}<div class="cluster-form">
+      </form>
+      {% elif session.get('role') == 'operator' %}
+      <div class="cluster-form">
         <form method="post" action="{{ url_for('clusters.test_connection', cluster_id=c.id) }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <div class="settings-actions">
             <button type="submit" class="btn btn-secondary">Test connection</button>
           </div>
         </form>
-      </div>{% else %}<div class="cluster-form"><p class="muted">Cluster configuration is read-only for your role.</p></div>{% endif %}
+      </div>
+      {% else %}
+      <div class="cluster-form">
+        <p class="muted">Cluster configuration is read-only for your role.</p>
+      </div>
+      {% endif %}
     </details>
   </li>
   {% endfor %}
@@ -199,13 +238,12 @@
   function opsDrasToggleAuth(radio) {
     const form = radio.closest("form");
     form.querySelectorAll(".auth-fields").forEach((el) => {
-      el.style.display = (el.dataset.method === radio.value) ? "" : "none";
+      el.hidden = el.dataset.method !== radio.value;
     });
   }
 
   // Auto-expand the relevant <details> row after a redirect back to
-  // #cluster-<id> (e.g. after Save/Test/Add), regardless of whether the
-  // browser's native fragment-in-<details> auto-open behavior kicks in.
+  // #cluster-<id> (e.g. after Save/Test/Add).
   if (location.hash) {
     const target = document.querySelector(location.hash);
     if (target && target.tagName === "DETAILS") target.open = true;
