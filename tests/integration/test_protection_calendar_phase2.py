@@ -200,3 +200,55 @@ def test_protection_nojs_preserves_calendar_filter_and_pagination_state(openstac
     assert "recovery_q=target-db" in loc
     assert f"recovery_cluster_id={src}" in loc
     assert f"select={t_day}" in loc
+
+
+@patch("app.routes.protection.OpenStackClient")
+def test_restore_rejection_with_empty_recovery_q_preserves_page_two(openstack_client, app, client):
+    _login(client)
+    with app.app_context():
+        src = _create_cluster("east-prod")
+        dst = _create_cluster("west-dr")
+        oldest_id = None
+        for i in range(12):
+            tid, _ = db.create_task(
+                task_type="backup",
+                volume_id=f"vol-p2-{i:02d}",
+                volume_name=f"vol-p2-{i:02d}",
+                source_cluster_id=src,
+                created_by="admin",
+            )
+            dt = datetime(2026, 12, 1 + i, 9, 0)
+            set_task_fields(
+                tid,
+                status="succeeded",
+                stage="succeeded",
+                source_backup_id=f"bkp-p2-{i:02d}",
+                finished_at=dt,
+                updated_at=dt,
+            )
+            if i == 0:
+                oldest_id = tid
+
+    openstack_client.return_value.get_backup.return_value = {"status": "available", "size": 80}
+    page2_url = f"/protection?tab=restore&recovery_page=2&select={oldest_id}"
+    page2_html = client.get(page2_url).data.decode()
+    assert 'name="recovery_q" value=""' in page2_html
+
+    token = csrf_token(client, page2_url)
+    post_resp = client.post(
+        f"/backups/{oldest_id}/restore",
+        data={
+            "csrf_token": token,
+            "dest_cluster_id": str(dst),
+            "target_mode": "existing",
+            "dest_volume_id": "",
+            "recovery_q": "",
+            "recovery_page": "2",
+        },
+        follow_redirects=False,
+    )
+    assert post_resp.status_code == 302
+    loc = post_resp.headers["Location"]
+    assert "recovery_page=2" in loc
+    assert "recovery_q=" not in loc
+    assert f"select={oldest_id}" in loc

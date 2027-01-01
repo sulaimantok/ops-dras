@@ -2,8 +2,10 @@ from datetime import datetime, timezone
 import time
 
 from flask import Blueprint, current_app, flash, g, jsonify, redirect, render_template, request, session, url_for
+from sqlalchemy import and_, case, func, or_, select
 
 from app import db
+from app.db.schema import tasks as tasks_table
 from app.formatting import format_duration
 from app.security.auth import login_required, roles_required
 from app.services.openstack import OpenStackClient, OpenStackError, parse_size_gib
@@ -46,9 +48,10 @@ _PROGRESS_STAGE_LABELS = {
 
 def _restore_return_params(backup_id=None):
     params = {"tab": "restore"}
-    recovery_q = (request.form.get("recovery_q") or "").strip()
-    if recovery_q:
-        params["recovery_q"] = recovery_q
+    if "recovery_q" in request.form:
+        recovery_q = (request.form.get("recovery_q") or "").strip()
+        if recovery_q:
+            params["recovery_q"] = recovery_q
     elif backup_id:
         params["recovery_q"] = backup_id
     recovery_cluster_id = request.form.get("recovery_cluster_id", type=int)
@@ -151,6 +154,7 @@ def _build_tasks_context():
         result = ""
     search = request.args.get("q", "").strip()
     page = max(1, request.args.get("page", 1, type=int))
+    selected_task_id = request.args.get("task", type=int)
 
     only_unverified = False
     progress_status = ""
@@ -187,6 +191,63 @@ def _build_tasks_context():
     finished_tasks = []
     finished_total = counts["finished"]
     finished_pages = 1
+    missing_selected_task_id = None
+
+    def _locate_task_page(bucket, target_id, task_type_filter=None, search_filter=None,
+                          status_filter=None, only_unverified_flag=False):
+        if target_id is None:
+            return None
+        target = db.get_task(target_id)
+        if not target:
+            return None
+        if task_type_filter and target.get("task_type") != task_type_filter:
+            return None
+
+        if bucket == "attention":
+            if target.get("status") != "failed":
+                return None
+            if only_unverified_flag and target.get("stage") != "unverified":
+                return None
+            target_prio = 0 if target.get("stage") == "unverified" else 1
+            prio_expr = case((tasks_table.c.stage == "unverified", 0), else_=1)
+
+            def _apply_filters(q):
+                return db._apply_attention_filters(
+                    q,
+                    task_type=task_type_filter,
+                    search=search_filter,
+                    only_unverified=only_unverified_flag,
+                )
+        else:
+            if target.get("status") not in ("queued", "running"):
+                return None
+            if status_filter in ("queued", "running") and target.get("status") != status_filter:
+                return None
+            target_prio = 0 if target.get("status") == "running" else 1
+            prio_expr = case((tasks_table.c.status == "running", 0), else_=1)
+
+            def _apply_filters(q):
+                return db._apply_progress_filters(
+                    q,
+                    status=status_filter,
+                    task_type=task_type_filter,
+                    search=search_filter,
+                )
+
+        before_cond = or_(
+            prio_expr < target_prio,
+            and_(prio_expr == target_prio, tasks_table.c.id > target_id),
+        )
+        with db.db_cursor() as conn:
+            in_bucket = conn.execute(
+                _apply_filters(select(tasks_table.c.id).select_from(tasks_table)).where(tasks_table.c.id == target_id)
+            ).first()
+            if not in_bucket:
+                return None
+            rank = conn.execute(
+                _apply_filters(select(func.count()).select_from(tasks_table)).where(before_cond)
+            ).scalar_one()
+        return (int(rank) // per_page) + 1
 
     if active_tab == "overview":
         attention_tasks = [_enrich_task_view(t) for t in db.list_attention_tasks(limit=5)]
@@ -212,6 +273,18 @@ def _build_tasks_context():
             only_unverified=only_unverified,
         )
         attention_pages = max(1, (attention_total + per_page - 1) // per_page)
+        if selected_task_id is not None:
+            resolved_page = _locate_task_page(
+                "attention",
+                selected_task_id,
+                task_type_filter=task_type or None,
+                search_filter=search or None,
+                only_unverified_flag=only_unverified,
+            )
+            if resolved_page is not None:
+                page = resolved_page
+            else:
+                missing_selected_task_id = selected_task_id
         page = min(page, attention_pages)
         attention_tasks = [
             _enrich_task_view(t)
@@ -223,6 +296,9 @@ def _build_tasks_context():
                 only_unverified=only_unverified,
             )
         ]
+        if selected_task_id is not None and missing_selected_task_id is None:
+            if not any(t["id"] == selected_task_id for t in attention_tasks):
+                missing_selected_task_id = selected_task_id
     elif active_tab == "in_progress":
         progress_total = db.count_in_progress_tasks(
             status=progress_status or None,
@@ -230,6 +306,18 @@ def _build_tasks_context():
             search=search or None,
         )
         progress_pages = max(1, (progress_total + per_page - 1) // per_page)
+        if selected_task_id is not None:
+            resolved_page = _locate_task_page(
+                "in_progress",
+                selected_task_id,
+                task_type_filter=task_type or None,
+                search_filter=search or None,
+                status_filter=progress_status or None,
+            )
+            if resolved_page is not None:
+                page = resolved_page
+            else:
+                missing_selected_task_id = selected_task_id
         page = min(page, progress_pages)
         progress_tasks = [
             _enrich_task_view(t)
@@ -241,6 +329,9 @@ def _build_tasks_context():
                 search=search or None,
             )
         ]
+        if selected_task_id is not None and missing_selected_task_id is None:
+            if not any(t["id"] == selected_task_id for t in progress_tasks):
+                missing_selected_task_id = selected_task_id
     else:
         finished_total = db.count_finished_tasks(
             task_type=task_type or None,
@@ -273,6 +364,8 @@ def _build_tasks_context():
         "finished_total": finished_total,
         "finished_pages": finished_pages,
         "page": page,
+        "selected_task_id": selected_task_id,
+        "missing_selected_task_id": missing_selected_task_id,
         "filters": {
             "q": search,
             "type": task_type,
@@ -339,7 +432,6 @@ def restore_backup(task_id):
     # Blank/omitted means "create a new volume" (Cinder's default restore
     # behavior); a value here means "restore into this existing volume".
     dest_volume_name = None
-    size_unverified = False
     if dest_volume_id:
         confirm_overwrite_volume_id = request.form.get("confirm_overwrite_volume_id") or ""
         if confirm_overwrite_volume_id != dest_volume_id:
@@ -362,8 +454,16 @@ def restore_backup(task_id):
         dest_volume_name = raw_vol_name or dest_volume_id
 
         dest_size = parse_size_gib(volume)
+        if dest_size is None:
+            flash(
+                "Overwrite blocked: destination volume capacity is unknown and could not be verified. "
+                "Select a volume with known capacity or restore to a new volume.",
+                "error",
+            )
+            return _restore_reject_redirect(task_id, source_backup_id)
+
         source_size = None
-        if dest_size is not None and source_task.get("source_cluster_id"):
+        if source_task.get("source_cluster_id"):
             source_cluster = db.get_cluster(source_task["source_cluster_id"])
             if source_cluster:
                 recovery_timeout = max(0.1, float(current_app.config.get("RECOVERY_CHECK_TIMEOUT", 5)))
@@ -383,14 +483,21 @@ def restore_backup(task_id):
                         exc,
                     )
 
-        if source_size is not None and dest_size is not None and dest_size < source_size:
+        if source_size is None:
+            flash(
+                "Overwrite blocked: source backup capacity is unknown and could not be verified. "
+                "Restore to a new volume instead.",
+                "error",
+            )
+            return _restore_reject_redirect(task_id, source_backup_id)
+
+        if dest_size < source_size:
             flash(
                 f"Destination volume is too small ({dest_size} GiB) for this {source_size} GiB backup. "
                 f"Select a volume of at least {source_size} GiB or restore to a new volume.",
                 "error",
             )
             return _restore_reject_redirect(task_id, source_backup_id)
-        size_unverified = source_size is None or dest_size is None
 
     confirmed_retry_task_id = request.form.get("confirmed_retry_task_id", type=int)
     restore_task_id, created = db.create_task(
@@ -412,12 +519,6 @@ def restore_backup(task_id):
     )
     if created:
         flash(f"Restore to {dest_cluster['name']} queued (task #{restore_task_id})", "success")
-        if dest_volume_id and size_unverified:
-            flash(
-                "Backup or destination volume size was unknown and could not be verified; "
-                "confirm capacity in OpenStack.",
-                "warning",
-            )
     else:
         existing = db.get_task(restore_task_id)
         if existing and existing["stage"] == "unverified":

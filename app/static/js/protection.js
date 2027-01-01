@@ -1,4 +1,4 @@
-// Protection page interactions: Back up volume filter and Restore plan panel.
+// Protection page interactions: Back up volume filter and Restore Workflow panel.
 // All dynamic DOM nodes are built with createElement/textContent to avoid XSS.
 (function () {
   const volumeFilter = document.getElementById("volume-filter");
@@ -19,9 +19,6 @@
   const form = document.getElementById("restore-plan-form");
   if (!form) return;
 
-  const planVolName = document.getElementById("plan-vol-name");
-  const planVolMeta = document.getElementById("plan-vol-meta");
-  const planUnverifiedNote = document.getElementById("plan-unverified-note");
   const destClusterSelect = document.getElementById("plan-dest-cluster");
   const radioNew = document.getElementById("plan-target-new");
   const radioExisting = document.getElementById("plan-target-existing");
@@ -30,17 +27,30 @@
   const existingError = document.getElementById("plan-existing-error");
   const existingPicker = document.getElementById("plan-existing-picker");
   const destVolumeSelect = document.getElementById("plan-dest-volume");
-  const hiddenVolumesNote = document.getElementById("plan-hidden-note");
+  const blockedNote = document.getElementById("plan-hidden-note");
   const unknownSizeNote = document.getElementById("plan-size-warning");
+  const preflightSection = document.getElementById("plan-preflight-section");
+  const preflightCards = document.getElementById("plan-preflight-cards");
+  const blockedBanner = document.getElementById("plan-blocked-banner");
   const overwriteBox = document.getElementById("plan-overwrite-box");
   const overwriteHeading = document.getElementById("plan-overwrite-heading");
+  const overwriteName = document.getElementById("plan-overwrite-name");
   const overwriteSize = document.getElementById("plan-overwrite-size");
   const overwriteId = document.getElementById("plan-overwrite-id");
+  const overwriteStatus = document.getElementById("plan-overwrite-status");
   const overwriteLastBackup = document.getElementById("plan-overwrite-last-backup");
+  const copyBtn = document.getElementById("plan-copy-target-id");
+  const copyStatus = document.getElementById("plan-copy-status");
   const confirmLabel = document.getElementById("plan-confirm-label");
   const confirmInput = document.getElementById("plan-confirm-input");
   const resetBtn = document.getElementById("plan-reset-btn");
   const submitBtn = document.getElementById("plan-submit-btn");
+
+  const summaryRoute = document.getElementById("summary-route");
+  const summaryMode = document.getElementById("summary-mode");
+  const summaryTarget = document.getElementById("summary-target");
+  const summaryGuard = document.getElementById("summary-guard");
+  const summaryCallout = document.getElementById("summary-callout");
 
   let confirmVolumeIdInput = document.getElementById("plan-confirm-volume-id");
   if (!confirmVolumeIdInput) {
@@ -51,17 +61,15 @@
     confirmVolumeIdInput.value = "";
     form.prepend(confirmVolumeIdInput);
   }
-  // When progressive-enhancing a No-JS existing-volume page, keep server submission bound
-  // to the hidden volume ID input while the visible input accepts the volume name or ID.
   if (confirmInput && confirmInput.name === "confirm_overwrite_volume_id") {
     confirmInput.removeAttribute("name");
   }
 
-  const singleCluster = form.dataset.singleCluster === "true";
+  const sourceClusterName = form.dataset.sourceCluster || "unknown";
   let selectedSourceSize = parsePositiveInt(form.dataset.sourceSize);
   let volumeFetchSeq = 0;
   let volumeAbortController = null;
-  let loadedEligible = [];
+  let loadedVolumes = [];
   let nameCounts = {};
   let expectedConfirm = "";
   let currentTargetVolume = null;
@@ -82,13 +90,46 @@
 
   function selectedClusterName() {
     const opt = destClusterSelect && destClusterSelect.selectedOptions[0];
-    return opt ? opt.textContent.trim() : "selected cluster";
+    return opt && opt.value ? opt.textContent.trim() : "";
   }
 
   function clearConfirmation() {
     if (confirmInput) confirmInput.value = "";
     if (confirmVolumeIdInput) confirmVolumeIdInput.value = "";
     expectedConfirm = "";
+  }
+
+  function hideCopyStatus() {
+    if (copyStatus) {
+      copyStatus.hidden = true;
+      copyStatus.textContent = "";
+      copyStatus.classList.remove("is-error", "is-ok");
+    }
+  }
+
+  function setGuardStatus(label, tone) {
+    if (!summaryGuard) return;
+    clearEl(summaryGuard);
+    const span = document.createElement("span");
+    const toneClass = { ok: "ok", wait: "wait", bad: "bad-t" }[tone] || "off";
+    span.className = `st ${toneClass}`;
+    span.textContent = label;
+    summaryGuard.appendChild(span);
+  }
+
+  function setCallout(message, tone) {
+    if (!summaryCallout) return;
+    summaryCallout.textContent = message;
+    summaryCallout.className = `rw-callout is-${tone || "ok"}`;
+  }
+
+  function updateSummaryBase(modeText, targetText) {
+    const destName = selectedClusterName();
+    if (summaryRoute) {
+      summaryRoute.textContent = `${sourceClusterName} to ${destName || "Select cluster"}`;
+    }
+    if (summaryMode) summaryMode.textContent = modeText;
+    if (summaryTarget) summaryTarget.textContent = targetText;
   }
 
   function abortPendingFetch() {
@@ -99,15 +140,163 @@
     }
   }
 
+  function evaluateVolume(v) {
+    const size = parsePositiveInt(v.size);
+    const displayName = v.name || v.id || "(unnamed)";
+    const status = v.status || "unknown";
+    const statusBlocked = status !== "available";
+
+    let capacityState = "ok";
+    let capacityTitle = "";
+    let capacityDetail = "";
+
+    if (size === null) {
+      capacityState = "unknown_dest";
+      capacityTitle = "Capacity check blocked: target size unknown";
+      capacityDetail = `${displayName} does not report a known size in OpenStack. Overwriting is blocked until capacity can be verified. Restore to a new volume instead.`;
+    } else if (selectedSourceSize === null) {
+      capacityState = "unknown_source";
+      capacityTitle = "Capacity check blocked: source size unknown";
+      capacityDetail = "Source backup size could not be verified. Overwriting is blocked until both capacities are known. Restore to a new volume instead.";
+    } else if (size < selectedSourceSize) {
+      capacityState = "too_small";
+      capacityTitle = `Capacity check blocked (${formatGib(size)} < ${formatGib(selectedSourceSize)})`;
+      capacityDetail = `${displayName} (${formatGib(size)}) is smaller than this ${formatGib(selectedSourceSize)} backup. Select a volume of at least ${formatGib(selectedSourceSize)} or restore to a new volume.`;
+    } else {
+      capacityState = "ok";
+      capacityTitle = `Capacity check passed (${formatGib(size)} >= ${formatGib(selectedSourceSize)})`;
+      capacityDetail = `${displayName} can accommodate this ${formatGib(selectedSourceSize)} backup.`;
+    }
+
+    const blockedReasons = [];
+    const optionTags = [];
+    if (statusBlocked) {
+      blockedReasons.push(`${status} (must be available)`);
+      optionTags.push(status);
+    }
+    if (capacityState === "unknown_dest") {
+      blockedReasons.push("Size unknown");
+      optionTags.push("Size unknown");
+    } else if (capacityState === "unknown_source") {
+      blockedReasons.push("Source size unknown");
+      optionTags.push("Source size unknown");
+    } else if (capacityState === "too_small") {
+      blockedReasons.push(`${formatGib(size)} < ${formatGib(selectedSourceSize)}`);
+      optionTags.push(`${formatGib(size)} < ${formatGib(selectedSourceSize)}`);
+    }
+
+    const isBlocked = blockedReasons.length > 0;
+    const sizeLabel = size !== null ? formatGib(size) : "Size unknown";
+    const optionLabel = isBlocked
+      ? `${displayName} · ${optionTags.join(" · ")} (blocked)`
+      : `${displayName} · Available · ${sizeLabel}`;
+
+    return {
+      id: v.id,
+      name: displayName,
+      raw_name: (v.raw_name || "").trim(),
+      size,
+      status,
+      statusBlocked,
+      capacityState,
+      capacityTitle,
+      capacityDetail,
+      isBlocked,
+      blockedReasons,
+      optionLabel,
+      last_backup_at: v.last_backup_at || null,
+      last_backup_type: v.last_backup_type || null,
+    };
+  }
+
+  function buildPreflightCard(title, detail, tone) {
+    const card = document.createElement("div");
+    card.className = `rw-check is-${tone}`;
+    const strong = document.createElement("strong");
+    strong.textContent = title;
+    const p = document.createElement("p");
+    p.className = "small";
+    p.textContent = detail;
+    card.append(strong, p);
+    return card;
+  }
+
+  function renderPreflight(volume) {
+    if (!preflightSection || !preflightCards || !blockedBanner) return;
+    clearEl(preflightCards);
+    clearEl(blockedBanner);
+    if (!volume) {
+      preflightSection.hidden = true;
+      blockedBanner.hidden = true;
+      return;
+    }
+
+    const clusterName = selectedClusterName() || "selected cluster";
+    const statusTone = volume.statusBlocked ? "bad" : "ok";
+    const statusTitle = volume.statusBlocked
+      ? `Target status blocked: ${volume.status}`
+      : "Target status: Available";
+    const statusDetail = volume.statusBlocked
+      ? `${volume.name} is currently ${volume.status} on ${clusterName}. Only available volumes can be overwritten.`
+      : `${volume.name} on ${clusterName} is available for overwrite validation.`;
+
+    const capTone = volume.capacityState === "ok"
+      ? "ok"
+      : (volume.capacityState === "unknown_dest" || volume.capacityState === "unknown_source" ? "warn" : "bad");
+
+    preflightCards.append(
+      buildPreflightCard(statusTitle, statusDetail, statusTone),
+      buildPreflightCard(volume.capacityTitle, volume.capacityDetail, capTone)
+    );
+    preflightSection.hidden = false;
+
+    if (volume.isBlocked) {
+      const notice = document.createElement("div");
+      notice.className = "notice notice-error";
+      notice.setAttribute("role", "alert");
+      notice.setAttribute("aria-live", "assertive");
+      const body = document.createElement("div");
+      body.className = "notice-body";
+      const p = document.createElement("p");
+      p.textContent = `Overwrite blocked for ${volume.name}: ${volume.blockedReasons.join("; ")}. Choose an eligible available target with verified capacity or switch to "Create a new volume".`;
+      body.appendChild(p);
+      notice.appendChild(body);
+      blockedBanner.appendChild(notice);
+      blockedBanner.hidden = false;
+    } else {
+      blockedBanner.hidden = true;
+    }
+  }
+
   function setSubmitNew() {
     if (!submitBtn) return;
+    const hasCluster = Boolean(destClusterSelect && destClusterSelect.value);
     submitBtn.className = "btn btn-primary btn-submit";
     submitBtn.textContent = "Restore to a new volume";
-    submitBtn.disabled = !(destClusterSelect && destClusterSelect.value);
+    submitBtn.disabled = !hasCluster;
+    updateSummaryBase("New volume", "New volume");
+    if (hasCluster) {
+      setGuardStatus("Ready", "ok");
+      setCallout("New volume restore leaves all existing volumes untouched.", "ok");
+    } else {
+      setGuardStatus("Cluster required", "wait");
+      setCallout("Select a destination cluster before queueing a restore.", "warn");
+    }
   }
 
   function setSubmitOverwrite(volume) {
     if (!submitBtn) return;
+    if (volume.isBlocked) {
+      submitBtn.className = "btn btn-danger btn-submit";
+      submitBtn.textContent = "Overwrite blocked";
+      submitBtn.disabled = true;
+      if (confirmVolumeIdInput) confirmVolumeIdInput.value = "";
+      updateSummaryBase("Overwrite existing", volume.name);
+      setGuardStatus("Blocked", "bad");
+      setCallout(`Overwrite is blocked: ${volume.blockedReasons.join("; ")}.`, "bad");
+      return;
+    }
+
     submitBtn.className = "btn btn-danger btn-submit";
     submitBtn.textContent = `Overwrite ${volume.name}`;
     const matched = Boolean(confirmInput && expectedConfirm && confirmInput.value === expectedConfirm);
@@ -115,6 +304,14 @@
       confirmVolumeIdInput.value = matched ? volume.id : "";
     }
     submitBtn.disabled = !matched;
+    updateSummaryBase("Overwrite existing", volume.name);
+    if (matched) {
+      setGuardStatus("Verified", "ok");
+      setCallout(`Confirmation matches ${volume.name}. Ready to queue overwrite restore.`, "ok");
+    } else {
+      setGuardStatus("Action required", "wait");
+      setCallout(`Type ${expectedConfirm} exactly to verify overwrite before submitting.`, "warn");
+    }
   }
 
   function resetToNewVolume() {
@@ -139,15 +336,18 @@
       destVolumeSelect.appendChild(opt);
       destVolumeSelect.disabled = true;
     }
-    if (hiddenVolumesNote) {
-      hiddenVolumesNote.hidden = true;
-      hiddenVolumesNote.textContent = "";
+    if (blockedNote) {
+      blockedNote.hidden = true;
+      blockedNote.textContent = "";
     }
     if (unknownSizeNote) {
       unknownSizeNote.hidden = true;
       unknownSizeNote.textContent = "";
     }
+    renderPreflight(null);
     if (overwriteBox) overwriteBox.hidden = true;
+    if (confirmInput) confirmInput.required = false;
+    hideCopyStatus();
     currentTargetVolume = null;
     clearConfirmation();
     setSubmitNew();
@@ -157,6 +357,7 @@
     if (existingStatus) existingStatus.hidden = true;
     if (existingPicker) existingPicker.hidden = true;
     if (overwriteBox) overwriteBox.hidden = true;
+    renderPreflight(null);
     if (destVolumeSelect) {
       clearEl(destVolumeSelect);
       destVolumeSelect.disabled = true;
@@ -168,6 +369,10 @@
       submitBtn.textContent = "Choose an existing volume";
       submitBtn.disabled = true;
     }
+    updateSummaryBase("Overwrite existing", "Unavailable");
+    setGuardStatus("Error", "bad");
+    setCallout(`Could not load volumes from ${clusterName}. Retry or switch to "Create a new volume".`, "bad");
+
     if (!existingError) return;
     clearEl(existingError);
 
@@ -188,7 +393,7 @@
 
     const pHint = document.createElement("p");
     pHint.className = "muted small";
-    pHint.textContent = "Retry loading volumes or switch back to \"A new volume\".";
+    pHint.textContent = "Retry loading volumes or switch back to \"Create a new volume\".";
     body.appendChild(pHint);
 
     if (detail) {
@@ -219,25 +424,41 @@
   function renderOverwriteBox(volume) {
     currentTargetVolume = volume;
     clearConfirmation();
+    hideCopyStatus();
+    renderPreflight(volume);
+
     if (!volume) {
       if (overwriteBox) overwriteBox.hidden = true;
       if (confirmInput) confirmInput.required = false;
       if (submitBtn) {
         submitBtn.className = "btn btn-danger btn-submit";
-        submitBtn.textContent = loadedEligible.length === 0 ? "No eligible volume" : "Select a volume to overwrite";
+        submitBtn.textContent = loadedVolumes.length === 0 ? "No volumes found" : "Select a volume to inspect";
         submitBtn.disabled = true;
       }
+      updateSummaryBase("Overwrite existing", "Select target");
+      setGuardStatus("Target required", "wait");
+      setCallout("Choose a destination volume to run status and capacity preflight checks.", "warn");
       return;
     }
 
-    const clusterName = selectedClusterName();
+    if (volume.isBlocked) {
+      if (overwriteBox) overwriteBox.hidden = true;
+      if (confirmInput) confirmInput.required = false;
+      setSubmitOverwrite(volume);
+      return;
+    }
+
+    const clusterName = selectedClusterName() || "selected cluster";
     if (overwriteHeading) {
       overwriteHeading.textContent = `This erases ${volume.name} on ${clusterName}`;
     }
+    if (overwriteName) {
+      overwriteName.textContent = volume.name;
+    }
     if (overwriteSize) {
-      overwriteSize.textContent = volume.size !== null
-        ? formatGib(volume.size)
-        : "Unknown (could not be checked against backup size)";
+      overwriteSize.textContent = selectedSourceSize !== null
+        ? `${formatGib(volume.size)} (source needs ${formatGib(selectedSourceSize)})`
+        : formatGib(volume.size);
     }
     if (overwriteId) {
       clearEl(overwriteId);
@@ -245,10 +466,16 @@
       code.textContent = volume.id;
       overwriteId.appendChild(code);
     }
+    if (overwriteStatus) {
+      overwriteStatus.textContent = volume.status;
+    }
     if (overwriteLastBackup) {
       overwriteLastBackup.textContent = volume.last_backup_at
         ? `${volume.last_backup_at}${volume.last_backup_type ? ` (${volume.last_backup_type})` : ""}`
         : "None found in ops-dras";
+    }
+    if (copyBtn) {
+      copyBtn.dataset.copy = volume.id;
     }
 
     const rawName = (volume.raw_name || "").trim();
@@ -289,38 +516,16 @@
       if (key) nameCounts[key] = (nameCounts[key] || 0) + 1;
     });
 
-    const eligible = [];
-    const hidden = [];
-    volumes.forEach((v) => {
-      const size = parsePositiveInt(v.size);
-      const displayName = v.name || v.id || "(unnamed)";
-      const norm = {
-        id: v.id,
-        name: displayName,
-        raw_name: (v.raw_name || "").trim(),
-        size,
-        status: v.status || "unknown",
-        last_backup_at: v.last_backup_at || null,
-        last_backup_type: v.last_backup_type || null,
-      };
-      if (norm.status !== "available") {
-        hidden.push(`${displayName} is ${norm.status} (must be available)`);
-        return;
-      }
-      if (selectedSourceSize !== null && norm.size !== null && norm.size < selectedSourceSize) {
-        hidden.push(`${displayName} is ${formatGib(norm.size)}, smaller than this ${formatGib(selectedSourceSize)} backup`);
-        return;
-      }
-      eligible.push(norm);
-    });
+    const evaluated = volumes.map(evaluateVolume);
+    const blocked = evaluated.filter((v) => v.isBlocked);
+    loadedVolumes = evaluated;
 
-    loadedEligible = eligible;
     if (destVolumeSelect) {
       clearEl(destVolumeSelect);
-      if (eligible.length === 0) {
+      if (evaluated.length === 0) {
         const opt = document.createElement("option");
         opt.value = "";
-        opt.textContent = "No eligible volumes on this cluster";
+        opt.textContent = "No volumes on this cluster";
         destVolumeSelect.appendChild(opt);
         destVolumeSelect.disabled = true;
       } else {
@@ -329,33 +534,32 @@
         placeholder.textContent = "Select a volume";
         placeholder.selected = true;
         destVolumeSelect.appendChild(placeholder);
-        eligible.forEach((v) => {
+        evaluated.forEach((v) => {
           const opt = document.createElement("option");
           opt.value = v.id;
-          const sizeLabel = v.size !== null ? formatGib(v.size) : "size unknown";
-          opt.textContent = `${v.name} (${sizeLabel})`;
+          opt.textContent = v.optionLabel;
           destVolumeSelect.appendChild(opt);
         });
         destVolumeSelect.disabled = false;
       }
     }
 
-    if (hiddenVolumesNote) {
-      if (hidden.length > 0) {
-        const shown = hidden.slice(0, 3).join("; ");
-        const extra = hidden.length > 3 ? `; and ${hidden.length - 3} more` : "";
-        const noun = hidden.length === 1 ? "volume" : "volumes";
-        hiddenVolumesNote.textContent = `${hidden.length} ${noun} hidden: ${shown}${extra}.`;
-        hiddenVolumesNote.hidden = false;
+    if (blockedNote) {
+      if (blocked.length > 0) {
+        const shown = blocked.slice(0, 4).map((b) => `${b.name} (${b.blockedReasons.join(", ")})`).join("; ");
+        const extra = blocked.length > 4 ? `; and ${blocked.length - 4} more` : "";
+        const noun = blocked.length === 1 ? "target" : "targets";
+        blockedNote.textContent = `${blocked.length} ${noun} blocked: ${shown}${extra}.`;
+        blockedNote.hidden = false;
       } else {
-        hiddenVolumesNote.hidden = true;
-        hiddenVolumesNote.textContent = "";
+        blockedNote.hidden = true;
+        blockedNote.textContent = "";
       }
     }
 
     if (unknownSizeNote) {
       if (selectedSourceSize === null) {
-        unknownSizeNote.textContent = "Source backup size is unknown, so destination volume sizes could not be checked. Confirm capacity in OpenStack.";
+        unknownSizeNote.textContent = "Source backup capacity is unknown. Overwriting any existing volume is blocked; restore to a new volume instead.";
         unknownSizeNote.hidden = false;
       } else {
         unknownSizeNote.hidden = true;
@@ -363,9 +567,9 @@
       }
     }
 
-    const selected = eligible.find((volume) => volume.id === selectedVolumeId);
+    const selected = evaluated.find((volume) => volume.id === selectedVolumeId) || null;
     if (selected && destVolumeSelect) destVolumeSelect.value = selected.id;
-    renderOverwriteBox(selected || null);
+    renderOverwriteBox(selected);
   }
 
   async function loadDestinationVolumes(clusterId, selectedVolumeId) {
@@ -379,7 +583,7 @@
     const seq = volumeFetchSeq;
     const controller = new AbortController();
     volumeAbortController = controller;
-    const clusterName = selectedClusterName();
+    const clusterName = selectedClusterName() || "selected cluster";
 
     if (existingError) {
       existingError.hidden = true;
@@ -387,6 +591,7 @@
     }
     if (existingPicker) existingPicker.hidden = true;
     if (overwriteBox) overwriteBox.hidden = true;
+    renderPreflight(null);
     if (existingStatus) {
       existingStatus.textContent = `Loading volumes from ${clusterName}...`;
       existingStatus.hidden = false;
@@ -396,6 +601,7 @@
       submitBtn.textContent = "Loading volumes...";
       submitBtn.disabled = true;
     }
+    updateSummaryBase("Overwrite existing", "Loading...");
     clearConfirmation();
 
     try {
@@ -432,52 +638,72 @@
     }
   }
 
-  function updateSelectedRow(btn) {
-    document.querySelectorAll(".restore-table tbody tr").forEach((tr) => tr.classList.remove("sel"));
-    document.querySelectorAll(".select-recovery-btn").forEach((b) => {
-      b.setAttribute("aria-pressed", "false");
-      b.textContent = "Restore";
-    });
-    const row = btn.closest("tr");
-    if (row) row.classList.add("sel");
-    btn.setAttribute("aria-pressed", "true");
-    btn.textContent = "Selected";
-
-    if (!row) return;
-    form.action = row.dataset.restoreUrl || form.action;
-    selectedSourceSize = parsePositiveInt(row.dataset.sourceSize);
-    form.dataset.sourceSize = selectedSourceSize !== null ? String(selectedSourceSize) : "";
-
-    if (planVolName) planVolName.textContent = row.dataset.volumeName || "";
-    if (planVolMeta) {
-      const sizePart = selectedSourceSize !== null ? ` · ${formatGib(selectedSourceSize)}` : " · Source size unknown";
-      planVolMeta.textContent = `From ${row.dataset.clusterName || "unknown cluster"}, backed up ${row.dataset.backedUp || ""}${sizePart}`;
+  function selectTargetIdText() {
+    const codeEl = overwriteId && overwriteId.querySelector("code");
+    if (!codeEl || !window.getSelection) return;
+    const range = document.createRange();
+    range.selectNodeContents(codeEl);
+    const sel = window.getSelection();
+    if (sel) {
+      sel.removeAllRanges();
+      sel.addRange(range);
     }
-    if (planUnverifiedNote) {
-      planUnverifiedNote.hidden = row.dataset.liveStatus !== "not_checked";
-    }
-
-    if (row.dataset.taskId && window.history && typeof window.history.replaceState === "function") {
-      const url = new URL(window.location.href);
-      url.searchParams.set("tab", "restore");
-      url.searchParams.set("select", row.dataset.taskId);
-      window.history.replaceState(null, "", url.toString());
-    }
-
-    if (!singleCluster && destClusterSelect) {
-      destClusterSelect.value = "";
-    }
-    resetToNewVolume();
-    if (destClusterSelect) destClusterSelect.focus();
   }
 
-  document.querySelectorAll(".select-recovery-btn").forEach((btn) => {
-    btn.addEventListener("click", (event) => {
-      if (document.getElementById("plan-confirm-retry")) return;
-      event.preventDefault();
-      updateSelectedRow(btn);
+  if (copyBtn) {
+    copyBtn.addEventListener("click", () => {
+      const value = copyBtn.dataset.copy || "";
+      const showCopy = (msg, isError) => {
+        if (!copyStatus) return;
+        copyStatus.hidden = false;
+        copyStatus.textContent = msg;
+        copyStatus.classList.toggle("is-error", Boolean(isError));
+        copyStatus.classList.toggle("is-ok", !isError);
+      };
+      const markOk = () => {
+        const prev = copyBtn.dataset.defaultLabel || copyBtn.textContent;
+        copyBtn.dataset.defaultLabel = prev;
+        copyBtn.textContent = "Copied";
+        showCopy("Target ID copied to clipboard.", false);
+        window.setTimeout(() => {
+          if (copyBtn.isConnected) copyBtn.textContent = prev;
+        }, 1800);
+      };
+      const markFail = () => {
+        showCopy("Copy failed. Select and copy the Target ID manually.", true);
+        selectTargetIdText();
+      };
+      if (!value) {
+        markFail();
+        return;
+      }
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(value).then(markOk).catch(() => {
+          markFail();
+        });
+        return;
+      }
+      const ta = document.createElement("textarea");
+      ta.value = value;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try {
+        ok = document.execCommand("copy");
+      } catch (_err) {
+        ok = false;
+      }
+      ta.remove();
+      if (ok) {
+        markOk();
+      } else {
+        markFail();
+      }
     });
-  });
+  }
 
   if (destClusterSelect) {
     destClusterSelect.addEventListener("change", () => {
@@ -515,7 +741,7 @@
   if (destVolumeSelect) {
     destVolumeSelect.addEventListener("change", () => {
       const chosen = destVolumeSelect.value
-        ? loadedEligible.find((v) => v.id === destVolumeSelect.value) || null
+        ? loadedVolumes.find((v) => v.id === destVolumeSelect.value) || null
         : null;
       renderOverwriteBox(chosen);
     });
@@ -545,6 +771,11 @@
     }
     if (isExisting) {
       const volId = destVolumeSelect ? destVolumeSelect.value : "";
+      if (!currentTargetVolume || currentTargetVolume.isBlocked) {
+        event.preventDefault();
+        if (destVolumeSelect) destVolumeSelect.focus();
+        return;
+      }
       const typedOk = Boolean(confirmInput && expectedConfirm && confirmInput.value === expectedConfirm);
       if (!volId || !typedOk || !confirmVolumeIdInput || confirmVolumeIdInput.value !== volId) {
         event.preventDefault();
