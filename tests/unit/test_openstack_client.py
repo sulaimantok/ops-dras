@@ -56,6 +56,22 @@ def test_create_incremental_backup_sends_incremental_flag(request):
     assert request.call_args.kwargs["json"]["backup"]["incremental"] is True
 
 
+@pytest.mark.parametrize(("status", "error_code"), [(307, "restore_submission_unknown"), (401, "cinder_http")])
+@patch("app.services.openstack.requests.request")
+def test_restore_client_does_not_replay_post(request, status, error_code):
+    request.return_value = Mock(status_code=status, text="")
+    client = OpenStackClient(config())
+    client._token = "token"
+    client._cinder_endpoint = "https://cinder.example/v3/project-id"
+
+    with pytest.raises(OpenStackError) as error:
+        client.restore_backup("backup-1")
+
+    assert error.value.code == error_code
+    request.assert_called_once()
+    assert request.call_args.kwargs["allow_redirects"] is False
+
+
 @patch("app.services.openstack.requests.request")
 @patch("app.services.openstack.requests.post")
 def test_inspect_connection_returns_detailed_metadata(post, request):

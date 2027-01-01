@@ -16,7 +16,7 @@ Added from `v0.2.2` to `v0.2.4`:
 - Mocked `_run_restore` integration tests for same-cluster and cross-cluster restore paths (`tests/integration/test_restore_worker.py`, commit `74e8441`).
 - CI pytest coverage reporting via `pytest-cov` (`.github/workflows/ci.yml`, commit `74e8441`).
 - Apache-2.0 license, third-party notices, and a quick start using published GHCR images.
-- Restore completion tracking (`waiting_restore` stage, destination volume and backup status polling, `RESTORE_POLL_TIMEOUT` default `7200`s counted from `restore_requested_at` with resume grace window `OPENSTACK_TIMEOUT + 3 * BACKUP_POLL_INTERVAL`, max 5 consecutive HTTP `401` retries before `restore_auth_failed`, delayed `restore.succeeded` audit log, `task.unverified` for uncertain outcomes, cancel guard after acceptance, and atomic completion writes). Operational limits: single-worker only (long restores hold the queue up to `RESTORE_POLL_TIMEOUT`), and stop the worker plus finish active restores before `alembic downgrade` below `20261222_04`.
+- Restore completion tracking (`waiting_restore` stage, destination volume and backup status polling, `RESTORE_POLL_TIMEOUT` default `7200`s counted from `restore_requested_at` with resume grace window `OPENSTACK_TIMEOUT + 3 * BACKUP_POLL_INTERVAL`, max 5 consecutive HTTP `401` retries before `restore_auth_failed`, delayed `restore.succeeded` audit log, `task.unverified` for uncertain outcomes, cancel guard after acceptance, and atomic completion writes). At that release: single-worker only (long restores hold the queue up to `RESTORE_POLL_TIMEOUT`), and stop the worker plus finish active restores before `alembic downgrade` below `20261222_04`.
 - Restore safety and Protection reliability: server-enforced overwrite confirmation matching `dest_volume_id` with audit logging, restore actions consolidated on Protection (Tasks links to Protection), database-backed recovery-point search/pagination with escaped LIKE wildcards, per-cluster `RECOVERY_CHECK_TIMEOUT` (default `5`s) without retry loops on unreachable clusters, visible `Not found`/`Not checked`/non-available states, deletion protection for succeeded backup tasks, submit-button guard respecting `defaultPrevented` and `pageshow`, string-safe `bootable` label, and live removal of stale task cancel/delete controls.
 - Protection and Tasks UI redesign (Stages 1 and 2): `DESIGN.md`, contrast-safe CSS tokens and reusable Jinja macros, explicit Protection selection with no auto-pick defaults, `target_mode` validation and real cluster failure reasons, `VOLUME_LIST_TIMEOUT` (default `12`s) with auth capped by `RECOVERY_CHECK_TIMEOUT`, Tasks `Overview`/`Needs attention`/`In progress`/`Finished` tabs with superseded failed backup handling, `Result unknown` cards, `dest_volume_name` migration (`20261224_05`), worker-truthful `<ol>` stages, 4s HTML fragment refresh with visibility pause and session-expiry handling, year-aware `fmt_utc`, active nav marker, and accessible flash live regions.
 
@@ -30,7 +30,7 @@ Solid arrows show functionality that exists today. Dashed arrows show planned Op
 
 | Stage | Target | Focus |
 | --- | :---: | --- |
-| Now | Pre-`v0.3.0` | Real lab restore demo |
+| Now | Pre-`v0.3.0` | Restore worker reliability and a real Cinder backup/restore demo |
 | Automated backups and basics | `v0.3.0` | Backup schedules, retention policies, failure notifications, permanent private CA support, and an HTTPS deployment template |
 | OpenStack MVP | `v0.4.0` | Automatic rebuild of a whole boot-from-volume VM (root and data disks, ports, security groups) and approved, time-limited boot drills |
 | Hardening and polish | Not scheduled | Operator polish and hardening after validation with 3 OpenStack operators |
@@ -39,7 +39,12 @@ Solid arrows show functionality that exists today. Dashed arrows show planned Op
 
 ### Now
 
-- Record a real end-to-end backup and restore demo in a lab environment.
+- Item 305 hardens the restore worker before scheduling work begins. The worker
+  fences Cinder restore submission, recovers abandoned PostgreSQL claims, and
+  keeps the backup queue moving during restore monitoring.
+- Record an end-to-end Cinder backup and restore demo in an isolated OpenStack
+  lab. Use a disposable source volume with known test data, verify the restored
+  volume contents, and record elapsed time and cleanup.
 
 ### v0.3.0: Scheduled Backups, Retention, Alerts, Private CA, and HTTPS
 

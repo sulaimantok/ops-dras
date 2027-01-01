@@ -152,6 +152,7 @@
           <p class="muted">No restorable backups on this page.</p>
         {% endif %}
       {% else %}
+        {% set confirm_retry = request.args.get('confirm_retry')|int %}
         {% set sel_vol_label = selected_candidate.volume_name or selected_candidate.volume_id %}
         {% set sel_backed_up = (selected_candidate.finished_at or selected_candidate.updated_at)|fmt_utc %}
         <div class="plan-from">
@@ -172,6 +173,7 @@
           <form method="get" action="{{ url_for('protection.index') }}" class="plan-group plan-nojs-note">
             <input type="hidden" name="tab" value="restore">
             <input type="hidden" name="select" value="{{ selected_candidate.id }}">
+            {% if confirm_retry %}<input type="hidden" name="confirm_retry" value="{{ confirm_retry }}">{% endif %}
             {% if recovery_filters.q %}<input type="hidden" name="recovery_q" value="{{ recovery_filters.q }}">{% endif %}
             {% if recovery_filters.cluster_id %}<input type="hidden" name="recovery_cluster_id" value="{{ recovery_filters.cluster_id }}">{% endif %}
             {% if recovery_page > 1 %}<input type="hidden" name="recovery_page" value="{{ recovery_page }}">{% endif %}
@@ -188,6 +190,7 @@
           <form method="get" action="{{ url_for('protection.index') }}" class="plan-group plan-nojs-note">
             <input type="hidden" name="tab" value="restore">
             <input type="hidden" name="select" value="{{ selected_candidate.id }}">
+            {% if confirm_retry %}<input type="hidden" name="confirm_retry" value="{{ confirm_retry }}">{% endif %}
             {% if recovery_filters.q %}<input type="hidden" name="recovery_q" value="{{ recovery_filters.q }}">{% endif %}
             {% if recovery_filters.cluster_id %}<input type="hidden" name="recovery_cluster_id" value="{{ recovery_filters.cluster_id }}">{% endif %}
             {% if recovery_page > 1 %}<input type="hidden" name="recovery_page" value="{{ recovery_page }}">{% endif %}
@@ -314,6 +317,12 @@
             >
           </div>
 
+          {% if confirm_retry %}
+            <label class="opt">
+              <input type="checkbox" id="plan-confirm-retry" name="confirmed_retry_task_id" value="{{ confirm_retry }}">
+              <span>I checked OpenStack and want to submit another restore after task #{{ confirm_retry }}.</span>
+            </label>
+          {% endif %}
           <div class="plan-acts">
             {{ ui.button('Clear', variant='secondary', type='button', id='plan-reset-btn') }}
             {% if nojs_overwrite %}

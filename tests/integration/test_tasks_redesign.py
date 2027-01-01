@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, inspect, text, update as sa_update
 
 from app import db
 from app.db.schema import tasks as tasks_table
-from tests.conftest import csrf_token
+from tests.conftest import csrf_token, set_task_fields
 
 
 def _login(client, username="admin", password="test-password"):
@@ -70,7 +70,7 @@ def _add_task(task_type, volume_name, volume_id, src_id, status="succeeded", sta
         updates["restore_requested_at"] = restore_requested_at
     if is_incremental is not None:
         updates["is_incremental"] = is_incremental
-    db.update_task(tid, **updates)
+    set_task_fields(tid, **updates)
     return tid
 
 
@@ -398,7 +398,7 @@ def test_cleared_idempotency_key_new_volume_restore_not_labelled_overwriting(ope
         anon_tid = restores[0]["id"]
         assert restores[0]["dest_volume_name"] == "vol-anon"
         # Simulate a later equivalent restore clearing idempotency_key
-        db.update_task(anon_tid, idempotency_key=None)
+        set_task_fields(anon_tid, idempotency_key=None)
 
     fin_html = client.get("/backups?tab=finished").data.decode()
     assert "overwriting vol-created-old" not in fin_html

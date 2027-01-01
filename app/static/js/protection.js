@@ -207,7 +207,7 @@
     retryBtn.className = "btn btn-secondary";
     retryBtn.textContent = "Try again";
     retryBtn.addEventListener("click", () => {
-      loadDestinationVolumes(clusterId, true);
+      loadDestinationVolumes(clusterId);
     });
 
     notice.appendChild(body);
@@ -275,7 +275,7 @@
     setSubmitOverwrite(volume);
   }
 
-  function applyLoadedVolumes(volumes) {
+  function applyLoadedVolumes(volumes, selectedVolumeId) {
     if (existingStatus) existingStatus.hidden = true;
     if (existingError) {
       existingError.hidden = true;
@@ -363,10 +363,12 @@
       }
     }
 
-    renderOverwriteBox(null);
+    const selected = eligible.find((volume) => volume.id === selectedVolumeId);
+    if (selected && destVolumeSelect) destVolumeSelect.value = selected.id;
+    renderOverwriteBox(selected || null);
   }
 
-  async function loadDestinationVolumes(clusterId) {
+  async function loadDestinationVolumes(clusterId, selectedVolumeId) {
     if (!clusterId) {
       resetToNewVolume();
       return;
@@ -416,7 +418,7 @@
         renderFetchError(clusterId, clusterName, msg, detail);
         return;
       }
-      applyLoadedVolumes(payload);
+      applyLoadedVolumes(payload, selectedVolumeId);
     } catch (err) {
       if (err && err.name === "AbortError") return;
       if (seq !== volumeFetchSeq || !destClusterSelect || destClusterSelect.value !== String(clusterId)) {
@@ -471,6 +473,7 @@
 
   document.querySelectorAll(".select-recovery-btn").forEach((btn) => {
     btn.addEventListener("click", (event) => {
+      if (document.getElementById("plan-confirm-retry")) return;
       event.preventDefault();
       updateSelectedRow(btn);
     });
@@ -555,14 +558,14 @@
 
   window.addEventListener("pageshow", () => {
     if (radioExisting && radioExisting.checked && destClusterSelect && destClusterSelect.value) {
-      loadDestinationVolumes(destClusterSelect.value);
+      loadDestinationVolumes(destClusterSelect.value, destVolumeSelect?.value);
     } else {
       resetToNewVolume();
     }
   });
 
   if (radioExisting && radioExisting.checked && destClusterSelect && destClusterSelect.value) {
-    loadDestinationVolumes(destClusterSelect.value);
+    loadDestinationVolumes(destClusterSelect.value, destVolumeSelect?.value);
   } else {
     setSubmitNew();
   }

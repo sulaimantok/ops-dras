@@ -9,7 +9,7 @@ import pytest
 from app import db
 from app.services.openstack import OpenStackError
 from config import Config
-from tests.conftest import csrf_token
+from tests.conftest import csrf_token, set_task_fields
 
 
 class _FixedClockMeta(type):
@@ -74,7 +74,7 @@ def _create_backup(cluster_id, volume_name, backup_id=None, volume_id=None, stat
         fields["source_backup_id"] = bkp_id
     if finished_at is not None:
         fields["finished_at"] = finished_at
-    db.update_task(task_id, **fields)
+    set_task_fields(task_id, **fields)
     if finished_at is not None:
         from sqlalchemy import update as sa_update
         from app.db.schema import tasks as tasks_table
