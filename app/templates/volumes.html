@@ -1,100 +1,285 @@
 {% extends "base.html" %}
+{% import "macros/ui.html" as ui %}
 {% block title %}Volumes - ops-dras{% endblock %}
+{% macro volume_status_pill(status_val) -%}
+  {%- set s = (status_val or 'unknown')|lower -%}
+  {%- if s == 'available' -%}
+    {{ ui.status(status_val, tone='ok', pill=True) }}
+  {%- elif s == 'in-use' -%}
+    {{ ui.status(status_val, tone='info', pill=True) }}
+  {%- elif 'error' in s -%}
+    {{ ui.status(status_val, tone='bad', pill=True) }}
+  {%- elif s in ('creating', 'running', 'pending', 'queued', 'restoring', 'restoring-backup', 'maintenance', 'reserved', 'attaching', 'detaching', 'backing-up') -%}
+    {{ ui.status(status_val, tone='wait', pill=True) }}
+  {%- else -%}
+    {{ ui.status(status_val or 'unknown', tone='muted', pill=True) }}
+  {%- endif -%}
+{%- endmacro %}
+
 {% block content %}
-<h1>Cinder Volumes</h1>
-<p class="muted">Pick a cluster to browse its volumes. Backing up a volume uses that cluster as the source.</p>
-
-{% if not clusters %}
-  <div class="flash flash-error">No clusters configured yet. Go to <a href="{{ url_for('clusters.list_clusters') }}">Clusters</a> to add one.</div>
-{% else %}
-<form method="get" class="cluster-picker">
-  <label for="cluster_id">Cluster</label>
-  <select name="cluster_id" id="cluster_id" onchange="this.form.submit()">
-    <option value="">Select a cluster&hellip;</option>
-    {% for c in clusters %}
-      <option value="{{ c.id }}" {{ 'selected' if selected_cluster and selected_cluster.id == c.id else '' }}>{{ c.name }}</option>
-    {% endfor %}
-  </select>
-  <noscript><button type="submit" class="btn btn-secondary">Go</button></noscript>
-</form>
-
-{% if error %}
-  <div class="flash flash-error">{{ error }}</div>
-{% elif selected_cluster %}
-  <form method="get" class="filter-bar volume-search-bar" aria-label="Volume search filters">
-    <input type="hidden" name="cluster_id" value="{{ selected_cluster.id }}">
-    <input type="search" name="q" value="{{ search_q }}" placeholder="Search volume name or ID..." aria-label="Search volumes">
-    <button class="btn btn-secondary" type="submit">Filter</button>
-    {% if search_q %}
-      <a class="btn btn-secondary" href="{{ url_for('volumes.list_volumes', cluster_id=selected_cluster.id) }}">Reset</a>
-    {% endif %}
-  </form>
-  <div class="section-count muted small" style="margin-top: 10px;">
-    {{ total_volumes }} volume{{ '' if total_volumes == 1 else 's' }} found
-  </div>
-
-  {% if not volumes %}
-    <p class="muted empty-state" style="margin-top: 20px;">
-      {% if search_q %}
-        No volumes matching "{{ search_q }}" on {{ selected_cluster.name }}.
+<div class="vol-page-head">
+  <div>
+    <h1>Volume Inventory</h1>
+    <p class="muted small">
+      {% if selected_cluster %}
+        {{ selected_cluster.name }} cluster &mdash; live list &middot; Snapshot {{ fetched_utc }}
       {% else %}
-        No volumes found on {{ selected_cluster.name }}.
+        Select a cluster to browse live Cinder volumes and inspect backup coverage for that cluster.
       {% endif %}
     </p>
-  {% else %}
-    <div class="table-scroll" style="margin-top: 14px;">
-    <table class="data-table">
-      <thead>
-        <tr>
-          <th>Name</th>
-          <th>ID</th>
-          <th>Size (GiB)</th>
-          <th>Status</th>
-          <th>Bootable</th>
-          <th></th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for v in volumes %}
-        <tr>
-          <td>{{ v.name or '(unnamed)' }}</td>
-          <td><code title="{{ v.id }}">{{ v.id[:8] }}&hellip;</code></td>
-          <td>{{ v.size }}</td>
-          <td><span class="badge badge-{{ v.status }}">{{ v.status }}</span></td>
-          <td>{{ v.bootable }}</td>
-          <td>{% if session.get('role') in ('admin', 'operator') %}
-            <form method="post" action="{{ url_for('volumes.backup_volume') }}" class="backup-form">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-              <input type="hidden" name="cluster_id" value="{{ selected_cluster.id }}">
-              <input type="hidden" name="volume_id" value="{{ v.id }}">
-              <input type="hidden" name="volume_name" value="{{ v.name or v.id }}">
-              <label class="sr-only" for="backup-mode-{{ v.id }}">Backup type</label>
-              <select name="backup_mode" id="backup-mode-{{ v.id }}" aria-label="Backup type for {{ v.name or v.id }}">
-                <option value="full"{{ ' selected' if default_backup_mode == 'full' else '' }}>Full</option>
-                <option value="incremental"{{ ' selected' if default_backup_mode == 'incremental' else '' }}>Incremental</option>
-                <option value="automatic"{{ ' selected' if default_backup_mode == 'automatic' else '' }}>Automatic</option>
-              </select>
-              <button type="submit" class="btn btn-primary">Backup</button>
-            </form>
-            {% else %}<span class="muted">Read only</span>{% endif %}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    </div>
-
-    {% if total_pages > 1 %}
-    <nav class="pagination" aria-label="Volume pages">
-      {% if page > 1 %}
-        <a class="btn btn-secondary" href="{{ url_for('volumes.list_volumes', cluster_id=selected_cluster.id, q=search_q, page=page-1) }}">Previous</a>
-      {% endif %}
-      <span>Page {{ page }} of {{ total_pages }}</span>
-      {% if page < total_pages %}
-        <a class="btn btn-secondary" href="{{ url_for('volumes.list_volumes', cluster_id=selected_cluster.id, q=search_q, page=page+1) }}">Next</a>
-      {% endif %}
+  </div>
+  {% if selected_cluster and not error %}
+    <nav class="vol-coverage-tabs" aria-label="Backup coverage filter for {{ selected_cluster.name }}">
+      <a
+        href="{{ url_for('volumes.list_volumes', cluster_id=selected_cluster.id, q=search_q or None, coverage='all') }}"
+        class="vol-cov-tab{% if coverage == 'all' %} is-active{% endif %}"
+        {% if coverage == 'all' %}aria-current="true"{% endif %}
+      >All ({{ coverage_counts.all }})</a>
+      <a
+        href="{{ url_for('volumes.list_volumes', cluster_id=selected_cluster.id, q=search_q or None, coverage='with_backup') }}"
+        class="vol-cov-tab{% if coverage == 'with_backup' %} is-active{% endif %}"
+        {% if coverage == 'with_backup' %}aria-current="true"{% endif %}
+      >With backup ({{ coverage_counts.with_backup }})</a>
+      <a
+        href="{{ url_for('volumes.list_volumes', cluster_id=selected_cluster.id, q=search_q or None, coverage='without_backup') }}"
+        class="vol-cov-tab{% if coverage == 'without_backup' %} is-active{% endif %}"
+        {% if coverage == 'without_backup' %}aria-current="true"{% endif %}
+      >Without backup ({{ coverage_counts.without_backup }})</a>
     </nav>
-    {% endif %}
+  {% endif %}
+</div>
+
+{% if not clusters %}
+  {{ ui.notice(body='No clusters configured yet. Go to Clusters to add one.', tone='error', action_label='Open Clusters', action_href=url_for('clusters.list_clusters')) }}
+{% else %}
+  {% if error %}
+    <form method="get" class="cluster-picker">
+      <label for="cluster_id">Cluster</label>
+      <select name="cluster_id" id="cluster_id" onchange="this.form.submit()">
+        <option value="">Select a cluster&hellip;</option>
+        {% for c in clusters %}
+          <option value="{{ c.id }}" {{ 'selected' if selected_cluster and selected_cluster.id == c.id else '' }}>{{ c.name }}</option>
+        {% endfor %}
+      </select>
+      <noscript><button type="submit" class="btn btn-secondary">Go</button></noscript>
+    </form>
+    {{ ui.notice(body=error, tone='error') }}
+  {% elif not selected_cluster %}
+    <div class="panel-card">
+      <form method="get" class="cluster-picker vol-picker-inline">
+        <label for="cluster_id">Cluster</label>
+        <select name="cluster_id" id="cluster_id" onchange="this.form.submit()">
+          <option value="">Select a cluster&hellip;</option>
+          {% for c in clusters %}
+            <option value="{{ c.id }}">{{ c.name }}</option>
+          {% endfor %}
+        </select>
+        <noscript><button type="submit" class="btn btn-secondary">Go</button></noscript>
+      </form>
+      <p class="muted small">Coverage counts are calculated per selected cluster from recorded succeeded backups in ops-dras.</p>
+    </div>
+  {% else %}
+    <div class="vol-layout">
+      <section class="panel-card vol-list-card" aria-label="Volumes on {{ selected_cluster.name }}">
+        <form method="get" class="vol-toolbar" aria-label="Volume search and cluster filters">
+          <div class="field vol-search-field">
+            <label class="f" for="vol-search-q">Search name or Volume ID</label>
+            <input id="vol-search-q" type="search" name="q" value="{{ search_q }}" placeholder="e.g. inventory-db-01">
+          </div>
+          <div class="field vol-cluster-field">
+            <label class="f" for="cluster_id">Cluster</label>
+            <select name="cluster_id" id="cluster_id" onchange="this.form.submit()">
+              {% for c in clusters %}
+                <option value="{{ c.id }}" {{ 'selected' if selected_cluster.id == c.id else '' }}>{{ c.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <input type="hidden" name="coverage" value="{{ coverage }}">
+          <div class="vol-toolbar-actions">
+            <button class="btn btn-secondary" type="submit">Filter</button>
+            {% if search_q or coverage != 'all' %}
+              <a class="btn btn-secondary" href="{{ url_for('volumes.list_volumes', cluster_id=selected_cluster.id) }}">Reset</a>
+            {% endif %}
+          </div>
+        </form>
+
+        <div class="vol-scope-bar">
+          <span class="muted small">
+            {{ total_volumes }} volume{{ '' if total_volumes == 1 else 's' }} shown
+            &middot; Selected cluster: <strong>{{ selected_cluster.name }}</strong>
+          </span>
+        </div>
+
+        {% if not volumes %}
+          {% if search_q or coverage != 'all' %}
+            {{ ui.empty_state('No volumes match the current filters on ' ~ selected_cluster.name ~ '.', action_label='Clear filters', action_href=url_for('volumes.list_volumes', cluster_id=selected_cluster.id)) }}
+          {% else %}
+            {{ ui.empty_state('No volumes found on ' ~ selected_cluster.name ~ '.') }}
+          {% endif %}
+        {% else %}
+          <div class="vol-list-head" aria-hidden="true">
+            <span>Volume</span>
+            <span>Size</span>
+            <span>State</span>
+            <span>Backup record</span>
+            <span>Action</span>
+          </div>
+          <ul class="vol-rows">
+            {% for v in volumes %}
+              {% set vol_name = v.name or '(unnamed)' %}
+              {% set vstats = backup_stats.get(v.id) %}
+              {% set is_selected = drilldown_volume and drilldown_volume.id == v.id %}
+              {% set inspect_href = url_for('volumes.list_volumes', cluster_id=selected_cluster.id, q=search_q or None, coverage=coverage, page=page if page > 1 else None, selected_vol=v.id) %}
+              <li class="vol-row{% if is_selected %} is-selected{% endif %}">
+                <div class="vol-cell vol-cell-name">
+                  <a href="{{ inspect_href }}" class="vol-name-link"{% if is_selected %} aria-current="true"{% endif %}>{{ vol_name }}</a>
+                  <span class="vol-sub muted small">
+                    <code title="{{ v.id }}">{{ v.id[:12] }}&hellip;</code>{% if v.bootable|string|lower == 'true' %} &middot; bootable{% endif %}
+                  </span>
+                </div>
+                <div class="vol-cell vol-cell-size">
+                  <span class="vol-m-label">Size</span>
+                  <span>{{ v.size|fmt_gib or (v.size ~ ' GiB') }}</span>
+                </div>
+                <div class="vol-cell vol-cell-status">
+                  <span class="vol-m-label">State</span>
+                  {{ volume_status_pill(v.status) }}
+                </div>
+                <div class="vol-cell vol-cell-record">
+                  <span class="vol-m-label">Backup record</span>
+                  {% if vstats and vstats.count > 0 %}
+                    {{ ui.status(vstats.count ~ ' successful', tone='ok', icon='check') }}
+                    <span class="vol-last-sub muted small">{{ vstats.last_succeeded_at|fmt_utc }}</span>
+                  {% else %}
+                    {{ ui.status('None recorded', tone='muted') }}
+                  {% endif %}
+                </div>
+                <div class="vol-cell vol-cell-action">
+                  {% if session.get('role') in ('admin', 'operator') %}
+                    <form method="post" action="{{ url_for('volumes.backup_volume') }}" class="vol-backup-form">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                      <input type="hidden" name="cluster_id" value="{{ selected_cluster.id }}">
+                      <input type="hidden" name="volume_id" value="{{ v.id }}">
+                      <input type="hidden" name="volume_name" value="{{ v.name or v.id }}">
+                      <label class="sr-only" for="backup-mode-{{ v.id }}">Backup type for {{ vol_name }}</label>
+                      <select name="backup_mode" id="backup-mode-{{ v.id }}" aria-label="Backup type for {{ vol_name }}">
+                        <option value="full"{{ ' selected' if default_backup_mode == 'full' else '' }}>Full</option>
+                        <option value="incremental"{{ ' selected' if default_backup_mode == 'incremental' else '' }}>Incremental</option>
+                        <option value="automatic"{{ ' selected' if default_backup_mode == 'automatic' else '' }}>Automatic</option>
+                      </select>
+                      <button type="submit" class="btn btn-primary btn-xs">Backup</button>
+                    </form>
+                  {% else %}
+                    <span class="muted small">Read only</span>
+                  {% endif %}
+                </div>
+              </li>
+            {% endfor %}
+          </ul>
+
+          {% if total_pages > 1 %}
+            <nav class="pagination" aria-label="Volume pages">
+              {% if page > 1 %}
+                <a class="btn btn-secondary" href="{{ url_for('volumes.list_volumes', cluster_id=selected_cluster.id, q=search_q or None, coverage=coverage, page=page-1) }}">Previous</a>
+              {% endif %}
+              <span class="muted small">Page {{ page }} of {{ total_pages }}</span>
+              {% if page < total_pages %}
+                <a class="btn btn-secondary" href="{{ url_for('volumes.list_volumes', cluster_id=selected_cluster.id, q=search_q or None, coverage=coverage, page=page+1) }}">Next</a>
+              {% endif %}
+            </nav>
+          {% endif %}
+        {% endif %}
+      </section>
+
+      {% if drilldown_volume %}
+        {% set dv = drilldown_volume %}
+        {% set dv_name = dv.name or '(unnamed)' %}
+        {% set dv_stats = backup_stats.get(dv.id) %}
+        {% set dv_count = dv_stats.count if dv_stats else 0 %}
+        <aside class="panel-card vol-drilldown" aria-labelledby="drilldown-heading">
+          <div class="vol-drill-top">
+            <span class="muted small">Volume drilldown</span>
+            {% if dv_count > 0 %}
+              {{ ui.status(dv_count ~ ' backup' ~ ('' if dv_count == 1 else 's'), tone='ok', pill=True) }}
+            {% else %}
+              {{ ui.status('No backups', tone='muted', pill=True) }}
+            {% endif %}
+          </div>
+
+          <h2 id="drilldown-heading" class="vol-drill-name">{{ dv_name }}</h2>
+
+          <div class="vol-uuid-box">
+            <code id="drilldown-vol-id" class="vol-uuid-code">{{ dv.id }}</code>
+            <button type="button" class="btn btn-secondary btn-xs copy-vol-id-btn" data-copy="{{ dv.id }}">Copy ID</button>
+          </div>
+          <p id="vol-copy-status" class="vol-copy-status small" role="status" aria-live="polite" hidden></p>
+
+          <dl class="vol-drill-meta">
+            <div><dt>Cluster</dt><dd>{{ selected_cluster.name }}</dd></div>
+            <div><dt>Size</dt><dd>{{ dv.size|fmt_gib or (dv.size ~ ' GiB') }}</dd></div>
+            <div><dt>State</dt><dd>{{ volume_status_pill(dv.status) }}</dd></div>
+            <div><dt>Backup records</dt><dd>{{ dv_count }} successful recorded</dd></div>
+            <div><dt>Last success</dt><dd>{{ dv_stats.last_succeeded_at|fmt_utc if dv_stats and dv_stats.last_succeeded_at else 'None recorded' }}</dd></div>
+          </dl>
+
+          {% if drilldown_incident %}
+            <div class="vol-incident-box{% if drilldown_incident.is_unverified %} is-warn{% elif drilldown_incident.status in ('queued', 'running') %} is-info{% else %} is-bad{% endif %}">
+              <div class="vol-incident-head">
+                <strong class="small">Related restore #{{ drilldown_incident.id }}</strong>
+                {% if drilldown_incident.is_unverified %}
+                  {{ ui.status('Result unknown', tone='wait', icon='warn', pill=True) }}
+                {% elif drilldown_incident.status in ('queued', 'running') %}
+                  {{ ui.status(drilldown_incident.progress_label, tone='info', pill=True) }}
+                {% else %}
+                  {{ ui.status('Failed', tone='bad', icon='cross', pill=True) }}
+                {% endif %}
+              </div>
+              <p class="small muted">
+                {% if drilldown_incident.is_unverified %}
+                  Check destination status in OpenStack before retrying.
+                {% else %}
+                  {{ drilldown_incident.message or ('Stage: ' ~ drilldown_incident.stage) }}
+                {% endif %}
+              </p>
+              <a
+                class="small vol-incident-link"
+                href="{{ url_for('backups.list_backups', tab='in_progress' if drilldown_incident.status in ('queued', 'running') else 'attention') }}"
+              >Inspect in Tasks &rsaquo;</a>
+            </div>
+          {% endif %}
+
+          <div class="vol-rp-section">
+            <h3>Latest recovery points</h3>
+            {% if drilldown_recovery_points %}
+              <ul class="vol-rp-list">
+                {% for rp in drilldown_recovery_points %}
+                  <li>
+                    <a
+                      href="{{ url_for('protection.index', tab='restore', recovery_q=rp.source_backup_id) }}"
+                      class="vol-rp-link"
+                    >
+                      <span class="vol-rp-main">
+                        <strong>Backup #{{ rp.id }}</strong>
+                        <span class="muted small">{{ (rp.finished_at or rp.updated_at)|fmt_utc }}</span>
+                      </span>
+                      <span class="vol-rp-action">Review &rsaquo;</span>
+                    </a>
+                  </li>
+                {% endfor %}
+              </ul>
+            {% else %}
+              <p class="muted small">No succeeded recovery points recorded for this volume yet.</p>
+            {% endif %}
+          </div>
+
+          <a
+            class="btn btn-primary vol-open-cal-btn"
+            href="{{ url_for('protection.index', tab='restore', recovery_cluster_id=selected_cluster.id, recovery_q=dv.id) }}"
+          >Open Backup &amp; Recovery calendar</a>
+        </aside>
+      {% endif %}
+    </div>
   {% endif %}
 {% endif %}
-{% endif %}
 {% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/volumes.js') }}"></script>{% endblock %}

@@ -123,3 +123,25 @@ def test_clusters_empty_state_role_aware_and_delete_uses_data_attribute(app, cli
     viewer_empty = client.get("/clusters").data.decode()
     assert "Add New Cluster" not in viewer_empty
     assert "Ask an administrator" in viewer_empty
+
+
+def test_attention_count_skips_static_and_api_and_logs_on_exception(client):
+    _login(client)
+    real_counts = db.task_tab_counts
+    with patch("app.db.task_tab_counts", wraps=real_counts) as spy:
+        resp_static = client.get("/static/images/favicon.svg")
+        assert resp_static.status_code == 200
+        assert spy.call_count == 0
+
+        resp_api = client.get("/api/clusters/999999/volumes")
+        assert resp_api.status_code in (400, 404)
+        assert spy.call_count == 0
+
+    with patch("app.db.task_tab_counts", side_effect=RuntimeError("db down")):
+        with patch.object(client.application.logger, "warning", wraps=client.application.logger.warning) as warn_spy:
+            resp_err = client.get("/admin")
+        assert resp_err.status_code == 200
+        assert "nav-count" not in resp_err.data.decode()
+        assert warn_spy.call_count == 1
+        assert "Failed to compute attention count" in warn_spy.call_args.args[0]
+        assert warn_spy.call_args.kwargs.get("exc_info") is True
