@@ -1,25 +1,27 @@
 # High-Level Design
 
-This page describes the published `v0.2.4` baseline, the `v0.3.0` development
-branch, and the `v0.4.0` plan. See the [roadmap](ROADMAP.md) for release scope.
+This page describes the `v0.3.0` baseline and the `v0.4.0` plan. See the
+[roadmap](ROADMAP.md) for release scope.
 
-| | Available in `v0.2.4` | Subsequent versions |
+| | Available in `v0.3.0` | Planned for `v0.4.0` |
 | --- | --- | --- |
-| Backup | Cinder volumes, started by hand | Schedules and retention (`v0.3.0`) |
-| Recovery | One volume at a time, to the same cluster or another one | A whole boot-from-volume VM with its root and data disks (`v0.4.0`) |
-| Proof of recovery | Cinder reports the restored volume and the backup as available | A boot drill on an isolated network, with recorded durations (`v0.4.0`) |
-| Failure reporting | Tasks page | Webhook, Slack, or email alerts (`v0.3.0`) |
-| TLS | Private CA added by hand, HTTPS proxy set up by the operator | Permanent private CA support and an HTTPS template (`v0.3.0`) |
+| Backup | Cinder volumes, manual and scheduled (UTC cron, retention) | Whole boot-from-volume VM recovery |
+| Recovery | One volume at a time, to the same cluster or another one | A whole boot-from-volume VM with its root and data disks, ports, and security groups |
+| Proof of recovery | Cinder reports the restored volume and the backup as available | A boot drill on an isolated network, with recorded durations |
+| Failure reporting | Tasks page plus redacted webhook, Slack, or email alerts | Boot drill pass/fail and timing report |
+| TLS | Permanent private CA mount (`docker-compose.ca.yml`) and Caddy/Nginx HTTPS templates | Same |
 
 ## Components today
 
-<img src="diagrams/architecture.svg" alt="Architecture: the operator's browser talks to the web app over HTTP. The web app and the worker share PostgreSQL. The web app reads inventory from OpenStack and runs checks there, and the worker runs backups and restores through Keystone and Cinder.">
+<img src="diagrams/architecture.svg" alt="Architecture: the operator's browser talks to the web app over HTTP. The web app, worker, and policy worker share PostgreSQL. The web app reads inventory and runs checks against OpenStack, the worker runs backups and restores through Keystone and Cinder, and the policy worker handles UTC schedules, checks retention against Cinder, and sends redacted webhook, Slack, or email failure alerts.">
 
-- The **web app** checks access, reads inventory, and saves tasks.
-- **PostgreSQL** keeps users, encrypted cluster settings, the task queue, and the
-  audit log.
-- **One worker** runs one task at a time and saves its stage, so an accepted
-  restore goes back to being monitored after a restart.
+- The **web app** checks access, reads inventory, and saves tasks and policies.
+- **PostgreSQL** keeps users, encrypted cluster settings, the task queue,
+  backup policies, and the audit log.
+- **Worker** runs backup and restore tasks concurrently and saves each stage, so
+  an accepted restore goes back to being monitored after a restart.
+- **Policy Worker** evaluates UTC backup schedules, enforces incremental-aware
+  retention against Cinder, and sends redacted failure alerts.
 - **Volume data never passes through ops-dras.** Cinder moves it to and from its
   backup storage.
 
@@ -34,9 +36,9 @@ applies to the planned VM recovery.
 [Operations and Protection](operations.md#backup-and-restore-details) has the
 detailed backup and restore flows.
 
-## Preview 506 operations workspace
+## Operations workspace
 
-<img src="diagrams/preview-506-operations.svg" alt="The Restore workspace checks target volume status and size. The DR Topology view shows routes observed in stored tasks. Incident Monitoring shows recorded task stages and a browser-local verification checklist.">
+<img src="diagrams/operations-console.svg" alt="The Restore workspace checks target volume status and size. The DR Topology view shows routes observed in stored tasks. Incident Monitoring shows recorded task stages and a browser-local verification checklist.">
 
 Restore preflight follows the same overwrite rules in the UI and on the server.
 DR Topology derives routes and timestamps from stored tasks. Connection test
@@ -47,11 +49,11 @@ task state.
 ## Target workflow
 
 Dashed steps in this overview describe the target from the published baseline.
-The dedicated policy diagram below shows the implementation under development.
+The dedicated policy diagram below shows the `v0.3.0` implementation.
 
 <img src="diagrams/workflow-target.svg" alt="Target workflow. In v0.3.0, a schedule starts volume backups, retention prunes them by age or count, and failures send an alert by webhook, Slack, or email. In v0.4.0, the operator picks a recovery point with root and data disks and maps the flavor, network, port, and security group. ops-dras validates quota, mappings, and backup storage, and stops before creating anything if there is an issue. It then restores the root disk and the data disks, prepares security groups and ports, creates the VM from the root volume, and attaches the data disks. The rebuilt VM is SHUTOFF with no floating IP. A boot drill runs only if the operator approves it and sets a time limit: the VM boots on an isolated network, ops-dras reports the boot result and duration, and then cleans up only the drill resources. Backing up volumes is the only step that works today.">
 
-### Protect (v0.3.0 development)
+### Protect (v0.3.0)
 
 <img src="diagrams/backup-policies.svg" alt="A policy worker writes one backup task for the newest due UTC slot. Retention rechecks expired scheduled leaves against Cinder and defers during active operations. A failed or unverified task writes a redacted event for each enabled channel, which the policy worker sends independently.">
 

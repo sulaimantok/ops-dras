@@ -55,7 +55,7 @@
   --info-line: #2563eb;
   --info-border-soft: #93c5fd;
 
-  /* Dark card / topology tokens (ready for Phases 2-3) */
+  /* Dark card / topology tokens */
   --topo-bg: #0b1220;
   --topo-panel: #111b2e;
   --topo-grid: #1e293b;
@@ -81,7 +81,7 @@
   --s8: 32px;
   --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  /* Compatibility aliases for pages not yet redesigned in Phases 2-3 */
+  /* Compatibility aliases for legacy selectors */
   --panel-2: var(--raised);
   --border: var(--line);
   --accent: var(--action);
@@ -629,7 +629,7 @@ label.f { display: block; font-size: 14px; font-weight: 600; margin-bottom: var(
   background: var(--panel);
 }
 
-/* Badges kept for pages not yet migrated to ui.status (Phases 2-3) */
+/* Legacy badge styles */
 .badge {
   display: inline-block;
   padding: 3px 9px;
@@ -672,7 +672,7 @@ label.f { display: block; font-size: 14px; font-weight: 600; margin-bottom: var(
   padding: 20px;
 }
 
-/* Protection page (Phase 2-3 redesign pending; light theme compatible) */
+/* Protection page */
 .protection-split {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 400px;
@@ -804,7 +804,7 @@ label.f { display: block; font-size: 14px; font-weight: 600; margin-bottom: var(
 .backup-table td.col-size { white-space: nowrap; }
 .backup-table td:first-child strong { overflow-wrap: anywhere; }
 
-/* Tasks page (Phase 3 redesign pending; light theme compatible) */
+/* Tasks page */
 .live-meta { display: flex; gap: 7px; align-items: center; }
 .tasks-section-head {
   display: flex;
@@ -1209,7 +1209,7 @@ label.f { display: block; font-size: 14px; font-weight: 600; margin-bottom: var(
   .sidebar-logout { min-height: 44px; }
 }
 
-/* Phase 2: Dashboard (Preview 506 Cobalt & Steel Slate) */
+/* Dashboard */
 .dash-head {
   display: flex;
   align-items: flex-end;
@@ -1501,7 +1501,7 @@ a.kpi-meta { color: var(--link); font-weight: 500; }
   flex-wrap: wrap;
 }
 
-/* Phase 2: Volume Inventory (Preview 506 Cobalt & Steel Slate) */
+/* Volume Inventory */
 .vol-page-head {
   display: flex;
   align-items: flex-end;
@@ -1696,7 +1696,7 @@ a.kpi-meta { color: var(--link); font-weight: 500; }
 .vol-rp-action { font-size: 12px; font-weight: 600; color: var(--action); white-space: nowrap; }
 .vol-open-cal-btn { width: 100%; }
 
-/* Phase 2: Backup & Recovery UTC Calendar */
+/* Backup & Recovery UTC Calendar */
 .cal-card { margin-bottom: var(--s4); }
 .cal-head {
   display: flex;
@@ -1788,7 +1788,7 @@ a.kpi-meta { color: var(--link); font-weight: 500; }
   flex: none;
 }
 
-/* Phase 3: Restore Workflow (Preview 506 two-column layout + preflight cards) */
+/* Restore Workflow */
 .rw-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 360px;
@@ -1901,7 +1901,7 @@ a.kpi-meta { color: var(--link); font-weight: 500; }
 .rw-summary-acts .btn-submit { width: 100%; white-space: normal; overflow-wrap: anywhere; padding: 8px 14px; }
 .rw-summary-foot { line-height: 1.4; }
 
-/* Phase 3: DR Topology (Preview 506 dark #0b1220 canvas) */
+/* DR Topology */
 .topo-head {
   display: flex;
   align-items: flex-end;
@@ -2128,7 +2128,7 @@ a.kpi-meta { color: var(--link); font-weight: 500; }
   line-height: 1.45;
 }
 
-/* Phase 3: Incident Monitoring split master-detail */
+/* Incident Monitoring split master-detail */
 .inc-kpis {
   display: flex;
   gap: 12px;

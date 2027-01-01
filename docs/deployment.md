@@ -196,7 +196,7 @@ Images built from `docker/Dockerfile` include `/app/LICENSE`, `/app/NOTICE`,
 for bundled libraries), and set `org.opencontainers.image.source` and
 `org.opencontainers.image.licenses` labels.
 
-## Backup policy worker (v0.3.0 development)
+## Backup policy worker (v0.3.0)
 
 The policy worker requires PostgreSQL and migration `20270101_08`. The source
 Compose stack starts `policy-worker` alongside the ordinary queue worker once
