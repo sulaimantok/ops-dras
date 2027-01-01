@@ -11,11 +11,12 @@
 </p>
 
 <p align="center">
-  <b>Open-source disaster recovery for OpenStack. Back up Cinder volumes and restore them to the same cluster or another compatible one.</b>
+  <b>ops-dras is an open-source backup, disaster recovery, and workload migration orchestrator.</b><br>
+  Today it runs scheduled OpenStack Cinder backups with incremental-aware retention, cross-cluster restore guards, RBAC, and redacted failure alerts; full VM recovery, multi-platform support, and an in-guest VM agent are on the roadmap.
 </p>
 
 <p align="center">
-  <img src="docs/images/demo.gif" alt="Demo: on the Protection page, pick the db-primary backup from region-a, choose region-b as the destination, overwrite the db-standby volume by typing its name, then follow the restore on the Tasks page until it succeeds" width="840">
+  <img src="docs/images/demo.gif" alt="Demo: on Backup and Recovery, select db-primary from region-a, choose region-b as the destination, hit the overwrite block on undersized web-root-standby, confirm db-standby by typing its name, follow live restore stages and DR Topology routes, inspect a Result unknown incident in Tasks, view the succeeded restore, and open Backup Policies" width="840">
 </p>
 
 <p align="center">
@@ -46,40 +47,55 @@ ops-dras does those steps from one page and keeps a record of each run:
 
 - **Backups:** Automatic by default, which uses incremental when a parent backup
   exists and full when it does not. You can also choose Full or Incremental.
+- **Backup Policies:** UTC cron schedules queue one backup task per schedule,
+  volume, and slot. Incremental-aware retention expires old scheduled copies by
+  age or count while keeping manual backups and each schedule's newest available
+  backup and dependency chain. Redacted failure alerts deliver independently
+  over webhook, Slack, or email.
 - **Restores:** choose a recovery point and destination in the Protection
-  workspace. The restore plan shows source and target details before submission.
-- **Overwrite checks:** to replace an existing volume, you type its name. The
-  volume must be available and large enough for the backup. Missing size
-  information blocks overwrite.
-- **Recovery points:** search by volume or backup ID and filter by cluster. The
-  ones on the current page are checked against the source Cinder. Deleted backups
-  stay listed but cannot be restored. If a cluster cannot be reached, its backups
-  are marked `Not checked`.
-- **Tasks:** separate tabs for what needs attention, what is in progress, and
-  what has finished. Use the incident detail panel to review an unknown result,
-  and DR Topology to inspect observed backup and restore routes.
-- **Clusters:** sign in with a password or an Application Credential. Cluster
-  secrets are encrypted in the database.
+  workspace. The restore plan shows source, target, and preflight status before
+  submission.
+- **Overwrite guards:** to replace an existing volume, type its name (or its
+  volume ID when unnamed or duplicated). The target must be available and large
+  enough for the backup; in-use, undersized, or unknown-size volumes are blocked
+  in both the UI and the server.
+- **Recovery points:** browse the UTC calendar, search by volume or backup ID,
+  and filter by cluster. Points on the current page are checked against source
+  Cinder. Deleted backups stay listed without a restore action. If a cluster
+  cannot be reached, its backups are marked `Not checked`.
+- **DR Topology and incident monitoring:** DR Topology plots observed backup and
+  restore routes from stored tasks alongside session-scoped connection tests.
+  Tasks separates runs into `Overview`, `Needs attention`, `In progress`, and
+  `Finished` with a split incident detail panel, recorded worker stages, and a
+  browser-local verification checklist for `Result unknown` restores.
+- **Clusters, private CA, and HTTPS templates:** sign in with a password or an
+  Application Credential, with cluster secrets encrypted in PostgreSQL. Mount a
+  permanent read-only CA bundle with `docker-compose.ca.yml` and terminate TLS
+  with the Caddy or Nginx templates in `docs/templates/`.
 - **Access:** admin, operator, and viewer roles, CSRF protection, and an audit
   log.
 
 ## High-level design
 
-The web app checks access and saves a task. A separate worker picks the task up
-and calls OpenStack, so a long backup never blocks the page.
+The web app checks access and saves tasks and policies. A queue worker picks up
+backups and restores, and a policy worker handles UTC schedules, retention
+checks, and failure notifications, so long jobs never block the page.
 
-<img src="docs/diagrams/architecture.svg" alt="Architecture: the operator's browser talks to the web app over HTTP. The web app and the worker share PostgreSQL. The web app reads inventory from OpenStack and runs checks there, and the worker runs backups and restores through Keystone and Cinder.">
+<img src="docs/diagrams/architecture.svg" alt="Architecture: the operator's browser talks to the web app over HTTP. The web app, worker, and policy worker share PostgreSQL. The web app reads inventory and runs checks against OpenStack, the worker runs backups and restores through Keystone and Cinder, and the policy worker handles UTC schedules, checks retention against Cinder, and sends redacted webhook, Slack, or email failure alerts.">
 
 | Component | Responsibility |
 | --- | --- |
-| Web | Login, RBAC, CSRF, cluster configuration, inventory, task creation, and monitoring |
-| PostgreSQL | Persistent users, encrypted cluster configuration, task queue, and audit history |
-| Worker | Claims queued jobs, executes backup/restore stages, retries transient failures, and records results |
+| Web | Login, RBAC, CSRF, cluster configuration, inventory, policies UI, task creation, and monitoring |
+| PostgreSQL | Persistent users, encrypted cluster configuration, task queue, backup policies, notification deliveries, and audit history |
+| Worker | Claims queued jobs, executes backup/restore stages concurrently, retries transient failures, and records results |
+| Policy Worker | Evaluates UTC backup schedules, enforces incremental-aware retention against Cinder, and sends redacted failure alerts |
 | OpenStack | Keystone authentication and Cinder volume/backup operations |
 
 See [High-Level Design](docs/high-level-design.md) for the current and target
-workflows, and [Operations and Protection](docs/operations.md) for the backup and
-restore flows step by step.
+workflows, the [operations workspace](docs/high-level-design.md#operations-workspace)
+and [backup policies](docs/high-level-design.md#protect-v030) designs, and
+[Operations and Protection](docs/operations.md) for the backup and restore flows
+step by step.
 
 ## Quick start
 
@@ -95,15 +111,19 @@ You need Docker with Compose. This runs the published image on
    sh init_env.sh
    ```
 
-2. Start PostgreSQL, the web app, and the worker:
+2. Start PostgreSQL, the web app, `worker`, and (when using an image that
+   includes it) `policy-worker`:
 
    ```bash
    docker compose -f docker-compose.quickstart.yml up -d
    ```
 
    The Compose file pins `ghcr.io/sulaimantok/ops-dras:0.2.4` by default via
-   `OPS_DRAS_IMAGE_TAG` (not `latest`). The app runs `alembic upgrade head`
-   before Gunicorn starts.
+   `OPS_DRAS_IMAGE_TAG` (not `latest`). On images that include
+   `policy_worker.py`, pass `--profile backup-policies` to run `policy-worker`
+   alongside `worker`. Building from source with `docker-compose.yml` starts
+   `postgres`, `ops-dras`, `worker`, and `policy-worker` together. The app runs
+   `alembic upgrade head` before Gunicorn starts.
 
 3. Open `http://localhost:8080` and sign in as `admin` with
    `DEFAULT_ADMIN_PASSWORD` from `.env`.
@@ -127,9 +147,9 @@ Recommended sizes and network rules are in
 
 ## Known limits
 
-- **Worker concurrency.** In a source build with migration `20270101_06`,
-  each worker can run one backup and one restore at the same time. PostgreSQL
-  supports multiple worker instances. SQLite supports a single worker process.
+- **Worker concurrency.** Starting with migration `20270101_06`, each worker
+  can run one backup and one restore at the same time. PostgreSQL supports
+  multiple worker instances. SQLite supports a single worker process.
 - **Cinder Backup is required.** ops-dras calls the Cinder backup API and has no
   storage of its own.
 - **Restoring to another cluster needs shared backup storage.** Only the backup
@@ -137,10 +157,11 @@ Recommended sizes and network rules are in
   a compatible backup backend.
 - **Volumes only.** It does not recover whole VMs, and it does not pause
   applications before backing up an attached volume.
-- **Backup policies require PostgreSQL and a policy worker.** The development
-  branch has a separate worker for scheduling, retention, and alerts. Automatic
-  deletion starts disabled. Each schedule keeps its newest available backup
-  and its dependency chain. See [Backup policies](docs/operations.md#backup-policies-v030).
+- **Backup policies require PostgreSQL and a policy worker.** A separate
+  `policy-worker` handles scheduling, retention, and alerts. Automatic deletion
+  starts disabled (`RETENTION_DELETE_ENABLED=0`). Each schedule keeps its newest
+  available backup and its dependency chain. See
+  [Backup policies](docs/operations.md#backup-policies-v030).
 - **Tested against a mocked OpenStack API.** Try a full backup and restore in
   your own lab before you depend on it.
 
@@ -156,10 +177,10 @@ Recommended sizes and network rules are in
 
 ## Roadmap
 
-- **v0.3.0 development:** Backup Policies in the Protection navigation adds
-  UTC schedules, incremental-aware retention, and redacted failure alerts.
-  The release also includes permanent private CA and HTTPS reverse proxy
-  templates.
+- **v0.3.0:** Backup Policies in the Protection navigation adds UTC schedules,
+  incremental-aware retention, and redacted failure alerts. The release also
+  includes overwrite guards, DR Topology, incident monitoring, permanent private
+  CA mounting, and Caddy and Nginx HTTPS reverse proxy templates.
 - **v0.4.0:** automatic rebuild of a whole boot-from-volume VM with its root and
   data disks, ports, and security groups. The VM is left `SHUTOFF` with no
   floating IP. A boot drill on an isolated network needs approval and has a time

@@ -60,7 +60,7 @@ The Protection page is the primary workspace for creating backups and
 restoring recovery points. The Restore tab shows the recovery points next to a
 Restore plan panel, and the Back up tab lists the volumes of one cluster.
 
-<img src="diagrams/preview-506-operations.svg" alt="Restore checks target status and capacity, DR Topology shows observed routes, and Incident Monitoring shows persisted task details and a local checklist.">
+<img src="diagrams/operations-console.svg" alt="Restore checks target status and capacity, DR Topology shows observed routes, and Incident Monitoring shows persisted task details and a local checklist.">
 
 The destination picker shows blocked targets, including volumes in use,
 volumes that are too small, and volumes whose size cannot be verified.

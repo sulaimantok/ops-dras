@@ -4,7 +4,7 @@
  "source": "https://excalidraw.com",
  "elements": [
   {
-   "id": "preview-506-operations-0",
+   "id": "operations-console-0",
    "type": "text",
    "x": 22,
    "y": 9,
@@ -41,7 +41,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "preview-506-operations-1",
+   "id": "operations-console-1",
    "type": "text",
    "x": 22,
    "y": 60,
@@ -78,7 +78,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "preview-506-operations-2",
+   "id": "operations-console-2",
    "type": "rectangle",
    "x": 22,
    "y": 89,
@@ -108,7 +108,7 @@
    "locked": false
   },
   {
-   "id": "preview-506-operations-3",
+   "id": "operations-console-3",
    "type": "text",
    "x": 44.519999999999996,
    "y": 103,
@@ -145,7 +145,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "preview-506-operations-4",
+   "id": "operations-console-4",
    "type": "text",
    "x": 28.559999999999988,
    "y": 130,
@@ -182,7 +182,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "preview-506-operations-5",
+   "id": "operations-console-5",
    "type": "arrow",
    "x": 294,
    "y": 126,
@@ -226,7 +226,7 @@
    "elbowed": false
   },
   {
-   "id": "preview-506-operations-6",
+   "id": "operations-console-6",
    "type": "rectangle",
    "x": 329,
    "y": 89,
@@ -256,7 +256,7 @@
    "locked": false
   },
   {
-   "id": "preview-506-operations-7",
+   "id": "operations-console-7",
    "type": "text",
    "x": 327.72,
    "y": 103,
@@ -293,7 +293,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "preview-506-operations-8",
+   "id": "operations-console-8",
    "type": "text",
    "x": 347.32,
    "y": 130,
@@ -330,7 +330,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "preview-506-operations-9",
+   "id": "operations-console-9",
    "type": "arrow",
    "x": 601,
    "y": 126,
@@ -374,7 +374,7 @@
    "elbowed": false
   },
   {
-   "id": "preview-506-operations-10",
+   "id": "operations-console-10",
    "type": "rectangle",
    "x": 636,
    "y": 89,
@@ -404,7 +404,7 @@
    "locked": false
   },
   {
-   "id": "preview-506-operations-11",
+   "id": "operations-console-11",
    "type": "text",
    "x": 663.28,
    "y": 103,
@@ -441,7 +441,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "preview-506-operations-12",
+   "id": "operations-console-12",
    "type": "text",
    "x": 662.16,
    "y": 130,
@@ -478,7 +478,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "preview-506-operations-13",
+   "id": "operations-console-13",
    "type": "text",
    "x": 22,
    "y": 201,
@@ -515,7 +515,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "preview-506-operations-14",
+   "id": "operations-console-14",
    "type": "rectangle",
    "x": 22,
    "y": 230,
@@ -545,7 +545,7 @@
    "locked": false
   },
   {
-   "id": "preview-506-operations-15",
+   "id": "operations-console-15",
    "type": "text",
    "x": 44.519999999999996,
    "y": 244,
@@ -582,7 +582,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "preview-506-operations-16",
+   "id": "operations-console-16",
    "type": "text",
    "x": 32.47999999999999,
    "y": 271,
@@ -619,7 +619,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "preview-506-operations-17",
+   "id": "operations-console-17",
    "type": "arrow",
    "x": 294,
    "y": 267,
@@ -663,7 +663,7 @@
    "elbowed": false
   },
   {
-   "id": "preview-506-operations-18",
+   "id": "operations-console-18",
    "type": "rectangle",
    "x": 329,
    "y": 230,
@@ -693,7 +693,7 @@
    "locked": false
   },
   {
-   "id": "preview-506-operations-19",
+   "id": "operations-console-19",
    "type": "text",
    "x": 342.0,
    "y": 244,
@@ -730,7 +730,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "preview-506-operations-20",
+   "id": "operations-console-20",
    "type": "text",
    "x": 359.08,
    "y": 271,
@@ -767,7 +767,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "preview-506-operations-21",
+   "id": "operations-console-21",
    "type": "arrow",
    "x": 601,
    "y": 267,
@@ -811,7 +811,7 @@
    "elbowed": false
   },
   {
-   "id": "preview-506-operations-22",
+   "id": "operations-console-22",
    "type": "rectangle",
    "x": 636,
    "y": 230,
@@ -841,7 +841,7 @@
    "locked": false
   },
   {
-   "id": "preview-506-operations-23",
+   "id": "operations-console-23",
    "type": "text",
    "x": 682.3199999999999,
    "y": 244,
@@ -878,7 +878,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "preview-506-operations-24",
+   "id": "operations-console-24",
    "type": "text",
    "x": 650.4,
    "y": 271,
@@ -915,7 +915,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "preview-506-operations-25",
+   "id": "operations-console-25",
    "type": "text",
    "x": 22,
    "y": 342,
@@ -952,7 +952,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "preview-506-operations-26",
+   "id": "operations-console-26",
    "type": "rectangle",
    "x": 22,
    "y": 371,
@@ -982,7 +982,7 @@
    "locked": false
   },
   {
-   "id": "preview-506-operations-27",
+   "id": "operations-console-27",
    "type": "text",
    "x": 58.8,
    "y": 385,
@@ -1019,7 +1019,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "preview-506-operations-28",
+   "id": "operations-console-28",
    "type": "text",
    "x": 75.6,
    "y": 412,
@@ -1056,7 +1056,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "preview-506-operations-29",
+   "id": "operations-console-29",
    "type": "arrow",
    "x": 294,
    "y": 408,
@@ -1100,7 +1100,7 @@
    "elbowed": false
   },
   {
-   "id": "preview-506-operations-30",
+   "id": "operations-console-30",
    "type": "rectangle",
    "x": 329,
    "y": 371,
@@ -1130,7 +1130,7 @@
    "locked": false
   },
   {
-   "id": "preview-506-operations-31",
+   "id": "operations-console-31",
    "type": "text",
    "x": 361.03999999999996,
    "y": 385,
@@ -1167,7 +1167,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "preview-506-operations-32",
+   "id": "operations-console-32",
    "type": "text",
    "x": 347.32,
    "y": 412,
@@ -1204,7 +1204,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "preview-506-operations-33",
+   "id": "operations-console-33",
    "type": "arrow",
    "x": 601,
    "y": 408,
@@ -1248,7 +1248,7 @@
    "elbowed": false
   },
   {
-   "id": "preview-506-operations-34",
+   "id": "operations-console-34",
    "type": "rectangle",
    "x": 636,
    "y": 371,
@@ -1278,7 +1278,7 @@
    "locked": false
   },
   {
-   "id": "preview-506-operations-35",
+   "id": "operations-console-35",
    "type": "text",
    "x": 639.48,
    "y": 385,
@@ -1315,7 +1315,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "preview-506-operations-36",
+   "id": "operations-console-36",
    "type": "text",
    "x": 646.48,
    "y": 412,

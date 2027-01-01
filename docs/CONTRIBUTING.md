@@ -120,7 +120,7 @@ otherwise, the repository should have one Alembic head.
 Keep dependency and verification output outside the repository:
 
 ```bash
-OPS_DRAS_TMP=$(mktemp -d /private/tmp/ops-dras-check.XXXXXX)
+OPS_DRAS_TMP=$(mktemp -d "${TMPDIR:-/tmp}/ops-dras-check.XXXXXX")
 trap 'rm -rf "$OPS_DRAS_TMP"' EXIT
 
 python3 -m venv "$OPS_DRAS_TMP/venv"
@@ -148,8 +148,9 @@ release Pull Request to fail after a version bump.
 
 ## Change the UI
 
-Read [DESIGN.md](../DESIGN.md) before changing a page. It lists the colors,
-components, and wording the UI uses.
+Reuse the shared color and spacing tokens in `app/static/css/style.css`, the
+macros in `app/templates/macros/ui.html`, and the navigation shell in
+`app/templates/base.html` before changing a page.
 
 ## Update a diagram
 
