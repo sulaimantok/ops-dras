@@ -82,9 +82,10 @@ The dedicated policy diagram below shows the implementation under development.
 - Failed or unverified backup and restore tasks write a delivery row per enabled
   channel in the same transaction as the task result. The notification loop
   claims delivery rows independently and retries up to three total attempts.
-  Payloads use safe summaries and include task ID, operation, resource name,
-  and UTC timestamp. An interrupted send can be delivered again after its lease
-  expires.
+  Outbound webhook and Slack requests disable redirects and ignore environment
+  proxy settings (`trust_env = False`). Payloads use safe summaries and include
+  task ID, operation, resource name, and UTC timestamp. An interrupted send can
+  be delivered again after its lease expires.
 
 ### Rebuild the VM (v0.4.0)
 

@@ -83,8 +83,8 @@ docker compose -f docker-compose.quickstart.yml up -d
 ```
 
 If you use a private CA bundle, include `-f docker-compose.ca.yml` on every
-Compose command that recreates containers (otherwise `ops-dras` and `worker`
-lose the CA mount and `REQUESTS_CA_BUNDLE`):
+Compose command that recreates containers (otherwise `ops-dras`, `worker`, and
+`policy-worker` lose the CA mount and `REQUESTS_CA_BUNDLE`):
 
 ```bash
 docker compose -f docker-compose.quickstart.yml -f docker-compose.ca.yml pull
@@ -99,8 +99,10 @@ docker compose -f docker-compose.quickstart.yml -f docker-compose.ca.yml up -d
    running tasks.
 3. Stop all old web and worker instances, including any replicas started
    outside Compose. For quick-start, run
-   `docker compose -f docker-compose.quickstart.yml stop ops-dras worker`.
-   For a source deployment, run `docker compose stop ops-dras worker`.
+   `docker compose -f docker-compose.quickstart.yml stop ops-dras worker` (add
+   `--profile backup-policies` and `policy-worker` if that profile is enabled).
+   For a source deployment, run
+   `docker compose stop ops-dras worker policy-worker`.
 
 Before upgrading across revision `20270101_06`, this order protects the queue
 while the database migrates. Old web instances can release an unverified
@@ -166,7 +168,9 @@ docker compose -f docker-compose.yml -f docker-compose.ca.yml up --build
 ```
 
 The application runs Alembic migrations before Gunicorn starts. Both Compose
-stacks contain PostgreSQL, the web service, and a persistent queue worker.
+stacks contain PostgreSQL, the web service, and a persistent queue worker; the
+source stack also starts `policy-worker` by default, while quick-start enables
+`policy-worker` under the `backup-policies` profile.
 
 For an existing source deployment, [prepare the stack for upgrade](#prepare-for-upgrade)
 before running `docker compose up -d --build` (or
@@ -211,8 +215,10 @@ retention decisions in the worker logs.
 Set exact, comma-separated destination hosts in `NOTIFICATION_WEBHOOK_HOSTS`
 and `NOTIFICATION_SMTP_HOSTS`. Empty lists deny outbound notifications.
 Treat the host lists and their DNS as deployment configuration. Restrict worker
-egress to the approved endpoints. HTTPS redirects are disabled. SMTP uses
-implicit TLS. Channel secrets use the existing `CLUSTER_CREDENTIALS_KEY`.
+egress to the approved endpoints. Outbound webhook and Slack requests disable
+HTTPS redirects (`allow_redirects=False`) and ignore environment HTTP/HTTPS
+proxy settings (`session.trust_env = False`). SMTP uses implicit TLS. Channel
+secrets use the existing `CLUSTER_CREDENTIALS_KEY`.
 
 ## Health checks
 
@@ -234,9 +240,10 @@ cluster credentials.
 
 Installing an internal CA on the Docker host does not automatically update the
 Python `certifi` bundle inside existing containers. Use the optional
-`docker-compose.ca.yml` override to mount a PEM CA bundle read-only into both
-`ops-dras` and `worker` with `REQUESTS_CA_BUNDLE` set. The mount survives image
-rebuilds, container recreates, and upgrades without disabling TLS verification.
+`docker-compose.ca.yml` override to mount a PEM CA bundle read-only into
+`ops-dras`, `worker`, and `policy-worker` with `REQUESTS_CA_BUNDLE` set. The
+mount survives image rebuilds, container recreates, and upgrades without
+disabling TLS verification.
 
 1. Place your CA bundle PEM file on the host with readable permissions (for
    example, mode `0644`):
@@ -270,10 +277,10 @@ rebuilds, container recreates, and upgrades without disabling TLS verification.
 
    Always include `-f docker-compose.ca.yml` on subsequent upgrades, rebuilds,
    recreates, restarts, and `--scale` commands. Running plain
-   `docker compose up` without it recreates `ops-dras` and `worker` without the
-   CA mount and `REQUESTS_CA_BUNDLE`, breaking OpenStack TLS. As an optional
-   safeguard, set `COMPOSE_FILE` in `.env` so bare `docker compose` commands
-   include the override automatically:
+   `docker compose up` without it recreates `ops-dras`, `worker`, and
+   `policy-worker` without the CA mount and `REQUESTS_CA_BUNDLE`, breaking
+   OpenStack TLS. As an optional safeguard, set `COMPOSE_FILE` in `.env` so
+   bare `docker compose` commands include the override automatically:
 
    ```bash
    # Source deployment

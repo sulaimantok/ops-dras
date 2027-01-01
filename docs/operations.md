@@ -69,8 +69,11 @@ an incident. Its verification checklist stays in the current browser.
 
 ## Backup policies (v0.3.0)
 
-Open **Backup Policies** from the **Protection** navigation. The policy worker
-runs alongside the normal backup and restore worker.
+Open **Backup Policies** from the **Protection** navigation. Backup policies
+and `policy_worker.py` require PostgreSQL; the policy worker runs alongside the
+normal backup and restore worker. On SQLite, the Backup Policies screen is
+read-only and policy write endpoints (`POST /backup-policies/...`) return HTTP
+`409`.
 
 1. As an operator or admin, create a paused schedule with the source cluster,
    the OpenStack volume UUID and display name, the backup mode, and a
@@ -123,10 +126,12 @@ is encrypted at rest and omitted from the page after saving.
 - **Email:** configure an allowlisted SMTP host, implicit TLS on port 465,
   sender, recipient, and optional SMTP credentials.
 
-Only terminal backup and restore failures are queued for delivery. A failed send
-is retried at most twice. An interrupted send can produce a duplicate, so a
-webhook consumer can deduplicate by task ID. The task's result stays available
-whether or not the channel accepts the alert.
+Outbound webhook and Slack requests disable HTTP redirects
+(`allow_redirects=False`) and ignore environment proxy settings
+(`session.trust_env = False`). Only terminal backup and restore failures are
+queued for delivery. A failed send is retried at most twice. An interrupted
+send can produce a duplicate, so a webhook consumer can deduplicate by task ID.
+The task's result stays available whether or not the channel accepts the alert.
 
 ## Backup and restore details
 
@@ -219,10 +224,12 @@ database session releases the lock.
   both `recovery_q` (the source backup ID) and `select` so the same recovery
   point stays visible and selected even beyond page 1.
 - When restoring to an existing volume, the source backup size comes from the
-  Cinder backup response. Destination volumes that are not `available` or are
-  smaller than the known backup size are hidden with a readable reason. The
-  server also rejects undersized overwrites when both sizes are known; when
-  either size is unknown, the UI notes it and the server queues with a warning.
+  Cinder backup response. Destination volumes that are not `available`, are
+  smaller than the backup, or have an unverified size remain visible as blocked
+  targets with a readable reason. Both the UI and server reject undersized
+  overwrites and hard-block overwrites when either the source backup size or
+  the destination volume size is unknown; in those cases, restore to a new
+  volume instead.
 - Overwriting an existing volume displays the volume's last succeeded backup
   from the ops-dras database (or `None found in ops-dras`). Operators type the
   volume name (or the volume ID when unnamed or duplicated on that cluster) to
