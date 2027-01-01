@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <b>A self-hosted web portal that backs up OpenStack Cinder volumes and restores them to the same cluster or another one.</b>
+  <b>Open-source disaster recovery for OpenStack. Back up Cinder volumes and restore them to the same cluster or another compatible one.</b>
 </p>
 
 <p align="center">
@@ -37,6 +37,10 @@ ops-dras does those steps from one page and keeps a record of each run:
   Tasks shows `Result unknown` and names what to check in OpenStack.
 - **Work survives a restart.** Tasks are stored in PostgreSQL. After a worker
   restart, an accepted restore goes back to being monitored.
+
+## How it works today
+
+<img src="docs/diagrams/workflow-current.svg" alt="Current workflow: the operator picks a volume, ops-dras queues an Automatic, Full, or Incremental backup, and Cinder stores it. The backup becomes a recovery point. The operator picks a destination cluster and a new or existing volume. On the same cluster, Cinder restores the volume directly. For another cluster, the backup record is transferred first, and both clusters need compatible backup storage. The task ends with the volume ready, or needs attention when it failed or the result is unknown. Creating and starting a VM from the volume happens outside ops-dras.">
 
 ## Features
 
@@ -73,8 +77,9 @@ and calls OpenStack, so a long backup never blocks the page.
 | Worker | Claims queued jobs, executes backup/restore stages, retries transient failures, and records results |
 | OpenStack | Keystone authentication and Cinder volume/backup operations |
 
-See [Operations and Protection](docs/operations.md) for the backup and restore
-flows step by step.
+See [High-Level Design](docs/high-level-design.md) for the current and target
+workflows, and [Operations and Protection](docs/operations.md) for the backup and
+restore flows step by step.
 
 ## Quick start
 
@@ -139,6 +144,7 @@ Recommended sizes and network rules are in
 
 ## Documentation
 
+- [High-Level Design](docs/high-level-design.md)
 - [Operations and Protection](docs/operations.md)
 - [Deployment and Operations](docs/deployment.md)
 - [Versioning and Releases](docs/releases.md)
@@ -152,11 +158,17 @@ None of this is available yet:
 
 - **v0.3.0:** backup schedules, retention, failure alerts, permanent private CA
   support, and an HTTPS deployment template.
-- **v0.4.0:** recovery of whole boot-from-volume VMs and simple timed recovery
-  drills.
+- **v0.4.0:** automatic rebuild of a whole boot-from-volume VM with its root and
+  data disks, ports, and security groups. The VM is left `SHUTOFF` with no
+  floating IP. A boot drill on an isolated network needs approval and has a time
+  limit.
 
-The [full roadmap](docs/ROADMAP.md) lists what comes after that and what is on
-hold.
+The long-term direction is recovery and migration between sites: OpenStack to
+OpenStack, VMware to OpenStack, and Proxmox VE, plus an optional agent inside
+each VM. These have no release or date yet.
+
+See the [target workflow](docs/high-level-design.md#target-workflow) and the
+[full roadmap](docs/ROADMAP.md).
 
 ## Contributing
 
