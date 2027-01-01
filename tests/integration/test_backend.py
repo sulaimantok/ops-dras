@@ -2,7 +2,7 @@ from unittest.mock import patch
 
 from app import db
 from app.version import __version__
-from tests.conftest import csrf_token
+from tests.conftest import csrf_token, set_task_fields
 
 
 def test_health_and_readiness_are_public(client):
@@ -35,7 +35,7 @@ def test_protection_marks_deleted_cinder_backup_not_found_without_restore(openst
             user_domain="Default", project_domain="Default", region="RegionOne", verify_ssl=True,
         )
         task_id, _ = db.create_task("backup", volume_id="vol-1", source_cluster_id=cluster_id)
-        db.update_task(task_id, source_backup_id="deleted-backup", status="succeeded")
+        set_task_fields(task_id, source_backup_id="deleted-backup", status="succeeded")
 
     from app.services.openstack import OpenStackError
     openstack_client.return_value.get_backup.side_effect = OpenStackError("not found", http_status=404)
@@ -60,7 +60,7 @@ def test_protection_filters_available_recovery_points(openstack_client, client):
         )
         for name in ("database", "webserver"):
             task_id, _ = db.create_task("backup", volume_id=f"vol-{name}", volume_name=name, source_cluster_id=cluster_id)
-            db.update_task(task_id, source_backup_id=f"backup-{name}", status="succeeded")
+            set_task_fields(task_id, source_backup_id=f"backup-{name}", status="succeeded")
     openstack_client.return_value.get_backup.return_value = {"status": "available"}
 
     response = client.get("/protection?recovery_q=database")

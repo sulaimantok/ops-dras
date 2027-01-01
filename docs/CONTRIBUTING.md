@@ -131,6 +131,11 @@ docker compose config -q
 git diff --check
 ```
 
+Set `OPS_DRAS_TEST_POSTGRES_URL` to a disposable PostgreSQL 16 database URL to
+run the worker concurrency and recovery tests. The test account must be able
+to create schemas and terminate its own database sessions. CI provides this
+database automatically.
+
 Tests that verify the application version must use the version source instead
 of a hard-coded release number:
 

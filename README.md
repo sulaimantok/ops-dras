@@ -127,9 +127,9 @@ Recommended sizes and network rules are in
 
 ## Known limits
 
-- **One worker only.** It runs one task at a time, so a long restore holds the
-  queue for up to `RESTORE_POLL_TIMEOUT` (2 hours by default). Running a second
-  worker is unsafe.
+- **Worker concurrency.** In a source build with migration `20270101_06`,
+  each worker can run one backup and one restore at the same time. PostgreSQL
+  supports multiple worker instances. SQLite supports a single worker process.
 - **Cinder Backup is required.** ops-dras calls the Cinder backup API and has no
   storage of its own.
 - **Restoring to another cluster needs shared backup storage.** Only the backup

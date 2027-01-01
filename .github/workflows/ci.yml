@@ -11,6 +11,18 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,6 +36,7 @@ jobs:
       - run: pytest --cov=app --cov-report=term-missing -q
         env:
           DATABASE_URL: sqlite:////tmp/ops-dras-ci.sqlite3
+          OPS_DRAS_TEST_POSTGRES_URL: postgresql+psycopg://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
           COVERAGE_FILE: /tmp/ops-dras-ci.coverage
       - name: Validate Docker Compose configurations
         timeout-minutes: 2
@@ -110,7 +123,7 @@ jobs:
           docker compose -f docker-compose.quickstart.yml up -d --pull missing
 
           ready=0
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8080/readyz | jq -e '.status == "ready" and .database == "ok"' >/dev/null 2>&1; then
               ready=1
               break

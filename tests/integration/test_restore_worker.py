@@ -10,7 +10,7 @@ from sqlalchemy.exc import OperationalError
 from app import db
 from app.services.openstack import OpenStackClient, OpenStackError
 from app.services.tasks import _elapsed_seconds, _utcnow, process_task
-from tests.conftest import csrf_token
+from tests.conftest import csrf_token, set_task_fields
 
 
 def _create_cluster(name):
@@ -209,11 +209,11 @@ def test_cross_cluster_restore_full_workflow(openstack_client, monotonic, sleep,
         "backup_url": "encoded-backup-url",
     }
     dest_client.import_record.return_value = {"id": "backup-dest-1"}
-    dest_client.restore_backup.return_value = {"volume_id": "vol-restored-1"}
+    dest_client.restore_backup.return_value = {"volume_id": "vol-dest-1"}
     dest_client.get_volume.side_effect = [
-        {"id": "vol-restored-1", "status": "restoring-backup"},
-        {"id": "vol-restored-1", "status": "available"},
-        {"id": "vol-restored-1", "status": "available"},
+        {"id": "vol-dest-1", "status": "restoring-backup"},
+        {"id": "vol-dest-1", "status": "available"},
+        {"id": "vol-dest-1", "status": "available"},
     ]
     dest_client.get_backup.side_effect = [
         {"id": "backup-dest-1", "status": "restoring"},
@@ -234,11 +234,11 @@ def test_cross_cluster_restore_full_workflow(openstack_client, monotonic, sleep,
         call.source_export("backup-src-1"),
         call.dest_import("cinder.backup.drivers.ceph.CephBackupDriver", "encoded-backup-url"),
         call.dest_restore("backup-dest-1", volume_id="vol-dest-1"),
-        call.dest_get_volume("vol-restored-1"),
+        call.dest_get_volume("vol-dest-1"),
         call.dest_get_backup("backup-dest-1"),
-        call.dest_get_volume("vol-restored-1"),
+        call.dest_get_volume("vol-dest-1"),
         call.dest_get_backup("backup-dest-1"),
-        call.dest_get_volume("vol-restored-1"),
+        call.dest_get_volume("vol-dest-1"),
         call.dest_get_backup("backup-dest-1"),
     ]
     source_client.import_record.assert_not_called()
@@ -248,7 +248,7 @@ def test_cross_cluster_restore_full_workflow(openstack_client, monotonic, sleep,
     with app.app_context():
         updated = db.get_task(task_id)
         assert updated["dest_backup_id"] == "backup-dest-1"
-        assert updated["dest_volume_id"] == "vol-restored-1"
+        assert updated["dest_volume_id"] == "vol-dest-1"
         assert updated["restore_requested_at"] is not None
         assert updated["status"] == "succeeded"
         assert updated["stage"] == "succeeded"
@@ -290,7 +290,7 @@ def test_cross_cluster_restore_idempotent_retry_and_resume(openstack_client, mon
     }
     dest_client.import_record.return_value = {"id": "backup-dest-1"}
     dest_client.restore_backup.side_effect = [
-        OpenStackError("temporary outage", code="temp_error", http_status=503, retryable=True),
+        OpenStackError("temporary outage", code="temp_error", http_status=429, retryable=True),
         {"volume_id": "vol-dest-1"},
     ]
     dest_client.get_backup.side_effect = [
@@ -328,7 +328,7 @@ def test_cross_cluster_restore_idempotent_retry_and_resume(openstack_client, mon
 
         source_client.export_record.reset_mock()
         dest_client.import_record.reset_mock()
-        db.update_task(task_id, available_at=db.text("CURRENT_TIMESTAMP"))
+        set_task_fields(task_id, available_at=db.text("CURRENT_TIMESTAMP"))
         attempt_two = db.claim_next_task()
         assert attempt_two["id"] == task_id
         assert attempt_two["attempts"] == 2
@@ -696,7 +696,7 @@ def test_restore_resumed_at_max_attempts_tolerates_transient_polling_errors(open
             max_attempts=3,
             created_by="admin",
         )
-        db.update_task(
+        set_task_fields(
             task_id,
             dest_backup_id="backup-src-1",
             restore_requested_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=10),
@@ -905,7 +905,7 @@ def test_restore_backup_removed_when_volume_available_marks_unverified(
             dest_volume_id="vol-dest-1",
             created_by="admin",
         )
-        db.update_task(
+        set_task_fields(
             task_id,
             dest_backup_id="backup-src-1",
             restore_requested_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=10),
@@ -959,7 +959,7 @@ def test_restore_resumed_past_timeout_gets_minimum_grace_window_and_succeeds(
             dest_volume_id="vol-dest-1",
             created_by="admin",
         )
-        db.update_task(
+        set_task_fields(
             task_id,
             dest_backup_id="backup-src-1",
             restore_requested_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=9000),
@@ -1007,7 +1007,7 @@ def test_restore_resumed_honors_remaining_timeout_not_full_timeout(openstack_cli
             dest_volume_id="vol-dest-1",
             created_by="admin",
         )
-        db.update_task(
+        set_task_fields(
             task_id,
             dest_backup_id="backup-src-1",
             restore_requested_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=120),
@@ -1053,7 +1053,7 @@ def test_restore_resumed_past_timeout_window_includes_openstack_timeout(openstac
             dest_volume_id="vol-dest-1",
             created_by="admin",
         )
-        db.update_task(
+        set_task_fields(
             task_id,
             dest_backup_id="backup-src-1",
             restore_requested_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=9000),
@@ -1261,11 +1261,13 @@ def test_fail_task_does_not_overwrite_succeeded_task_or_add_audit_log(app, audit
             dest_cluster_id=cluster_id,
             created_by="admin",
         )
-        assert db.complete_task(task_id, "restore.succeeded", actor="admin", message="done") is True
+        token = db.claim_next_task()["claim_token"]
+        assert db.complete_task(task_id, "restore.succeeded", claim_token=token, actor="admin", message="done") is True
         assert db.fail_task(
             task_id,
             stage="unverified" if audit_action == "task.unverified" else "failed",
             message="late failure",
+            claim_token=token,
             error_code="unexpected_error",
             error_detail="late failure",
             audit_action=audit_action,
@@ -1303,7 +1305,7 @@ def test_restore_resumed_after_poll_interval_confirms_available_in_one_poll(
             dest_volume_id="vol-dest-1",
             created_by="admin",
         )
-        db.update_task(
+        set_task_fields(
             task_id,
             dest_backup_id="backup-src-1",
             restore_requested_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=10),
@@ -1500,7 +1502,7 @@ def test_restore_requeues_monitoring_without_consuming_attempts_on_persistent_db
         assert queued["restore_requested_at"] is not None
         assert len(_find_audit_logs("task.failed", task_id)) == 0
         assert len(_find_audit_logs("task.unverified", task_id)) == 0
-        db.update_task(task_id, available_at=db.text("CURRENT_TIMESTAMP"))
+        set_task_fields(task_id, available_at=db.text("CURRENT_TIMESTAMP"))
         attempt_two = db.claim_next_task()
         assert attempt_two["attempts"] == 1
 
@@ -1582,7 +1584,7 @@ def test_cancel_rejected_when_restore_already_accepted_and_blocks_duplicates(cli
             created_by="admin",
         )
         assert created is True
-        db.update_task(
+        set_task_fields(
             task_id,
             status="queued",
             stage="queued",
@@ -1677,7 +1679,7 @@ def test_restore_worker_restart_during_polling_resumes_without_reposting(
         assert after_recover["restore_requested_at"] is not None
         # Age the timestamp beyond one poll interval to exercise the resumed fast-path.
         older = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=10)
-        db.update_task(task_id, restore_requested_at=older)
+        set_task_fields(task_id, restore_requested_at=older)
         attempt_two = db.claim_next_task()
 
     process_task(app, attempt_two)
@@ -1704,7 +1706,7 @@ def test_waiting_restore_stage_visible_in_tasks_page_and_api(client):
             source_cluster_id=cluster_id,
             dest_cluster_id=cluster_id,
         )
-        db.update_task(
+        set_task_fields(
             task_id,
             status="running",
             stage="waiting_restore",
@@ -1812,7 +1814,7 @@ def test_restore_fails_when_retryable_attempts_exhausted(openstack_client, app):
         assert task["attempts"] == task["max_attempts"]
 
     openstack_client.return_value.restore_backup.side_effect = OpenStackError(
-        "gateway timeout", code="cinder_http", http_status=504, retryable=True
+        "rate limited", code="cinder_http", http_status=429, retryable=True
     )
 
     process_task(app, task)
@@ -1822,7 +1824,7 @@ def test_restore_fails_when_retryable_attempts_exhausted(openstack_client, app):
         assert updated["status"] == "failed"
         assert updated["stage"] == "failed"
         assert updated["error_code"] == "cinder_http"
-        assert "gateway timeout" in updated["error_detail"]
+        assert "rate limited" in updated["error_detail"]
         assert updated["finished_at"] is not None
         assert len(_find_audit_logs("task.failed", task_id)) == 1
 
@@ -1837,6 +1839,7 @@ def test_restore_fails_immediately_on_non_retryable_openstack_error(openstack_cl
             source_backup_id="backup-src-1",
             source_cluster_id=cluster_id,
             dest_cluster_id=cluster_id,
+            dest_volume_id="existing-volume",
             max_attempts=3,
             created_by="admin",
         )
@@ -1862,7 +1865,7 @@ def test_restore_fails_immediately_on_non_retryable_openstack_error(openstack_cl
 
 
 @patch("app.services.tasks.OpenStackClient")
-def test_restore_fails_on_unexpected_exception(openstack_client, app):
+def test_restore_submission_is_unverified_on_unexpected_exception(openstack_client, app):
     with app.app_context():
         cluster_id = _create_cluster("primary")
         task_id, _ = db.create_task(
@@ -1883,8 +1886,8 @@ def test_restore_fails_on_unexpected_exception(openstack_client, app):
     with app.app_context():
         updated = db.get_task(task_id)
         assert updated["status"] == "failed"
-        assert updated["stage"] == "failed"
+        assert updated["stage"] == "unverified"
         assert updated["error_code"] == "unexpected_error"
         assert "unexpected crash" in updated["error_detail"]
         assert updated["finished_at"] is not None
-        assert len(_find_audit_logs("task.failed", task_id)) == 1
+        assert len(_find_audit_logs("task.unverified", task_id)) == 1

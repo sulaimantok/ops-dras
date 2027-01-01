@@ -72,73 +72,61 @@ compatible/shared backup backend.
 
 ### Restore flow
 
-The restore runs in two parts. The first ends when Cinder accepts the restore
-request. The second watches Cinder until the result is known.
+#### Request the restore
 
-#### Part 1: request the restore
+1. Pick an available recovery point and choose a destination cluster. For an
+   overwrite, confirm the selected volume. It must be available and large enough
+   when both volume sizes are known.
+2. For a cross-cluster restore, the worker exports and imports the backup record
+   and saves the destination backup ID before requesting the restore. The worker
+   records that it is about to submit the Cinder restore POST, then sends it once.
+   After acceptance, it saves the destination volume ID and `restore_requested_at`.
+3. Transient errors during preparation and definite retryable rejections such as
+   HTTP `429` use the task retry budget. If the response is lost, Cinder returns
+   an ambiguous error, or acceptance cannot be saved, the worker avoids sending
+   the restore again. A task with a saved acceptance resumes monitoring.
+   A task that may have been submitted without a saved acceptance ends as
+   **Result unknown**, including old active restores that may already have sent
+   the request before an upgrade.
 
-<img src="diagrams/restore-request.svg" alt="Restore request: the operator picks a recovery point in Protection, ops-dras checks it in the source Cinder, and the operator chooses a destination cluster and target_mode. A new volume goes straight to the queue. For an existing volume, the operator types its name, and ops-dras checks that the ID is confirmed and the volume is available and large enough. If not, the request is rejected and the operator returns to Protection. The worker then claims the queued task. If restore_requested_at is already set, the worker goes straight to monitoring. Otherwise it restores the source backup directly on the same cluster, or exports and imports the backup record first for another cluster unless dest_backup_id is already set. A temporary error before Cinder accepts goes back to the queue and uses an attempt. After acceptance, restore_requested_at and dest_volume_id are saved and monitoring starts.">
+A restore cannot be cancelled after submission starts. Protection blocks an
+equivalent request while it is active. If the previous equivalent request ended
+as **Result unknown**, inspect the destination volumes and Cinder restore state
+first. To request another restore, return to the selected recovery point and
+confirm that you checked OpenStack when prompted. An overwrite retry keeps the
+original destination volume and still requires overwrite confirmation. The
+history entry remains protected from deletion until a confirmed retry replaces
+its duplicate-protection key.
 
-#### Part 2: monitor until finished
+#### Monitor the result
 
 <img src="diagrams/restore-monitoring.svg" alt="Restore monitoring: the worker polls the destination volume and backup in stage waiting_restore. It waits and polls again while Cinder is still restoring, and waits with backoff after a temporary error without using an attempt. The task ends as succeeded when volume and backup are both available, as Result unknown (stage=unverified) when the result is unclear, or as failed when Cinder reports an explicit failure. When the result is unknown, the operator checks OpenStack before retrying.">
 
-Before Cinder accepts a restore request (`restore_requested_at` is still null),
-transient failures during export, import, or `POST /backups/{id}/restore` use
-the normal task retry queue and count toward `TASK_MAX_ATTEMPTS`. If the
-database or connection fails in the gap after Cinder returns HTTP 202 and
-before `restore_requested_at` is saved, the task may end as `failed`, or worker
-restart recovery may re-send `POST /backups/{id}/restore`; operators must
-inspect OpenStack before retrying. After Cinder accepts the request and
-`restore_requested_at` is saved, the worker stores `dest_volume_id`, clears any
-prior `error_code`/`error_detail`, moves the task to `waiting_restore`, and
-polls both the destination volume and backup until Cinder finishes.
+The worker polls the destination volume and backup until both are available or
+until Cinder reports an explicit failure. Temporary polling errors are retried
+with capped backoff and do not consume `TASK_MAX_ATTEMPTS`. Five consecutive HTTP
+`401` failures end monitoring as **Result unknown**. A successful volume and
+backup poll resets that counter.
 
 `RESTORE_POLL_TIMEOUT` (default `7200` seconds) is measured from
-`restore_requested_at`, including any time spent while the worker is down. On
-resume near or past that deadline, the worker still grants a minimum grace
-window of `OPENSTACK_TIMEOUT + 3 * BACKUP_POLL_INTERVAL` (capped by
-`RESTORE_POLL_TIMEOUT`) so a single HTTP timeout or temporary error immediately
-after restart does not prematurely time out. During polling, retryable API
-errors, non-JSON responses, and empty catalogs are retried inside the polling
-loop with capped exponential backoff and do not consume `TASK_MAX_ATTEMPTS`.
-HTTP `401` errors trigger re-authentication up to `5` consecutive times
-(`MAX_CONSECUTIVE_401_ERRORS = 5`); after the fifth consecutive `401`, polling
-stops as `stage=unverified` (`error_code=restore_auth_failed`, audit
-`task.unverified`). Any successful poll cycle (`get_volume` + `get_backup`)
-resets the consecutive `401` counter to `0`. Database errors while writing
-progress messages are logged and ignored so polling continues; `succeeded` and
-`restore.succeeded` are committed atomically with retries, and persistent DB
-errors re-queue monitoring without consuming `attempts` or overwriting an
-already `succeeded` task. If requeueing itself fails due to a DB error, the
-worker raises so startup recovery (`recover_interrupted_tasks`) requeues the
-task on restart.
+`restore_requested_at`, including worker downtime. On resume, the worker grants
+at least `OPENSTACK_TIMEOUT + 3 * BACKUP_POLL_INTERVAL`, capped by the configured
+poll timeout. A database error while saving a progress message does not stop
+polling. The terminal result and its audit event commit together. Persistent
+errors saving completion return the task to monitoring. If PostgreSQL also
+cannot save the requeue, another claim can recover the task after its owning
+database session releases the lock.
 
-Once `restore_requested_at` is set, the task can no longer be cancelled.
-Duplicate restore tasks are blocked only while the existing task is active
-(`queued` or `running`); once it ends as `stage=unverified` (`status=failed`),
-a new restore task is allowed again, so operators must check OpenStack before
-starting another restore. For tasks whose `restore_requested_at` marker has
-already been persisted, only an explicit Cinder failure status
-(`error_restoring`, `error`, `error_deleting`, `deleting` on volume or `error`
-on backup) records `stage=failed` and `task.failed`. Uncertain outcomes
-(`restore_timeout`, `restore_auth_failed`, `restore_volume_in_use`,
-`restore_status_ambiguous`, `restore_backup_missing` when backup is
-`404`/`deleting`/`deleted` while volume is `available`, or non-retryable
-post-POST API errors) end with `stage=unverified`, `status=failed`, audit
-`task.unverified`, and a message stating that the restore request was already
-accepted so the operator should check OpenStack.
+### Worker concurrency
 
-### Restore worker operational limits
-
-- Only a single worker instance is supported; running multiple workers is unsafe
-  because startup recovery requeues all `running` tasks globally without
-  leases or heartbeats.
-- Because the single worker handles one task at a time, a long restore holds
-  the queue for up to `RESTORE_POLL_TIMEOUT` (default 2 hours).
-- Before running `alembic downgrade` below revision `20261222_04`, stop the
-  worker and wait for all active restore tasks to finish, because downgrading
-  drops the `restore_requested_at` column.
+- Each worker runs one backup and one restore concurrently. A restore can
+  monitor Cinder for hours while the worker processes backups.
+- With PostgreSQL, workers claim tasks independently. Each claim holds a
+  PostgreSQL session lock. A worker can recover a running task after the owning
+  session disconnects. Delayed writes from older claims cannot change the
+  recovered task or its terminal result.
+- With SQLite, run a single worker process. It recovers interrupted jobs when
+  it starts.
 
 ### Protection at scale
 

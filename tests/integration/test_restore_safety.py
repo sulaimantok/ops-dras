@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 from app import db
 from app.services.openstack import OpenStackError
 from config import Config
-from tests.conftest import csrf_token
+from tests.conftest import csrf_token, set_task_fields
 
 
 def _login(client, username="admin", password="test-password"):
@@ -44,7 +44,7 @@ def _create_succeeded_backup(cluster_id, volume_name, backup_id=None, volume_id=
         volume_name=volume_name,
         source_cluster_id=cluster_id,
     )
-    db.update_task(task_id, source_backup_id=bkp_id, status="succeeded", stage="succeeded")
+    set_task_fields(task_id, source_backup_id=bkp_id, status="succeeded", stage="succeeded")
     return task_id
 
 
@@ -492,14 +492,14 @@ def test_delete_succeeded_backup_rejected_by_server_and_hidden_in_ui(app):
         cluster_id = _create_cluster("prod")
         ok_backup = _create_succeeded_backup(cluster_id, "db-ok")
         failed_backup, _ = db.create_task("backup", volume_id="vol-f", volume_name="db-fail", source_cluster_id=cluster_id)
-        db.update_task(failed_backup, status="failed", stage="failed")
+        set_task_fields(failed_backup, status="failed", stage="failed")
         cancelled_backup, _ = db.create_task("backup", volume_id="vol-c", volume_name="db-cancel", source_cluster_id=cluster_id)
-        db.update_task(cancelled_backup, status="cancelled", stage="cancelled")
+        set_task_fields(cancelled_backup, status="cancelled", stage="cancelled")
         ok_restore, _ = db.create_task(
             "restore", volume_id="vol-r", volume_name="db-restored",
             source_backup_id="bkp-db-ok", source_cluster_id=cluster_id, dest_cluster_id=cluster_id,
         )
-        db.update_task(ok_restore, status="succeeded", stage="succeeded")
+        set_task_fields(ok_restore, status="succeeded", stage="succeeded")
 
     admin = app.test_client()
     _login(admin)
@@ -531,7 +531,7 @@ def test_delete_succeeded_backup_rejected_by_server_and_hidden_in_ui(app):
 
     with app.app_context():
         another_failed, _ = db.create_task("backup", volume_id="vol-f2", volume_name="db-fail-2", source_cluster_id=cluster_id)
-        db.update_task(another_failed, status="failed", stage="failed")
+        set_task_fields(another_failed, status="failed", stage="failed")
 
     for role, username in (("viewer", "del-viewer"), ("operator", "del-operator")):
         user_client = _create_user_client(app, username, role)
