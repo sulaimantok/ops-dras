@@ -5,7 +5,9 @@
 ```text
 Volumes     Cinder inventory and native quick backup action
 Protection  Create backups and restore recovery points
-Tasks       Queue progress, results, errors, cancellation, and history
+Policies    Schedule backups and configure retention and failure alerts
+DR Topology Review routes observed in recorded backup and restore tasks
+Tasks       Review incidents, queue progress, cancellation, and history
 ```
 
 Protection uses two URL-backed tabs (`?tab=restore` and `?tab=backup`) that work
@@ -58,7 +60,73 @@ The Protection page is the primary workspace for creating backups and
 restoring recovery points. The Restore tab shows the recovery points next to a
 Restore plan panel, and the Back up tab lists the volumes of one cluster.
 
-![Protection page on the Restore tab: a list of recovery points and a Restore plan that overwrites the db-standby volume after its name is typed](images/protections.png)
+<img src="diagrams/preview-506-operations.svg" alt="Restore checks target status and capacity, DR Topology shows observed routes, and Incident Monitoring shows persisted task details and a local checklist.">
+
+The destination picker shows blocked targets, including volumes in use,
+volumes that are too small, and volumes whose size cannot be verified.
+DR Topology draws observed routes from task records. Use **Tasks** to investigate
+an incident. Its verification checklist stays in the current browser.
+
+## Backup policies (v0.3.0)
+
+Open **Backup Policies** from the **Protection** navigation. The policy worker
+runs alongside the normal backup and restore worker.
+
+1. As an operator or admin, create a paused schedule with the source cluster,
+   the OpenStack volume UUID and display name, the backup mode, and a
+   five-field UTC cron expression. For example, `0 2 * * *` runs daily at
+   02:00 UTC. Enable the schedule when ready. Pausing leaves already queued
+   tasks alone. A delayed worker queues the latest due slot only. If another
+   schedule or a manual backup is already queued or running for the same cluster
+   and volume, the due schedule waits without advancing its next run and queues
+   its latest due slot once that backup finishes. If the active backup belongs
+   to the same schedule, that schedule skips the duplicate slot and advances
+   to the next one.
+2. As an admin, create a retention policy and attach it to a schedule. Leave
+   either the age or copy limit blank to use only the other. With both set,
+   either limit can make an available backup eligible. The age is measured from
+   task completion. The copy limit counts available, policy-owned copies from
+   newest to oldest. Retention keeps each schedule's newest available backup
+   and its dependency chain, even after a long pause or repeated backup
+   failures. Lowering limits can affect older runs. Detach the policy to stop
+   scheduling future expirations.
+3. Review the policy worker's preview logs while `RETENTION_DELETE_ENABLED=0`.
+   Once automatic deletion is explicitly enabled, Cinder must confirm a backup
+   is available and has no dependent backups before the worker requests ordinary
+   deletion. A missing dependency flag blocks deletion. Manual backups,
+   untracked backups, active operations, and unresolved restores are protected.
+   Preview logs identify eligible backups by cluster, task, and backup ID.
+   An expiration marker hides the point from recovery and volume coverage
+   while Cinder confirms the result. Disabling deletion stops new DELETE
+   requests and continues reconciliation. Cinder HTTP 404 marks `deleted_at`
+   only after `list_backups` for that volume succeeds and omits the backup ID.
+   A restore request withdraws an unsent retention intent (`attempted_at` and
+   `deleted_at` still `NULL`) under the cluster lock. A confirmed rejection or a
+   fresh available status after an ambiguous attempt releases the marker. The
+   original task stays in history.
+4. As an admin, create a disabled notification channel and enable it when its
+   destination is ready. Review deliveries under **Failure notifications**.
+   An enable action applies to future terminal failures. Disable an obsolete
+   channel and create a replacement when rotating its destination credentials.
+
+Viewers can read schedules. Policy assignment, policy limits, notification
+destinations, and channel state require the admin role. Channel configuration
+is encrypted at rest and omitted from the page after saving.
+
+### Notification destinations
+
+- **Webhook:** configure an allowed HTTPS destination on port 443. The JSON
+  keys are `task_id`, `operation`, `resource_name`, `timestamp_utc`, and
+  `failure_summary`.
+- **Slack:** use an incoming webhook URL from `hooks.slack.com` or
+  `hooks.slack-gov.com` and allow the hostname in deployment settings.
+- **Email:** configure an allowlisted SMTP host, implicit TLS on port 465,
+  sender, recipient, and optional SMTP credentials.
+
+Only terminal backup and restore failures are queued for delivery. A failed send
+is retried at most twice. An interrupted send can produce a duplicate, so a
+webhook consumer can deduplicate by task ID. The task's result stays available
+whether or not the channel accepts the alert.
 
 ## Backup and restore details
 
@@ -78,7 +146,7 @@ compatible/shared backup backend.
 
 1. Pick an available recovery point and choose a destination cluster. For an
    overwrite, confirm the selected volume. It must be available and large enough
-   when both volume sizes are known.
+   for the backup. Choose a new destination volume if either size is unknown.
 2. For a cross-cluster restore, the worker exports and imports the backup record
    and saves the destination backup ID before requesting the restore. The worker
    records that it is about to submit the Cinder restore POST, then sends it once.
@@ -215,7 +283,9 @@ database-backed counts that work without JavaScript. Legacy query parameters
   downgrading drops the nullable `dest_volume_name` column (older rows fall back
   to displaying `dest_volume_id`).
 
-![Tasks page overview: one failed backup needs attention, one restore is in progress, and finished tasks are listed in a table](images/tasks.png)
+In the **Needs attention** and **In progress** tabs, select a task to read its
+incident detail. Cross-cluster restore tasks link to their observed route in
+**DR Topology**. The **Finished** tab keeps the task history.
 
 ### Incremental backup behavior
 

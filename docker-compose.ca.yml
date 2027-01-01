@@ -20,7 +20,7 @@ services:
         bind:
           create_host_path: false
 
-  worker:
+  worker: &worker_ca
     environment:
       REQUESTS_CA_BUNDLE: /etc/ops-dras/ca/private-ca.crt
     volumes:
@@ -30,3 +30,5 @@ services:
         read_only: true
         bind:
           create_host_path: false
+
+  policy-worker: *worker_ca

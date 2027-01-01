@@ -192,6 +192,28 @@ Images built from `docker/Dockerfile` include `/app/LICENSE`, `/app/NOTICE`,
 for bundled libraries), and set `org.opencontainers.image.source` and
 `org.opencontainers.image.licenses` labels.
 
+## Backup policy worker (v0.3.0 development)
+
+The policy worker requires PostgreSQL and migration `20270101_08`. The source
+Compose stack starts `policy-worker` alongside the ordinary queue worker once
+the web service has migrated the database and reported healthy. For the
+quick-start Compose file, choose a compatible image tag and enable the
+`backup-policies` profile. All replicas must share the same configuration and
+database. The private CA overlay mounts the configured PEM in both workers.
+
+The policy worker checks cron and notifications every `POLICY_WORKER_INTERVAL`
+seconds and retention every `RETENTION_WORKER_INTERVAL` seconds. Inventory
+and status reads run outside the cluster admission lock. Before a destructive
+request the worker rechecks the local snapshot and uses a bounded Cinder call.
+`RETENTION_DELETE_ENABLED` defaults to `0`. Keep it disabled to preview
+retention decisions in the worker logs.
+
+Set exact, comma-separated destination hosts in `NOTIFICATION_WEBHOOK_HOSTS`
+and `NOTIFICATION_SMTP_HOSTS`. Empty lists deny outbound notifications.
+Treat the host lists and their DNS as deployment configuration. Restrict worker
+egress to the approved endpoints. HTTPS redirects are disabled. SMTP uses
+implicit TLS. Channel secrets use the existing `CLUSTER_CREDENTIALS_KEY`.
+
 ## Health checks
 
 - `GET /healthz` reports that the web process is alive.
@@ -288,6 +310,12 @@ Keep **Verify SSL** enabled on every cluster in production. Do not inject CA
 certificates into running containers with `docker cp` or `docker commit`.
 
 ## SQLite migration
+
+The Backup Policies screen is read-only on SQLite. The legacy SQLite import
+copies users, clusters, and tasks. It warns that policy tables are excluded
+when those tables exist and refuses the migration if they contain rows.
+Reconcile and export any policy records before migrating, then recreate
+the policies on PostgreSQL.
 
 Legacy SQLite installations can be migrated to PostgreSQL:
 

@@ -8,7 +8,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from sqlalchemy import MetaData, Table, create_engine, inspect, select, text
+from sqlalchemy import MetaData, Table, create_engine, inspect, literal, select, text
 
 # Running a file inside scripts/ does not put the repository root on
 # sys.path, unlike `python -m ...`.
@@ -18,6 +18,9 @@ from app.db.schema import clusters, tasks, users
 
 
 TABLES = (users, clusters, tasks)
+POLICY_TABLES = {
+    "backup_schedules", "retention_policies", "retention_deletions", "notification_channels", "notification_deliveries",
+}
 
 
 def _source_rows(source, table):
@@ -26,6 +29,11 @@ def _source_rows(source, table):
     if table is tasks and "restore_submission_started" not in source_table.c:
         for row in rows:
             _classify_legacy_task(row)
+    if table is tasks:
+        # Policy ownership cannot be carried without the schedule and its history.
+        for row in rows:
+            row.pop("schedule_id", None)
+            row.pop("scheduled_for_utc", None)
     return rows
 
 
@@ -79,6 +87,15 @@ def main():
         if any(target.execute(select(table.c.id).limit(1)).first() for table in TABLES):
             sys.exit("Target database is not empty; refusing to merge data.")
         with source_engine.connect() as source:
+            populated_policies = any(
+                source.scalar(select(literal(1)).select_from(Table(name, MetaData(), autoload_with=source)).limit(1))
+                is not None
+                for name in sorted(source_tables & POLICY_TABLES)
+            )
+            if populated_policies:
+                sys.exit("SQLite contains backup policy records. Export and reconcile them before migrating.")
+            if source_tables & POLICY_TABLES:
+                print("Backup policy tables are not copied. Recreate policies on PostgreSQL.", file=sys.stderr)
             for table in TABLES:
                 rows = _source_rows(source, table)
                 if rows:

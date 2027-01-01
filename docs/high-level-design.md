@@ -1,9 +1,9 @@
 # High-Level Design
 
-This page explains how ops-dras works today (`v0.2.4`) and what is planned
-through `v0.4.0`. The [roadmap](ROADMAP.md) lists the scope of each release.
+This page describes the published `v0.2.4` baseline, the `v0.3.0` development
+branch, and the `v0.4.0` plan. See the [roadmap](ROADMAP.md) for release scope.
 
-| | Available in `v0.2.4` | Planned |
+| | Available in `v0.2.4` | Subsequent versions |
 | --- | --- | --- |
 | Backup | Cinder volumes, started by hand | Schedules and retention (`v0.3.0`) |
 | Recovery | One volume at a time, to the same cluster or another one | A whole boot-from-volume VM with its root and data disks (`v0.4.0`) |
@@ -34,20 +34,57 @@ applies to the planned VM recovery.
 [Operations and Protection](operations.md#backup-and-restore-details) has the
 detailed backup and restore flows.
 
+## Preview 506 operations workspace
+
+<img src="diagrams/preview-506-operations.svg" alt="The Restore workspace checks target volume status and size. The DR Topology view shows routes observed in stored tasks. Incident Monitoring shows recorded task stages and a browser-local verification checklist.">
+
+Restore preflight follows the same overwrite rules in the UI and on the server.
+DR Topology derives routes and timestamps from stored tasks. Connection test
+results are scoped to the current session. Incident Monitoring keeps the
+verification checklist in the current browser and shows the latest persisted
+task state.
+
 ## Target workflow
 
-None of the dashed steps are available yet.
+Dashed steps in this overview describe the target from the published baseline.
+The dedicated policy diagram below shows the implementation under development.
 
 <img src="diagrams/workflow-target.svg" alt="Target workflow. In v0.3.0, a schedule starts volume backups, retention prunes them by age or count, and failures send an alert by webhook, Slack, or email. In v0.4.0, the operator picks a recovery point with root and data disks and maps the flavor, network, port, and security group. ops-dras validates quota, mappings, and backup storage, and stops before creating anything if there is an issue. It then restores the root disk and the data disks, prepares security groups and ports, creates the VM from the root volume, and attaches the data disks. The rebuilt VM is SHUTOFF with no floating IP. A boot drill runs only if the operator approves it and sets a time limit: the VM boots on an isolated network, ops-dras reports the boot result and duration, and then cleans up only the drill resources. Backing up volumes is the only step that works today.">
 
-### Protect (v0.3.0)
+### Protect (v0.3.0 development)
 
-- A schedule creates one backup per volume for each scheduled time, even if the
-  schedule is processed twice.
-- Retention removes only backups created by its own policy. It keeps manual
-  backups and any parent that a remaining incremental backup needs.
-- An alert carries the task ID and a reason that is safe to share. A failed alert
-  does not change the task result.
+<img src="diagrams/backup-policies.svg" alt="A policy worker writes one backup task for the newest due UTC slot. Retention rechecks expired scheduled leaves against Cinder and defers during active operations. A failed or unverified task writes a redacted event for each enabled channel, which the policy worker sends independently.">
+
+- The policy worker uses croniter 8.0.1 for five-field cron parsing and UTC slot
+  calculation. The pinned release supports Python 3.12 and publishes build
+  provenance. PostgreSQL serializes schedule scans with an advisory lock and enforces a
+  unique task per schedule, volume, and UTC slot. Each transaction queues a task
+  and advances its schedule together. A restart coalesces missed runs to the
+  newest due slot. If another schedule or a manual backup is active on that
+  cluster and volume, the due schedule waits without advancing its next run and
+  runs its newest due slot afterward; deferred schedules are filtered before
+  `LIMIT 50`. If the active backup belongs to the same schedule, the scheduler
+  advances the clock and skips the duplicate slot.
+- Retention counts available copies owned by each schedule. Age or copy limits
+  identify candidates. The worker compares local parent links against Cinder
+  inventory and requires Cinder to affirm that the candidate has no dependent
+  backups. Manual backups and each schedule's newest available backup and
+  dependency chain are protected. Cinder inventory and detail reads run outside
+  the cluster advisory lock. The worker verifies the local snapshot and checks
+  active tasks under the lock before submitting a bounded DELETE. An attempt
+  marker commits before the request. Preview mode reconciles existing markers
+  and never submits a DELETE. An HTTP 404 sets `deleted_at` only when
+  `list_backups` for that volume succeeds and omits the backup ID. A restore
+  request withdraws any unsent intent (`attempted_at` and `deleted_at` still
+  `NULL`) under the cluster lock. A definitive rejection withdraws the marker.
+  An ambiguous result requires a fresh available observation after a one-minute
+  settle interval before restores can resume.
+- Failed or unverified backup and restore tasks write a delivery row per enabled
+  channel in the same transaction as the task result. The notification loop
+  claims delivery rows independently and retries up to three total attempts.
+  Payloads use safe summaries and include task ID, operation, resource name,
+  and UTC timestamp. An interrupted send can be delivered again after its lease
+  expires.
 
 ### Rebuild the VM (v0.4.0)
 

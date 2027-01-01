@@ -201,30 +201,30 @@ class OpenStackClient:
                 timeout=timeout,
                 verify=verify,
             )
-        except requests.exceptions.SSLError as exc:
+        except requests.exceptions.SSLError:
             raise OpenStackError(
-                f"[{self.name}] TLS verification failed for Keystone at {url}: {exc}",
+                "TLS verification failed for Keystone",
                 code="tls_verification_failed", retryable=False,
-            ) from exc
-        except requests.RequestException as exc:
+            ) from None
+        except requests.RequestException:
             raise OpenStackError(
-                f"[{self.name}] failed to reach Keystone at {url}: {exc}",
+                "Unable to reach Keystone",
                 code="keystone_network", retryable=True,
-            ) from exc
-        except OSError as exc:
+            ) from None
+        except OSError:
             if isinstance(verify, str):
                 raise OpenStackError(
-                    f"[{self.name}] failed to read CA bundle {verify}: {exc}",
+                    "Unable to read the configured CA bundle",
                     code="tls_ca_bundle_invalid", retryable=False,
-                ) from exc
+                ) from None
             raise OpenStackError(
-                f"[{self.name}] failed to reach Keystone at {url}: {exc}",
+                "Unable to reach Keystone",
                 code="keystone_network", retryable=False,
-            ) from exc
+            ) from None
 
         if resp.status_code != 201:
             raise OpenStackError(
-                f"[{self.name}] Keystone auth failed ({resp.status_code}) at {url}: {resp.text[:500]}",
+                f"Keystone authentication failed (HTTP {resp.status_code})",
                 code="keystone_auth", http_status=resp.status_code,
                 retryable=resp.status_code == 429 or resp.status_code >= 500,
             )
@@ -233,7 +233,7 @@ class OpenStackClient:
         payload = self._json(resp, url)
         if not isinstance(payload, dict) or not isinstance(payload.get("token"), dict):
             raise OpenStackError(
-                f"[{self.name}] Keystone auth response missing token payload from {url}",
+                "Keystone authentication response is missing the token payload",
                 code="invalid_json",
             )
         token_data = payload["token"]
@@ -337,14 +337,14 @@ class OpenStackClient:
             self.authenticate()
         return {"X-Auth-Token": self._token, "Content-Type": "application/json"}
 
-    def _json(self, resp, url):
+    def _json(self, resp, _url):
         try:
             return resp.json()
-        except ValueError as exc:
+        except ValueError:
             raise OpenStackError(
-                f"[{self.name}] expected JSON from {url} but got: {resp.text[:300]}",
+                "OpenStack returned an invalid JSON response",
                 code="invalid_json",
-            ) from exc
+            ) from None
 
     def _request(self, method, path, retry_on_401=None, **kwargs):
         if retry_on_401 is None:
@@ -358,34 +358,36 @@ class OpenStackClient:
                 method, url, headers=headers, timeout=timeout,
                 verify=verify, **kwargs,
             )
-        except requests.exceptions.SSLError as exc:
+        except requests.exceptions.SSLError:
             raise OpenStackError(
-                f"[{self.name}] TLS verification failed for {method} {url}: {exc}",
+                "TLS verification failed for Cinder",
                 code="tls_verification_failed", retryable=False,
-            ) from exc
-        except requests.RequestException as exc:
+            ) from None
+        except requests.RequestException:
             raise OpenStackError(
-                f"[{self.name}] {method} {url} failed: {exc}",
+                "Unable to reach Cinder",
                 code="cinder_network", retryable=True,
-            ) from exc
-        except OSError as exc:
+            ) from None
+        except OSError:
             if isinstance(verify, str):
                 raise OpenStackError(
-                    f"[{self.name}] failed to read CA bundle {verify}: {exc}",
+                    "Unable to read the configured CA bundle",
                     code="tls_ca_bundle_invalid", retryable=False,
-                ) from exc
+                ) from None
             raise OpenStackError(
-                f"[{self.name}] {method} {url} failed: {exc}",
+                "Unable to reach Cinder",
                 code="cinder_network", retryable=False,
-            ) from exc
+            ) from None
 
         if resp.status_code == 401 and retry_on_401:
             self._token = None
             self._cinder_endpoint = None
             return self._request(method, path, retry_on_401=False, **kwargs)
         if resp.status_code >= 400:
+            if kwargs.get("stream"):
+                resp.close()
             raise OpenStackError(
-                f"[{self.name}] {method} {url} -> {resp.status_code}: {resp.text[:500]}",
+                f"Cinder rejected the request (HTTP {resp.status_code})",
                 code="cinder_http", http_status=resp.status_code,
                 retryable=resp.status_code == 429 or resp.status_code >= 500,
             )
@@ -404,7 +406,7 @@ class OpenStackClient:
         volume = payload.get("volume") if isinstance(payload, dict) else None
         if not isinstance(volume, dict):
             raise OpenStackError(
-                f"[{self.name}] expected volume object from {resp.url}",
+                "OpenStack returned an invalid volume response",
                 code="invalid_json",
             )
         return volume
@@ -415,7 +417,7 @@ class OpenStackClient:
         backup = payload.get("backup") if isinstance(payload, dict) else None
         if not isinstance(backup, dict):
             raise OpenStackError(
-                f"[{self.name}] expected backup object from {resp.url}",
+                "OpenStack returned an invalid backup response",
                 code="invalid_json",
             )
         return backup
@@ -454,7 +456,8 @@ class OpenStackClient:
             time.sleep(interval)
             elapsed += interval
         raise OpenStackError(
-            f"[{self.name}] timed out waiting for backup {backup_id} to reach {target_statuses}"
+            f"Timed out waiting for backup {backup_id} to complete",
+            code="backup_timeout",
         )
 
     def export_record(self, backup_id):
