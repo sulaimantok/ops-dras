@@ -1,0 +1,33 @@
+# HTTPS reverse proxy template for ops-dras (Caddy v2).
+# Keep SESSION_COOKIE_SECURE=1 in .env (the default) when serving over HTTPS.
+# Bind ops-dras to 127.0.0.1:8080 (default in docker-compose.quickstart.yml).
+#
+# Replace ops-dras.example.internal with your FQDN.
+# For a private CA or existing certificate, uncomment one of the tls lines below.
+
+ops-dras.example.internal {
+	# tls /etc/ssl/ops-dras/fullchain.pem /etc/ssl/ops-dras/privkey.pem
+	# tls internal
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		# Enable only after HTTPS is confirmed working end-to-end.
+		# Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	request_body {
+		max_size 1MB
+	}
+
+	# Single-hop only (direct client -> Caddy -> ops-dras): {remote_host}
+	# overwrites any client-supplied X-Forwarded-For header. Behind another
+	# load balancer, {remote_host} is the LB address unless you configure
+	# trusted_proxies globally and forward the validated client IP instead.
+	reverse_proxy 127.0.0.1:8080 {
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-For {remote_host}
+	}
+}

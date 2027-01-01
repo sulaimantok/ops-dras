@@ -1,0 +1,74 @@
+# HTTPS reverse proxy template for ops-dras (Nginx).
+# Keep SESSION_COOKIE_SECURE=1 in .env (the default) when serving over HTTPS.
+# Bind ops-dras to 127.0.0.1:8080 (default in docker-compose.quickstart.yml).
+#
+# Replace ops-dras.example.internal and the certificate paths below.
+# Reject unknown Host headers if this config is the default virtual host.
+
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+    return 444;
+}
+
+server {
+    listen 443 ssl default_server;
+    listen [::]:443 ssl default_server;
+    server_name _;
+    # Requires Nginx >= 1.19.4; avoids needing a dummy certificate on default_server.
+    ssl_reject_handshake on;
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ops-dras.example.internal;
+
+    return 301 https://ops-dras.example.internal$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on; # On Nginx < 1.25.1, remove this line and use "listen 443 ssl http2;".
+    server_name ops-dras.example.internal;
+
+    ssl_certificate /etc/ssl/ops-dras/fullchain.pem;
+    ssl_certificate_key /etc/ssl/ops-dras/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;
+    ssl_session_timeout 1d;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_tickets off;
+
+    server_tokens off;
+    client_max_body_size 1m;
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    # Enable only after HTTPS is confirmed working end-to-end.
+    # add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_redirect off;
+
+        # Match Gunicorn --timeout 120 in docker/Dockerfile.
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+
+        proxy_set_header Host ops-dras.example.internal;
+        proxy_set_header X-Real-IP $remote_addr;
+        # Overwrite X-Forwarded-For on a single-hop proxy because login rate
+        # limiting reads the first entry. If behind an upstream load balancer,
+        # configure set_real_ip_from/real_ip_header before forwarding.
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host ops-dras.example.internal;
+        proxy_set_header X-Forwarded-Port $server_port;
+    }
+}

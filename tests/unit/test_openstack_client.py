@@ -1,9 +1,20 @@
+import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
+import json
+import os
+import ssl
+import threading
 from unittest.mock import Mock, patch
 
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 import pytest
 import requests
 
-from app.services.openstack import OpenStackClient, OpenStackError
+from app.services.openstack import OpenStackClient, OpenStackError, friendly_cluster_error, resolve_ca_bundle
 from config import Config
 
 
@@ -721,3 +732,286 @@ def test_client_auth_timeout_without_deadline_applies_to_authenticate(post):
     auth_timeout = post.call_args.kwargs["timeout"]
     assert isinstance(auth_timeout, tuple) and len(auth_timeout) == 2
     assert sum(auth_timeout) <= 4.001
+
+
+def _generate_test_ca(common_name):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    ski = x509.SubjectKeyIdentifier.from_public_key(key.public_key())
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True, content_commitment=False, key_encipherment=False,
+                data_encipherment=False, key_agreement=False, key_cert_sign=True,
+                crl_sign=True, encipher_only=False, decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(ski, critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ski), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    return key, cert
+
+
+def _generate_server_cert(ca_key, ca_cert):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    ca_ski = ca_cert.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(ca_cert.subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True, content_commitment=False, key_encipherment=True,
+                data_encipherment=False, key_agreement=False, key_cert_sign=False,
+                crl_sign=False, encipher_only=False, decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ca_ski), critical=False)
+        .add_extension(
+            x509.SubjectAlternativeName([
+                x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+                x509.DNSName("localhost"),
+            ]),
+            critical=False,
+        )
+        .sign(ca_key, hashes.SHA256())
+    )
+    return key, cert
+
+
+def _write_pem(path, cert=None, key=None):
+    if cert is not None:
+        path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    else:
+        path.write_bytes(
+            key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
+        )
+    return path
+
+
+def _start_loopback_openstack_tls_server(tmp_path):
+    trusted_ca_key, trusted_ca_cert = _generate_test_ca("ops-dras-test-trusted-ca")
+    _, untrusted_ca_cert = _generate_test_ca("ops-dras-test-untrusted-ca")
+    server_key, server_cert = _generate_server_cert(trusted_ca_key, trusted_ca_cert)
+
+    trusted_ca_pem = _write_pem(tmp_path / "trusted-ca.pem", cert=trusted_ca_cert)
+    untrusted_ca_pem = _write_pem(tmp_path / "untrusted-ca.pem", cert=untrusted_ca_cert)
+    server_cert_pem = _write_pem(tmp_path / "server-cert.pem", cert=server_cert)
+    server_key_pem = _write_pem(tmp_path / "server-key.pem", key=server_key)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            port = self.server.server_port
+            body = json.dumps({
+                "token": {
+                    "project": {"id": "project-id"},
+                    "catalog": [
+                        {
+                            "type": "block-storage",
+                            "endpoints": [
+                                {
+                                    "interface": "public",
+                                    "url": f"https://127.0.0.1:{port}/v3",
+                                    "region": "RegionOne",
+                                }
+                            ],
+                        }
+                    ],
+                }
+            }).encode()
+            self.send_response(201)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("X-Subject-Token", "tok-tls")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            body = json.dumps({"volumes": [{"id": "vol-tls-1", "status": "available"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(certfile=str(server_cert_pem), keyfile=str(server_key_pem))
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread, trusted_ca_pem, untrusted_ca_pem
+
+
+def test_loopback_tls_succeeds_with_trusted_ca_and_rejects_untrusted_ca(tmp_path, monkeypatch):
+    server, thread, trusted_ca_pem, untrusted_ca_pem = _start_loopback_openstack_tls_server(tmp_path)
+    try:
+        cfg = config()
+        cfg["auth_url"] = f"https://127.0.0.1:{server.server_port}/v3"
+
+        monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(trusted_ca_pem))
+        client = OpenStackClient(cfg, timeout=5, retry_on_401=False)
+        volumes = client.list_volumes()
+        assert volumes == [{"id": "vol-tls-1", "status": "available"}]
+
+        # Explicit ca_bundle parameter also validates against the trusted CA.
+        monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+        explicit_client = OpenStackClient(cfg, timeout=5, retry_on_401=False, ca_bundle=str(trusted_ca_pem))
+        assert explicit_client.list_volumes() == [{"id": "vol-tls-1", "status": "available"}]
+
+        # Untrusted CA must fail verification without retrying.
+        monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(untrusted_ca_pem))
+        with pytest.raises(OpenStackError) as untrusted_err:
+            OpenStackClient(cfg, timeout=5, retry_on_401=False).list_volumes()
+        assert untrusted_err.value.code == "tls_verification_failed"
+        assert untrusted_err.value.retryable is False
+
+        # Default trust store must also reject the private test CA when unset.
+        monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+        with pytest.raises(OpenStackError) as default_err:
+            OpenStackClient(cfg, timeout=5, retry_on_401=False).list_volumes()
+        assert default_err.value.code == "tls_verification_failed"
+        assert default_err.value.retryable is False
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_resolve_ca_bundle_rejects_missing_and_directory_paths(tmp_path, monkeypatch):
+    missing = tmp_path / "does-not-exist.crt"
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(missing))
+    with pytest.raises(OpenStackError) as missing_err:
+        resolve_ca_bundle()
+    assert missing_err.value.code == "tls_ca_bundle_invalid"
+    assert missing_err.value.retryable is False
+
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(tmp_path))
+    with pytest.raises(OpenStackError) as dir_err:
+        resolve_ca_bundle()
+    assert dir_err.value.code == "tls_ca_bundle_invalid"
+    assert dir_err.value.retryable is False
+
+    monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+    assert resolve_ca_bundle() is None
+
+
+def test_resolve_ca_bundle_rejects_unreadable_file(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root can read chmod 000 files")
+    ca_file = tmp_path / "unreadable.crt"
+    ca_file.write_text("placeholder", encoding="utf-8")
+    ca_file.chmod(0)
+    try:
+        with pytest.raises(OpenStackError) as err:
+            resolve_ca_bundle(str(ca_file))
+        assert err.value.code == "tls_ca_bundle_invalid"
+        assert err.value.retryable is False
+    finally:
+        ca_file.chmod(0o644)
+
+
+@patch("app.services.openstack.requests.request")
+@patch("app.services.openstack.requests.post")
+def test_openstack_client_never_passes_verify_false_when_ssl_enabled(post, request, tmp_path, monkeypatch):
+    ca_file = tmp_path / "ca.pem"
+    ca_file.write_text("dummy", encoding="utf-8")
+
+    post.return_value = _auth_ok_resp("tok-1")
+    request.return_value = _http_resp(
+        200, "https://cinder.example/v3/project-id/volumes/detail", payload={"volumes": []}
+    )
+
+    monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+    OpenStackClient(config(), timeout=5, retry_on_401=False).list_volumes()
+    assert post.call_args.kwargs["verify"] is True
+    assert request.call_args.kwargs["verify"] is True
+
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(ca_file))
+    OpenStackClient(config(), timeout=5, retry_on_401=False).list_volumes()
+    assert post.call_args.kwargs["verify"] == str(ca_file)
+    assert request.call_args.kwargs["verify"] == str(ca_file)
+
+
+@patch("app.services.openstack.requests.request")
+@patch("app.services.openstack.requests.post")
+def test_ssl_error_on_keystone_and_cinder_is_non_retryable(post, request):
+    post.side_effect = requests.exceptions.SSLError("certificate verify failed")
+    with pytest.raises(OpenStackError) as auth_err:
+        OpenStackClient(config(), timeout=5, retry_on_401=False).authenticate()
+    assert auth_err.value.code == "tls_verification_failed"
+    assert auth_err.value.retryable is False
+
+    client = OpenStackClient(config(), timeout=5, retry_on_401=False)
+    client._token = "tok-1"
+    client._cinder_endpoint = "https://cinder.example/v3/project-id"
+    request.side_effect = requests.exceptions.SSLError("certificate verify failed")
+    with pytest.raises(OpenStackError) as cinder_err:
+        client.list_volumes()
+    assert cinder_err.value.code == "tls_verification_failed"
+    assert cinder_err.value.retryable is False
+
+
+@patch("app.services.openstack.requests.request")
+@patch("app.services.openstack.requests.post")
+def test_ca_bundle_oserror_during_request_is_non_retryable(post, request, tmp_path, monkeypatch):
+    ca_file = tmp_path / "ca.pem"
+    ca_file.write_text("dummy", encoding="utf-8")
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(ca_file))
+
+    post.side_effect = PermissionError("permission denied")
+    with pytest.raises(OpenStackError) as auth_err:
+        OpenStackClient(config(), timeout=5, retry_on_401=False).authenticate()
+    assert auth_err.value.code == "tls_ca_bundle_invalid"
+    assert auth_err.value.retryable is False
+
+    client = OpenStackClient(config(), timeout=5, retry_on_401=False)
+    client._token = "tok-1"
+    client._cinder_endpoint = "https://cinder.example/v3/project-id"
+    request.side_effect = PermissionError("permission denied")
+    with pytest.raises(OpenStackError) as cinder_err:
+        client.list_volumes()
+    assert cinder_err.value.code == "tls_ca_bundle_invalid"
+    assert cinder_err.value.retryable is False
+
+
+@pytest.mark.parametrize(
+    ("code", "snippet"),
+    [
+        ("tls_ca_bundle_invalid", "REQUESTS_CA_BUNDLE"),
+        ("tls_verification_failed", "TLS certificate verification failed"),
+    ],
+)
+def test_friendly_cluster_error_covers_tls_codes(code, snippet):
+    summary, _ = friendly_cluster_error("region-tls", OpenStackError("tls detail", code=code, retryable=False))
+    assert snippet in summary
