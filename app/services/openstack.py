@@ -7,6 +7,7 @@ since the app only needs a handful of calls (auth, list volumes, create
 backup, export/import record, restore).
 """
 import logging
+import os
 import time
 
 import requests
@@ -39,11 +40,43 @@ def parse_size_gib(obj):
     return None
 
 
+def resolve_ca_bundle(ca_bundle=None):
+    """Return a validated CA bundle file path, or None when unset.
+
+    Must point to a trusted admin-controlled path; isfile follows symlinks and
+    os.access cannot eliminate TOCTOU races before requests opens the file.
+    """
+    raw = os.environ.get("REQUESTS_CA_BUNDLE", "") if ca_bundle is None else ca_bundle
+    path = str(raw).strip()
+    if not path:
+        return None
+    if not os.path.isfile(path):
+        raise OpenStackError(
+            f"Configured CA bundle path does not exist or is not a file: {path}",
+            code="tls_ca_bundle_invalid",
+            retryable=False,
+        )
+    if not os.access(path, os.R_OK):
+        raise OpenStackError(
+            f"Configured CA bundle path is not readable: {path}",
+            code="tls_ca_bundle_invalid",
+            retryable=False,
+        )
+    return path
+
+
 def friendly_cluster_error(cluster_name, exc):
     """Return a plain operator-facing summary paired with the raw error detail."""
     code = getattr(exc, "code", "")
     status = getattr(exc, "http_status", None)
-    if code in {"timeout", "keystone_network", "cinder_network"}:
+    if code == "tls_ca_bundle_invalid":
+        summary = f"TLS CA bundle configuration is invalid for {cluster_name}. Check REQUESTS_CA_BUNDLE."
+    elif code == "tls_verification_failed":
+        summary = (
+            f"TLS certificate verification failed for {cluster_name}. "
+            "Check the endpoint certificate and REQUESTS_CA_BUNDLE."
+        )
+    elif code in {"timeout", "keystone_network", "cinder_network"}:
         summary = f"{cluster_name} is not responding. Check the cluster in Clusters or try again."
     elif code == "keystone_auth":
         summary = f"Authentication failed on {cluster_name}. Check its credentials in Clusters."
@@ -66,7 +99,7 @@ class OpenStackClient:
     BACKUP_RESTORE_REMOVED_STATUSES = frozenset({"deleting", "deleted"})
     MAX_CONSECUTIVE_401_ERRORS = 5
 
-    def __init__(self, cluster_cfg, timeout=30, deadline=None, retry_on_401=True, auth_timeout=None):
+    def __init__(self, cluster_cfg, timeout=30, deadline=None, retry_on_401=True, auth_timeout=None, ca_bundle=None):
         """cluster_cfg is a dict as returned by db.get_cluster()."""
         self.name = cluster_cfg["name"]
         self.auth_url = cluster_cfg["auth_url"].rstrip("/")
@@ -81,6 +114,7 @@ class OpenStackClient:
         self.project_domain = cluster_cfg["project_domain"] or "Default"
         self.region = cluster_cfg["region"] or None
         self.verify_ssl = bool(cluster_cfg["verify_ssl"])
+        self._ca_bundle = ca_bundle
         self.timeout = timeout
         self._deadline = deadline
         self._retry_on_401 = retry_on_401
@@ -88,6 +122,12 @@ class OpenStackClient:
 
         self._token = None
         self._cinder_endpoint = None
+
+    def _resolve_verify(self):
+        if not self.verify_ssl:
+            return False
+        ca_bundle = resolve_ca_bundle(self._ca_bundle)
+        return ca_bundle if ca_bundle is not None else True
 
     def _effective_timeout(self, cap=None):
         if self._deadline is None:
@@ -153,17 +193,33 @@ class OpenStackClient:
         """Fetch a scoped Keystone token and locate the volumev3 endpoint."""
         url = f"{self.auth_url}/auth/tokens"
         timeout = self._effective_timeout(cap=self._auth_timeout)
+        verify = self._resolve_verify()
         try:
             resp = requests.post(
                 url,
                 json=self._build_auth_payload(),
                 timeout=timeout,
-                verify=self.verify_ssl,
+                verify=verify,
             )
+        except requests.exceptions.SSLError as exc:
+            raise OpenStackError(
+                f"[{self.name}] TLS verification failed for Keystone at {url}: {exc}",
+                code="tls_verification_failed", retryable=False,
+            ) from exc
         except requests.RequestException as exc:
             raise OpenStackError(
                 f"[{self.name}] failed to reach Keystone at {url}: {exc}",
                 code="keystone_network", retryable=True,
+            ) from exc
+        except OSError as exc:
+            if isinstance(verify, str):
+                raise OpenStackError(
+                    f"[{self.name}] failed to read CA bundle {verify}: {exc}",
+                    code="tls_ca_bundle_invalid", retryable=False,
+                ) from exc
+            raise OpenStackError(
+                f"[{self.name}] failed to reach Keystone at {url}: {exc}",
+                code="keystone_network", retryable=False,
             ) from exc
 
         if resp.status_code != 201:
@@ -296,15 +352,31 @@ class OpenStackClient:
         url = f"{self._base_url()}{path}"
         headers = self._headers()
         timeout = self._effective_timeout()
+        verify = self._resolve_verify()
         try:
             resp = requests.request(
                 method, url, headers=headers, timeout=timeout,
-                verify=self.verify_ssl, **kwargs,
+                verify=verify, **kwargs,
             )
+        except requests.exceptions.SSLError as exc:
+            raise OpenStackError(
+                f"[{self.name}] TLS verification failed for {method} {url}: {exc}",
+                code="tls_verification_failed", retryable=False,
+            ) from exc
         except requests.RequestException as exc:
             raise OpenStackError(
                 f"[{self.name}] {method} {url} failed: {exc}",
                 code="cinder_network", retryable=True,
+            ) from exc
+        except OSError as exc:
+            if isinstance(verify, str):
+                raise OpenStackError(
+                    f"[{self.name}] failed to read CA bundle {verify}: {exc}",
+                    code="tls_ca_bundle_invalid", retryable=False,
+                ) from exc
+            raise OpenStackError(
+                f"[{self.name}] {method} {url} failed: {exc}",
+                code="cinder_network", retryable=False,
             ) from exc
 
         if resp.status_code == 401 and retry_on_401:

@@ -98,6 +98,9 @@ printf '%s\n' \
   'LOGIN_RATE_LIMIT_ATTEMPTS=5' \
   'LOGIN_RATE_LIMIT_WINDOW=300' \
   'REQUIRE_HTTPS_AUTH_URL=1' \
+  '' \
+  '# Optional: host path to a PEM CA bundle for docker-compose.ca.yml' \
+  '# OPENSTACK_CA_BUNDLE_HOST_PATH=/absolute/path/to/openstack-ca-bundle.crt' \
   >&3
 exec 3>&-
 chmod 600 "$target"
