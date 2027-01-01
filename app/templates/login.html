@@ -4,16 +4,31 @@
 <div class="login-wrap">
   <form class="login-card" method="post">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <h1>ops-dras</h1>
-    <p class="subtitle">Disaster Recovery as a Service for OpenStack</p>
+    <div class="login-head">
+      <svg class="login-brand-mark" aria-hidden="true" viewBox="0 0 24 24" fill="none">
+        <rect x="2.5" y="4.5" width="8.5" height="15" rx="2.2" stroke="#60a5fa" stroke-width="2"/>
+        <rect x="13" y="4.5" width="8.5" height="15" rx="2.2" stroke="#38bdf8" stroke-width="2"/>
+        <path d="M6.8 12h10.4m-2.7-2.6L17.2 12l-2.7 2.6" stroke="#f8fafc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <div>
+        <h1>ops-dras</h1>
+        <p class="subtitle">Disaster Recovery as a Service for OpenStack</p>
+      </div>
+    </div>
 
-    <label for="username">Username</label>
-    <input type="text" id="username" name="username" autocomplete="username" required autofocus>
+    <div class="login-body">
+      <div class="field">
+        <label class="f" for="username">Username</label>
+        <input type="text" id="username" name="username" autocomplete="username" required autofocus>
+      </div>
 
-    <label for="password">Password</label>
-    <input type="password" id="password" name="password" autocomplete="current-password" required>
+      <div class="field">
+        <label class="f" for="password">Password</label>
+        <input type="password" id="password" name="password" autocomplete="current-password" required>
+      </div>
 
-    <button type="submit">Sign in</button>
+      <button type="submit" class="btn btn-primary">Sign in</button>
+    </div>
   </form>
 </div>
 {% endblock %}

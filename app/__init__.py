@@ -1,6 +1,6 @@
 import logging
 
-from flask import Flask
+from flask import Flask, session
 
 from config import Config
 from app import db as db_module
@@ -26,11 +26,22 @@ def create_app(config_object=Config):
     app.jinja_env.filters["fmt_utc"] = format_utc
     app.jinja_env.filters["fmt_gib"] = format_gib
     app.jinja_env.filters["fmt_duration"] = format_duration
+
+    def _attention_count():
+        if not session.get("user_id"):
+            return 0
+        try:
+            return int(db_module.task_tab_counts().get("attention", 0))
+        except Exception:
+            app.logger.debug("Unable to load attention_count for sidebar badge", exc_info=True)
+            return 0
+
     app.context_processor(
         lambda: {
             "csrf_token": csrf_token,
             "app_version": __version__,
             "default_backup_mode": DEFAULT_BACKUP_MODE,
+            "attention_count": _attention_count(),
         }
     )
 

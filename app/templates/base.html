@@ -4,49 +4,180 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}ops-dras{% endblock %}</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='images/favicon.svg') }}">
   <script>document.documentElement.classList.add('js');</script>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
-<body>
+<body class="{{ 'has-shell' if session.get('user_id') else 'auth-page' }}">
   <a href="#main" class="skip-link">Skip to content</a>
-  {% if session.get('user_id') %}
+  {% set has_shell = session.get('user_id') %}
+  {% if has_shell %}
   {% set ep = request.endpoint or '' %}
-  <header class="topbar">
-    <div class="brand">ops-dras</div>
-    <button type="button" class="btn btn-secondary nav-toggle" aria-expanded="false" aria-controls="main-nav">Menu</button>
-    <nav id="main-nav" aria-label="Main">
-      <a href="{{ url_for('dashboard.index') }}"{% if ep.startswith('dashboard.') %} aria-current="page"{% endif %}>Dashboard</a>
-      <a href="{{ url_for('volumes.list_volumes') }}"{% if ep.startswith('volumes.') %} aria-current="page"{% endif %}>Volumes</a>
-      <a href="{{ url_for('protection.index') }}"{% if ep.startswith('protection.') %} aria-current="page"{% endif %}>Protection</a>
-      <a href="{{ url_for('backups.list_backups') }}"{% if ep.startswith('backups.') %} aria-current="page"{% endif %}>Tasks</a>
-      <a href="{{ url_for('clusters.list_clusters') }}"{% if ep.startswith('clusters.') %} aria-current="page"{% endif %}>Clusters</a>
-      {% if session.get('role') == 'admin' %}<a href="{{ url_for('admin.index') }}"{% if ep.startswith('admin.') %} aria-current="page"{% endif %}>Admin</a>{% endif %}
-    </nav>
-    <div class="user">
-      <span>{{ session.get('username') }} ({{ session.get('role', 'viewer')|title }})</span>
-      <span aria-hidden="true">&middot;</span>
-      <a href="{{ url_for('auth.logout') }}">Log out</a>
-    </div>
-  </header>
+  {% if ep.startswith('dashboard.') %}
+    {% set nav_group = 'Overview' %}{% set nav_label = 'Dashboard' %}
+  {% elif ep.startswith('volumes.') %}
+    {% set nav_group = 'Overview' %}{% set nav_label = 'Volume Inventory' %}
+  {% elif ep.startswith('protection.') %}
+    {% set nav_group = 'Protection' %}{% set nav_label = 'Backup & Recovery' %}
+  {% elif ep.startswith('backups.') %}
+    {% set nav_group = 'Operations' %}{% set nav_label = 'Tasks' %}
+  {% elif ep.startswith('clusters.') %}
+    {% set nav_group = 'System' %}{% set nav_label = 'Clusters' %}
+  {% elif ep.startswith('admin.') %}
+    {% set nav_group = 'System' %}{% set nav_label = 'Administration' %}
+  {% else %}
+    {% set nav_group = 'Console' %}{% set nav_label = 'ops-dras' %}
+  {% endif %}
+  <div class="app-shell">
+    <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
+    <aside class="sidebar" id="sidebar-nav" aria-label="Primary navigation">
+      <div class="sidebar-head">
+        <a href="{{ url_for('dashboard.index') }}" class="brand">
+          <svg class="brand-mark" aria-hidden="true" viewBox="0 0 24 24" fill="none">
+            <rect x="2.5" y="4.5" width="8.5" height="15" rx="2.2" stroke="#60a5fa" stroke-width="2"/>
+            <rect x="13" y="4.5" width="8.5" height="15" rx="2.2" stroke="#38bdf8" stroke-width="2"/>
+            <path d="M6.8 12h10.4m-2.7-2.6L17.2 12l-2.7 2.6" stroke="#f8fafc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span class="brand-text">
+            <span class="brand-name">ops-dras</span>
+            <span class="brand-sub">Disaster Recovery</span>
+          </span>
+        </a>
+        <button type="button" class="drawer-close" aria-label="Close navigation menu">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          <span>Close</span>
+        </button>
+      </div>
+
+      <nav id="main-nav" aria-label="Main">
+        <div class="nav-group">
+          <div class="nav-group-label">Overview</div>
+          <ul class="nav-list">
+            <li>
+              <a class="nav-item" href="{{ url_for('dashboard.index') }}"{% if ep.startswith('dashboard.') %} aria-current="page"{% endif %}>
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>
+                <span class="nav-item-label">Dashboard</span>
+              </a>
+            </li>
+            <li>
+              <a class="nav-item" href="{{ url_for('volumes.list_volumes') }}"{% if ep.startswith('volumes.') %} aria-current="page"{% endif %}>
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v6H3zM3 14h18v6H3zM6 7h2M6 17h2"/></svg>
+                <span class="nav-item-label">Volume Inventory</span>
+              </a>
+            </li>
+          </ul>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-label">Protection</div>
+          <ul class="nav-list">
+            <li>
+              <a class="nav-item" href="{{ url_for('protection.index') }}"{% if ep.startswith('protection.') %} aria-current="page"{% endif %}>
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/></svg>
+                <span class="nav-item-label">Backup &amp; Recovery</span>
+              </a>
+            </li>
+          </ul>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-label">Operations</div>
+          <ul class="nav-list">
+            <li>
+              <a class="nav-item" href="{{ url_for('backups.list_backups') }}"{% if ep.startswith('backups.') %} aria-current="page"{% endif %}>
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3L2 21H22zM12 9v5M12 17v.2"/></svg>
+                <span class="nav-item-label">Tasks</span>
+                {% if attention_count and attention_count > 0 %}
+                  <span class="nav-count" aria-label="{{ attention_count }} needing attention">{{ attention_count }}</span>
+                {% endif %}
+              </a>
+            </li>
+          </ul>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-label">System</div>
+          <ul class="nav-list">
+            <li>
+              <a class="nav-item" href="{{ url_for('clusters.list_clusters') }}"{% if ep.startswith('clusters.') %} aria-current="page"{% endif %}>
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6v6H9zM3 15h6v6H3zM15 15h6v6h-6zM12 9v3M6 15v-3h12v3"/></svg>
+                <span class="nav-item-label">Clusters</span>
+              </a>
+            </li>
+            {% if session.get('role') == 'admin' %}
+            <li>
+              <a class="nav-item" href="{{ url_for('admin.index') }}"{% if ep.startswith('admin.') %} aria-current="page"{% endif %}>
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l8 3v7q0 6-8 10-8-4-8-10V5zM8 12l3 3 5-6"/></svg>
+                <span class="nav-item-label">Administration</span>
+              </a>
+            </li>
+            {% endif %}
+          </ul>
+        </div>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="sidebar-user">
+          <strong>{{ session.get('username') }}</strong>
+          <span class="sidebar-role">{{ session.get('role', 'viewer')|title }}</span>
+        </div>
+        <a class="sidebar-logout" href="{{ url_for('auth.logout') }}">Log out</a>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" class="btn btn-secondary nav-toggle" aria-expanded="false" aria-controls="sidebar-nav">
+            <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+            <span>Menu</span>
+          </button>
+          <a href="{{ url_for('dashboard.index') }}" class="mobile-brand">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none">
+              <rect x="2.5" y="4.5" width="8.5" height="15" rx="2.2" stroke="#1d4ed8" stroke-width="2"/>
+              <rect x="13" y="4.5" width="8.5" height="15" rx="2.2" stroke="#0284c7" stroke-width="2"/>
+              <path d="M6.8 12h10.4m-2.7-2.6L17.2 12l-2.7 2.6" stroke="#0f172a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>ops-dras</span>
+          </a>
+          <div class="crumb" aria-label="Breadcrumb">
+            <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l8 3v7q0 6-8 10-8-4-8-10V5zM8 12l3 3 5-6"/></svg>
+            <span>{{ nav_group }}</span>
+            <span aria-hidden="true">/</span>
+            <strong>{{ nav_label }}</strong>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <span class="topbar-meta">{{ session.get('username') }} &middot; {{ session.get('role', 'viewer')|title }}</span>
+        </div>
+      </header>
+  {% else %}
+  <div class="auth-shell">
   {% endif %}
 
-  <main class="container" id="main">
-    {% with messages = get_flashed_messages(with_categories=true) %}
-      {% if messages %}
-        <div class="flash-stack">
-        {% for category, message in messages %}
-          {% set flash_role = 'alert' if category == 'error' else 'status' %}
-          {% set flash_live = 'assertive' if category == 'error' else 'polite' %}
-          <div class="flash flash-{{ category }}" role="{{ flash_role }}" aria-live="{{ flash_live }}">{{ message }}</div>
-        {% endfor %}
-        </div>
-      {% endif %}
-    {% endwith %}
+      <main class="{{ 'container' if has_shell else 'container auth-container' }}" id="main">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+          {% if messages %}
+            <div class="flash-stack">
+            {% for category, message in messages %}
+              {% set flash_role = 'alert' if category == 'error' else 'status' %}
+              {% set flash_live = 'assertive' if category == 'error' else 'polite' %}
+              <div class="flash flash-{{ category }}" role="{{ flash_role }}" aria-live="{{ flash_live }}">{{ message }}</div>
+            {% endfor %}
+            </div>
+          {% endif %}
+        {% endwith %}
 
-    {% block content %}{% endblock %}
-  </main>
+        {% block content %}{% endblock %}
+      </main>
 
-  <footer class="site-footer">ops-dras v{{ app_version }}</footer>
+      <footer class="{{ 'site-footer' if has_shell else 'site-footer auth-footer' }}">ops-dras v{{ app_version }}</footer>
+  {% if has_shell %}
+    </div>
+  </div>
+  {% else %}
+  </div>
+  {% endif %}
 
   <script src="{{ url_for('static', filename='js/forms.js') }}"></script>
   {% block scripts %}{% endblock %}

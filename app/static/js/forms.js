@@ -17,27 +17,57 @@ document.addEventListener("submit", (event) => {
   });
 });
 
-// Mobile navigation disclosure toggle with Escape close.
+// Mobile and tablet slide-out sidebar drawer with Escape close and focus return.
 (function () {
   const toggle = document.querySelector(".nav-toggle");
-  const header = document.querySelector(".topbar");
-  if (!toggle || !header) return;
+  const sidebar = document.getElementById("sidebar-nav");
+  const closeBtn = document.querySelector(".drawer-close");
+  const backdrop = document.getElementById("drawer-backdrop");
+  if (!toggle || !sidebar) return;
 
-  function setOpen(open) {
-    header.classList.toggle("open", open);
+  const mobileQuery = window.matchMedia("(max-width: 1079px)");
+
+  function isOpen() {
+    return document.body.classList.contains("drawer-open");
+  }
+
+  function setOpen(open, returnFocus) {
+    document.body.classList.toggle("drawer-open", open);
     toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    if (backdrop) backdrop.hidden = !open;
+    if (open) {
+      if (closeBtn && mobileQuery.matches) closeBtn.focus();
+    } else if (returnFocus) {
+      toggle.focus();
+    }
   }
 
   toggle.addEventListener("click", () => {
-    setOpen(!header.classList.contains("open"));
+    setOpen(!isOpen(), false);
   });
 
+  if (closeBtn) {
+    closeBtn.addEventListener("click", () => setOpen(false, true));
+  }
+
+  if (backdrop) {
+    backdrop.addEventListener("click", () => setOpen(false, true));
+  }
+
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && header.classList.contains("open")) {
-      setOpen(false);
-      toggle.focus();
+    if (event.key === "Escape" && isOpen()) {
+      setOpen(false, true);
     }
   });
+
+  const handleViewportChange = (mq) => {
+    if (!mq.matches && isOpen()) {
+      setOpen(false, false);
+    }
+  };
+  if (typeof mobileQuery.addEventListener === "function") {
+    mobileQuery.addEventListener("change", handleViewportChange);
+  }
 })();
 
 // Restore controls when returning via browser history (bfcache).
