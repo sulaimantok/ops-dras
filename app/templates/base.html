@@ -19,6 +19,8 @@
     {% set nav_group = 'Overview' %}{% set nav_label = 'Volume Inventory' %}
   {% elif ep.startswith('protection.') %}
     {% set nav_group = 'Protection' %}{% set nav_label = 'Backup & Recovery' %}
+  {% elif ep.startswith('topology.') %}
+    {% set nav_group = 'Disaster Recovery' %}{% set nav_label = 'DR Topology' %}
   {% elif ep.startswith('backups.') %}
     {% set nav_group = 'Operations' %}{% set nav_label = 'Tasks' %}
   {% elif ep.startswith('clusters.') %}
@@ -81,8 +83,14 @@
         </div>
 
         <div class="nav-group">
-          <div class="nav-group-label">Operations</div>
+          <div class="nav-group-label">Disaster Recovery</div>
           <ul class="nav-list">
+            <li>
+              <a class="nav-item" href="{{ url_for('topology.index') }}"{% if ep.startswith('topology.') %} aria-current="page"{% endif %}>
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h6v10H3zM15 7h6v10h-6zM9 12h6M13 10l2 2-2 2"/></svg>
+                <span class="nav-item-label">DR Topology</span>
+              </a>
+            </li>
             <li>
               <a class="nav-item" href="{{ url_for('backups.list_backups') }}"{% if ep.startswith('backups.') %} aria-current="page"{% endif %}>
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3L2 21H22zM12 9v5M12 17v.2"/></svg>

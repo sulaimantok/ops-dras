@@ -115,7 +115,7 @@ Reusable Jinja macros live in `app/templates/macros/ui.html`:
 - Sidebar navigation groups (existing live routes only):
   - **Overview**: Dashboard (`/dashboard`), Volume Inventory (`/volumes`)
   - **Protection**: Backup & Recovery (`/protection`)
-  - **Operations**: Tasks (`/backups`) with amber `attention_count` badge when `> 0`
+  - **Disaster Recovery**: DR Topology (`/topology`), Tasks (`/backups`) with amber `attention_count` badge when `> 0`
   - **System**: Clusters (`/clusters`), Administration (`/admin`, admin only)
   - Footer: signed-in user summary + role + Log out (`/logout`)
 - Tablet and Mobile (`<= 1079px`): compact top bar with `Menu` button (`aria-expanded`, `aria-controls="sidebar-nav"`) and light-background Twin-Node Relay brand link. Slide-out drawer closes via `Close` button, backdrop click, or `Escape` (returning focus to `Menu`). Without JavaScript (`html:not(.js)`), the sidebar remains accessible stacked above content.
@@ -126,4 +126,10 @@ Reusable Jinja macros live in `app/templates/macros/ui.html`:
 ## Migration Status
 
 - **Phase 1 (complete)**: Self-hosted IBM Plex Sans + OFL license, Twin-Node Relay logo & favicon, Cobalt & Steel Slate shell/sidebar/drawer, global `attention_count` badge, `DESIGN.md`, `macros/ui.html`, `login.html`, `admin.html` (responsive stacked cards), `clusters.html` (zero inline styles, full `label`/`id` wiring, `ui.status` pills).
-- **Phases 2-3 (pending)**: Dashboard (`/dashboard`), Volume Inventory (`/volumes`), Backup & Recovery / Restore Workflow (`/protection`), DR Topology (`/topology`), and Incident Monitoring (`/backups`). All currently inherit the light Cobalt & Steel Slate surfaces and remain legible with no contract changes.
+- **Phase 2 (complete, PR #25)**: Dashboard (`/dashboard`), Volume Inventory (`/volumes`), and Backup & Recovery UTC Calendar (`/protection?tab=restore`).
+- **Phase 3 (complete)**: All 6 Preview 506 views migrated. Restore Workflow (`/protection?tab=restore&select=...`) with two-column layout, preflight cards, visible blocked target rows (`in-use`, too-small, `Size unknown`), server+client hard block on unknown-size overwrites, and Copy Target ID fallback; DR Topology (`/topology`) dark `#0b1220` isometric route canvas with real DB routes; Incident Monitoring (`/backups`) split master-detail layout for `Needs attention` and `In progress` (keeping `Finished` tab intact), live sidebar `attention_count` badge sync during fragment polling, clipboard error feedback, and browser-local verification checklist.
+- **Honest persistence limits (zero schema migrations)**:
+  - Stage timestamps are not stored separately: DR Topology and Incident Monitoring show only recorded `tasks` timestamps (`created_at`, `started_at`, `restore_requested_at`, `finished_at`, `updated_at`).
+  - Connection tests (`cluster_test_results`) live in Flask cookie session only and are labeled `"Session test"` with a link to `/clusters`.
+  - The 3-item `unverified` restore verification checklist is stored in browser `localStorage` only and is not persisted to the server.
+- **Optional post-merge refresh**: `docs/images/demo.gif` and README screenshots are left unchanged in Phase 3.

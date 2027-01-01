@@ -167,8 +167,9 @@ def test_restore_overwrite_accepts_destination_equal_or_larger(openstack_client,
         assert db.count_tasks(task_type="restore") == 1
 
 
+@patch("app.routes.protection.OpenStackClient")
 @patch("app.routes.backups.OpenStackClient")
-def test_restore_overwrite_unknown_source_size_allows_with_warning(openstack_client, client):
+def test_restore_overwrite_unknown_source_size_is_blocked(openstack_client, prot_client, client):
     _login(client)
     with client.application.app_context():
         src_id = _create_cluster("region-down")
@@ -181,24 +182,69 @@ def test_restore_overwrite_unknown_source_size_allows_with_warning(openstack_cli
     openstack_client.return_value.get_backup.side_effect = OpenStackError(
         "cluster down", code="keystone_network", retryable=True,
     )
+    prot_client.return_value.get_backup.side_effect = OpenStackError(
+        "cluster down", code="keystone_network", retryable=True,
+    )
 
     resp = client.post(
         f"/backups/{task_id}/restore",
         data={
             "csrf_token": _session_csrf(client),
             "dest_cluster_id": str(dst_id),
+            "target_mode": "existing",
             "dest_volume_id": "vol-dest",
             "confirm_overwrite_volume_id": "vol-dest",
         },
-        follow_redirects=True,
+        follow_redirects=False,
     )
 
-    assert resp.status_code == 200
-    text = resp.data.decode()
-    assert "size was unknown" in text.lower()
-    assert 'role="status"' in text
+    assert resp.status_code == 302
+    assert f"/protection?tab=restore&recovery_q=bkp-unk&select={task_id}" in resp.headers["Location"]
+    followed = client.get(resp.headers["Location"])
+    assert followed.status_code == 200
+    text = followed.data.decode()
+    assert "overwrite blocked" in text.lower()
+    assert "source backup capacity is unknown" in text.lower()
+    assert 'role="alert"' in text
     with client.application.app_context():
-        assert db.count_tasks(task_type="restore") == 1
+        assert db.count_tasks(task_type="restore") == 0
+
+
+@patch("app.routes.protection.OpenStackClient")
+@patch("app.routes.backups.OpenStackClient")
+def test_restore_overwrite_unknown_dest_size_is_blocked(openstack_client, prot_client, client):
+    _login(client)
+    with client.application.app_context():
+        src_id = _create_cluster("region-a")
+        dst_id = _create_cluster("region-b")
+        task_id = _create_backup(src_id, "db-ok", backup_id="bkp-ok-src")
+
+    openstack_client.return_value.get_volume.return_value = {
+        "id": "vol-mystery", "name": "mystery-vol", "status": "available", "size": None,
+    }
+    prot_client.return_value.get_backup.return_value = {"status": "available", "size": 80}
+
+    resp = client.post(
+        f"/backups/{task_id}/restore",
+        data={
+            "csrf_token": _session_csrf(client),
+            "dest_cluster_id": str(dst_id),
+            "target_mode": "existing",
+            "dest_volume_id": "vol-mystery",
+            "confirm_overwrite_volume_id": "vol-mystery",
+        },
+        follow_redirects=False,
+    )
+
+    assert resp.status_code == 302
+    followed = client.get(resp.headers["Location"])
+    assert followed.status_code == 200
+    text = followed.data.decode()
+    assert "overwrite blocked" in text.lower()
+    assert "destination volume capacity is unknown" in text.lower()
+    assert 'role="alert"' in text
+    with client.application.app_context():
+        assert db.count_tasks(task_type="restore") == 0
 
 
 @patch("app.routes.protection.OpenStackClient")
@@ -398,6 +444,7 @@ def test_protection_tabs_no_js_and_removes_decorative_chrome(openstack_client, c
         {"id": "vol-small", "name": "small-vol", "size": 20, "status": "available", "bootable": "false"},
         {"id": "vol-ok", "name": "reports-archive", "size": 120, "status": "available", "bootable": "false"},
         {"id": "vol-busy", "name": "busy-vol", "size": 120, "status": "in-use", "bootable": "false"},
+        {"id": "vol-mystery", "name": "mystery-vol", "size": None, "status": "available", "bootable": "false"},
     ]
 
     restore = client.get("/protection")
@@ -413,10 +460,42 @@ def test_protection_tabs_no_js_and_removes_decorative_chrome(openstack_client, c
     nojs_unselected = client.get(f"/protection?tab=restore&select={t1}&target=existing&dest_cluster_id={dst_id}")
     nu_html = nojs_unselected.data.decode()
     assert nojs_unselected.status_code == 200
-    assert "small-vol is 20 GiB, smaller than this 80 GiB backup" in nu_html
-    assert "busy-vol is in-use" in nu_html
+    assert "small-vol · 20 GiB &lt; 80 GiB (blocked)" in nu_html
+    assert "busy-vol · in-use (blocked)" in nu_html
+    assert "mystery-vol · Size unknown (blocked)" in nu_html
+    assert "reports-archive · Available · 120 GiB" in nu_html
     assert '<option value="" selected>Select a volume</option>' in nu_html
     assert 'class="lose" id="plan-overwrite-box" hidden' in nu_html
+
+    nojs_blocked = client.get(
+        f"/protection?tab=restore&select={t1}&target=existing&dest_cluster_id={dst_id}&dest_volume_id=vol-mystery"
+        f"&month=2026-12&day=2026-12-21&recovery_q=db-primary&recovery_cluster_id={src_id}"
+    )
+    nb_html = nojs_blocked.data.decode()
+    assert nojs_blocked.status_code == 200
+    assert "Capacity check blocked: target size unknown" in nb_html
+    assert 'id="plan-submit-btn" disabled>Overwrite blocked</button>' in nb_html
+    assert 'class="lose" id="plan-overwrite-box" hidden' in nb_html
+    assert "Switch to create a new volume" in nb_html
+    assert "target_mode=new" in nb_html
+    assert "month=2026-12" in nb_html
+    assert "day=2026-12-21" in nb_html
+    assert "recovery_q=db-primary" in nb_html
+
+    # Following the No-JS escape link clears the blocked target, preserves context, and enables submit
+    escaped = client.get(
+        f"/protection?tab=restore&select={t1}&dest_cluster_id={dst_id}&target_mode=new"
+        f"&month=2026-12&day=2026-12-21&recovery_q=db-primary&recovery_cluster_id={src_id}"
+    )
+    esc_html = escaped.data.decode()
+    assert escaped.status_code == 200
+    assert "Overwrite blocked" not in esc_html
+    assert 'id="plan-target-new" type="radio" name="target_mode" value="new" checked' in esc_html
+    assert 'id="plan-submit-btn">Restore to a new volume</button>' in esc_html
+    assert 'name="month" value="2026-12"' in esc_html
+    assert 'name="day" value="2026-12-21"' in esc_html
+    assert 'name="recovery_q" value="db-primary"' in esc_html
+    assert f'name="recovery_cluster_id" value="{src_id}"' in esc_html
 
     nojs = client.get(
         f"/protection?tab=restore&select={t1}&target=existing&dest_cluster_id={dst_id}&dest_volume_id=vol-ok"
@@ -487,6 +566,7 @@ def test_shared_p2_active_nav_utc_filter_default_backup_mode_and_flash_roles(
         ("/dashboard", 'href="/dashboard" aria-current="page"'),
         ("/volumes", 'href="/volumes" aria-current="page"'),
         ("/protection", 'href="/protection" aria-current="page"'),
+        ("/topology", 'href="/topology" aria-current="page"'),
         ("/backups", 'href="/backups" aria-current="page"'),
         ("/clusters", 'href="/clusters" aria-current="page"'),
         ("/admin", 'href="/admin" aria-current="page"'),
