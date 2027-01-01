@@ -22,7 +22,7 @@ def _parse_month_param(raw):
         month = int(text[5:7])
     except ValueError:
         return None
-    if not (1970 <= year <= 9999 and 1 <= month <= 12):
+    if not (1 <= year <= 9999 and 1 <= month <= 12):
         return None
     return year, month
 
@@ -33,20 +33,24 @@ def _parse_day_param(raw):
         return None
     try:
         return datetime.strptime(text, "%Y-%m-%d").date()
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 
 def _shift_month(year, month, delta):
     total = year * 12 + (month - 1) + delta
-    return total // 12, (total % 12) + 1
+    new_year = total // 12
+    new_month = (total % 12) + 1
+    if not (1 <= new_year <= 9999):
+        return None
+    return new_year, new_month
 
 
 def _build_calendar_data(year, month, day_counts, selected_day, today_utc, recovery_query, recovery_cluster_id):
     cal = calendar.Calendar(firstweekday=0)
     month_str = f"{year:04d}-{month:02d}"
-    prev_y, prev_m = _shift_month(year, month, -1)
-    next_y, next_m = _shift_month(year, month, 1)
+    prev_ym = _shift_month(year, month, -1)
+    next_ym = _shift_month(year, month, 1)
     base_kwargs = {
         "tab": "restore",
         "recovery_q": recovery_query or None,
@@ -79,10 +83,10 @@ def _build_calendar_data(year, month, day_counts, selected_day, today_utc, recov
         "month_str": month_str,
         "month_label": date(year, month, 1).strftime("%B %Y"),
         "month_total": sum(int(v) for v in day_counts.values()),
-        "prev_href": url_for("protection.index", month=f"{prev_y:04d}-{prev_m:02d}", **base_kwargs),
-        "prev_label": date(prev_y, prev_m, 1).strftime("%B %Y"),
-        "next_href": url_for("protection.index", month=f"{next_y:04d}-{next_m:02d}", **base_kwargs),
-        "next_label": date(next_y, next_m, 1).strftime("%B %Y"),
+        "prev_href": url_for("protection.index", month=f"{prev_ym[0]:04d}-{prev_ym[1]:02d}", **base_kwargs) if prev_ym else None,
+        "prev_label": date(prev_ym[0], prev_ym[1], 1).strftime("%B %Y") if prev_ym else None,
+        "next_href": url_for("protection.index", month=f"{next_ym[0]:04d}-{next_ym[1]:02d}", **base_kwargs) if next_ym else None,
+        "next_label": date(next_ym[0], next_ym[1], 1).strftime("%B %Y") if next_ym else None,
         "clear_day_href": url_for("protection.index", month=month_str, **base_kwargs),
         "weeks": weeks,
         "selected_day_iso": selected_day.isoformat() if selected_day else None,

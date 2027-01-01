@@ -4,7 +4,7 @@ The same queries run against PostgreSQL (production) and SQLite (legacy
 migration/local testing). Schema creation is owned by Alembic, not this file.
 """
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import logging
 import os
 from uuid import uuid4
@@ -498,6 +498,8 @@ def _utc_date_range_filter(conn, ts_expr, start_date, end_date):
             func.date(ts_expr) <= end_date.isoformat(),
         )
     start_dt = datetime(start_date.year, start_date.month, start_date.day)
+    if end_date >= date.max:
+        return ts_expr >= start_dt
     end_dt = datetime(end_date.year, end_date.month, end_date.day) + timedelta(days=1)
     return and_(ts_expr >= start_dt, ts_expr < end_dt)
 
@@ -508,21 +510,19 @@ def _normalize_utc_date(value):
     if hasattr(value, "year") and hasattr(value, "month") and hasattr(value, "day"):
         return value.date() if isinstance(value, datetime) else value
     raw = str(value).strip()
-    if not raw:
+    if len(raw) < 10:
         return None
     try:
         return datetime.strptime(raw[:10], "%Y-%m-%d").date()
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 
 def _month_bounds(year, month):
-    start_date = datetime(year, month, 1).date()
+    start_date = date(year, month, 1)
     if month == 12:
-        next_month = datetime(year + 1, 1, 1).date()
-    else:
-        next_month = datetime(year, month + 1, 1).date()
-    return start_date, next_month - timedelta(days=1)
+        return start_date, date(year, 12, 31)
+    return start_date, date(year, month + 1, 1) - timedelta(days=1)
 
 
 def _recovery_points_filters(query, search=None, cluster_id=None, utc_date=None, dialect_name=None):
@@ -548,7 +548,10 @@ def _recovery_points_filters(query, search=None, cluster_id=None, utc_date=None,
             query = query.where(func.date(ts_expr) == parsed_date.isoformat())
         else:
             start_dt = datetime(parsed_date.year, parsed_date.month, parsed_date.day)
-            query = query.where(and_(ts_expr >= start_dt, ts_expr < start_dt + timedelta(days=1)))
+            if parsed_date >= date.max:
+                query = query.where(ts_expr >= start_dt)
+            else:
+                query = query.where(and_(ts_expr >= start_dt, ts_expr < start_dt + timedelta(days=1)))
     return query
 
 
@@ -570,6 +573,7 @@ def count_recovery_points(search=None, cluster_id=None, utc_date=None):
 
 def list_recovery_points(limit=10, offset=0, search=None, cluster_id=None, utc_date=None):
     source = clusters.alias("source_cluster")
+    ts_expr = func.coalesce(tasks.c.finished_at, tasks.c.updated_at)
     with db_cursor() as conn:
         query = select(
             tasks,
@@ -584,7 +588,35 @@ def list_recovery_points(limit=10, offset=0, search=None, cluster_id=None, utc_d
             utc_date=utc_date,
             dialect_name=conn.dialect.name,
         )
-        rows = conn.execute(query.order_by(tasks.c.id.desc()).limit(limit).offset(offset)).mappings()
+        rows = conn.execute(query.order_by(ts_expr.desc(), tasks.c.id.desc()).limit(limit).offset(offset)).mappings()
+        return [dict(row) for row in rows]
+
+
+def list_recovery_points_for_volume(cluster_id, volume_id, limit=3):
+    """Return latest succeeded recovery points matching exact cluster_id and volume_id."""
+    if not cluster_id or not volume_id:
+        return []
+    source = clusters.alias("source_cluster")
+    ts_expr = func.coalesce(tasks.c.finished_at, tasks.c.updated_at)
+    query = (
+        select(
+            tasks,
+            source.c.name.label("source_cluster_name"),
+        )
+        .select_from(tasks.join(source, source.c.id == tasks.c.source_cluster_id))
+        .where(
+            tasks.c.task_type == "backup",
+            tasks.c.status == "succeeded",
+            tasks.c.source_cluster_id == cluster_id,
+            tasks.c.volume_id == volume_id,
+            tasks.c.source_backup_id.is_not(None),
+            tasks.c.source_backup_id != "",
+        )
+        .order_by(ts_expr.desc(), tasks.c.id.desc())
+        .limit(limit)
+    )
+    with db_cursor() as conn:
+        rows = conn.execute(query).mappings()
         return [dict(row) for row in rows]
 
 
@@ -686,7 +718,7 @@ def backup_stats_for_volumes(cluster_id, volume_ids):
                     tasks.c.source_backup_id.is_not(None),
                     tasks.c.source_backup_id != "",
                 )
-                .order_by(tasks.c.id.desc())
+                .order_by(func.coalesce(tasks.c.finished_at, tasks.c.updated_at).desc(), tasks.c.id.desc())
             )
             for row in conn.execute(query).mappings():
                 vid = row["volume_id"]
@@ -728,7 +760,7 @@ def related_restore_incident_for_volume(cluster_id, volume_id):
             ),
             vol_match,
         )
-        .order_by(priority.asc(), tasks.c.id.desc())
+        .order_by(priority.asc(), func.coalesce(tasks.c.finished_at, tasks.c.updated_at).desc(), tasks.c.id.desc())
         .limit(1)
     )
     with db_cursor() as conn:
@@ -764,7 +796,7 @@ def latest_backups_for_volumes(cluster_id, volume_ids):
                     tasks.c.source_cluster_id == cluster_id,
                     tasks.c.volume_id.in_(chunk),
                 )
-                .order_by(tasks.c.id.desc())
+                .order_by(func.coalesce(tasks.c.finished_at, tasks.c.updated_at).desc(), tasks.c.id.desc())
             )
             for row in conn.execute(query).mappings():
                 vid = row["volume_id"]

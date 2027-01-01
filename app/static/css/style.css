@@ -1687,6 +1687,12 @@ a.kpi-meta { color: var(--link); font-weight: 500; }
 }
 .cal-head h2 { margin-bottom: 2px; }
 .cal-nav { display: flex; gap: 6px; flex-wrap: wrap; }
+.cal-nav .is-disabled {
+  background: var(--raised);
+  border-color: var(--line);
+  color: var(--muted);
+  cursor: not-allowed;
+}
 .cal-grid {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));

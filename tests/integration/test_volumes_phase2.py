@@ -1,3 +1,4 @@
+from datetime import datetime
 from unittest.mock import patch
 
 from app import db
@@ -98,3 +99,81 @@ def test_volumes_viewer_is_read_only(openstack_client, app, client):
     html = client.get(f"/volumes?cluster_id={cid}").data.decode()
     assert "Read only" in html
     assert "/volumes/backup" not in html
+
+
+@patch("app.routes.volumes.OpenStackClient")
+def test_volumes_exact_match_and_timestamp_ordering(openstack_client, app, client):
+    _login(client)
+    t_10 = datetime(2026, 12, 30, 10, 0)
+    t_11 = datetime(2026, 12, 30, 11, 0)
+    t_12 = datetime(2026, 12, 30, 12, 0)
+
+    with app.app_context():
+        east = _create_cluster("east-prod")
+        west = _create_cluster("west-dr")
+
+        # Lower ID finished LATER (11:00 UTC)
+        id_later, _ = db.create_task(
+            task_type="backup", volume_id="vol-A", volume_name="vol-A",
+            source_cluster_id=east, created_by="admin",
+        )
+        set_task_fields(id_later, status="succeeded", stage="succeeded", source_backup_id="bkp-volA-1100", finished_at=t_11, updated_at=t_11)
+
+        # Higher ID finished EARLIER (10:00 UTC)
+        id_earlier, _ = db.create_task(
+            task_type="backup", volume_id="vol-A", volume_name="vol-A",
+            source_cluster_id=east, created_by="admin",
+        )
+        set_task_fields(id_earlier, status="succeeded", stage="succeeded", source_backup_id="bkp-volA-1000", finished_at=t_10, updated_at=t_10)
+
+        # Overlapping substring volume_id on same cluster (12:00 UTC — must NOT leak into vol-A!)
+        id_clone, _ = db.create_task(
+            task_type="backup", volume_id="clone-vol-A", volume_name="clone-vol-A",
+            source_cluster_id=east, created_by="admin",
+        )
+        set_task_fields(id_clone, status="succeeded", stage="succeeded", source_backup_id="bkp-clone-1200", finished_at=t_12, updated_at=t_12)
+
+        # Same volume_id on a different cluster (12:00 UTC — must NOT leak into east vol-A!)
+        id_other_cluster, _ = db.create_task(
+            task_type="backup", volume_id="vol-A", volume_name="vol-A",
+            source_cluster_id=west, created_by="admin",
+        )
+        set_task_fields(id_other_cluster, status="succeeded", stage="succeeded", source_backup_id="bkp-west-1200", finished_at=t_12, updated_at=t_12)
+
+        # Unverified restore incident on clone-vol-A (must NOT leak into vol-A!)
+        inc_clone, _ = db.create_task(
+            task_type="restore", volume_id="clone-vol-A", volume_name="clone-vol-A",
+            source_backup_id="bkp-clone-1200", source_cluster_id=east, dest_cluster_id=west,
+            created_by="admin",
+        )
+        set_task_fields(inc_clone, status="failed", stage="unverified", message="clone incident")
+
+        assert id_earlier > id_later
+        rps = db.list_recovery_points_for_volume(east, "vol-A", limit=3)
+        assert [rp["source_backup_id"] for rp in rps] == ["bkp-volA-1100", "bkp-volA-1000"]
+
+        stats = db.backup_stats_for_volumes(east, ["vol-A", "clone-vol-A"])
+        assert stats["vol-A"]["count"] == 2
+        assert stats["vol-A"]["last_backup_id"] == "bkp-volA-1100"
+        assert stats["clone-vol-A"]["count"] == 1
+
+        latest = db.latest_backups_for_volumes(east, ["vol-A", "clone-vol-A"])
+        assert latest["vol-A"]["source_backup_id"] == "bkp-volA-1100"
+        assert latest["clone-vol-A"]["source_backup_id"] == "bkp-clone-1200"
+
+        assert db.related_restore_incident_for_volume(east, "vol-A") is None
+        assert db.related_restore_incident_for_volume(east, "clone-vol-A")["id"] == inc_clone
+
+    openstack_client.return_value.list_volumes.return_value = [
+        {"id": "vol-A", "name": "vol-A", "size": 50, "status": "available", "bootable": False},
+        {"id": "clone-vol-A", "name": "clone-vol-A", "size": 50, "status": "available", "bootable": False},
+    ]
+
+    html = client.get(f"/volumes?cluster_id={east}&selected_vol=vol-A").data.decode()
+    drill = html.split('aria-labelledby="drilldown-heading"', 1)[1]
+    assert "bkp-volA-1100" in drill
+    assert "bkp-volA-1000" in drill
+    assert drill.index("bkp-volA-1100") < drill.index("bkp-volA-1000")
+    assert "bkp-clone-1200" not in drill
+    assert "bkp-west-1200" not in drill
+    assert f"Related restore #{inc_clone}" not in drill

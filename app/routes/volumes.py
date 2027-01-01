@@ -91,10 +91,10 @@ def list_volumes():
                     drilldown_volume = paginated_volumes[0]
 
                 if drilldown_volume and drilldown_volume.get("id"):
-                    drilldown_recovery_points = db.list_recovery_points(
+                    drilldown_recovery_points = db.list_recovery_points_for_volume(
+                        selected_cluster["id"],
+                        drilldown_volume["id"],
                         limit=3,
-                        search=drilldown_volume["id"],
-                        cluster_id=selected_cluster["id"],
                     )
                     raw_incident = db.related_restore_incident_for_volume(
                         selected_cluster["id"],

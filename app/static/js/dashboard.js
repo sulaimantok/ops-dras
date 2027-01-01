@@ -8,6 +8,7 @@
   const totalEl = document.getElementById("dash-activity-total");
   const totalLabelEl = document.getElementById("dash-activity-range-label");
   const readoutEl = document.getElementById("dash-activity-readout");
+  const footerScopeEl = document.getElementById("dash-activity-footer-scope");
   const bars = Array.from(chart.querySelectorAll(".dash-bar-btn"));
   const axisStart = document.getElementById("dash-axis-start");
   const axisMid = document.getElementById("dash-axis-mid");
@@ -64,6 +65,9 @@
     if (totalLabelEl) {
       const noun = total === 1 ? "succeeded backup" : "succeeded backups";
       totalLabelEl.textContent = `${noun} in last ${days} days`;
+    }
+    if (footerScopeEl) {
+      footerScopeEl.textContent = `UTC · Last ${days} days`;
     }
     if (scaleMax) scaleMax.textContent = String(maxCount);
     if (scaleMid) scaleMid.textContent = String(Math.round(maxCount / 2));

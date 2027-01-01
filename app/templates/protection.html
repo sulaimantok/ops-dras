@@ -59,8 +59,16 @@
               </p>
             </div>
             <div class="cal-nav">
-              <a class="btn btn-secondary btn-xs" href="{{ calendar_data.prev_href }}" aria-label="Previous month ({{ calendar_data.prev_label }})">&lsaquo; Prev</a>
-              <a class="btn btn-secondary btn-xs" href="{{ calendar_data.next_href }}" aria-label="Next month ({{ calendar_data.next_label }})">Next &rsaquo;</a>
+              {% if calendar_data.prev_href %}
+                <a class="btn btn-secondary btn-xs" href="{{ calendar_data.prev_href }}" aria-label="Previous month ({{ calendar_data.prev_label }})">&lsaquo; Prev</a>
+              {% else %}
+                <span class="btn btn-secondary btn-xs is-disabled" aria-disabled="true">&lsaquo; Prev</span>
+              {% endif %}
+              {% if calendar_data.next_href %}
+                <a class="btn btn-secondary btn-xs" href="{{ calendar_data.next_href }}" aria-label="Next month ({{ calendar_data.next_label }})">Next &rsaquo;</a>
+              {% else %}
+                <span class="btn btn-secondary btn-xs is-disabled" aria-disabled="true">Next &rsaquo;</span>
+              {% endif %}
               {% if calendar_data.selected_day_iso %}
                 <a class="btn btn-secondary btn-xs" href="{{ calendar_data.clear_day_href }}">All days</a>
               {% endif %}
@@ -226,6 +234,8 @@
           {{ ui.notice(body='This backup is marked Not checked because its source cluster could not be reached. Verify the backup still exists in OpenStack before relying on this restore.', tone='warning') }}
         </div>
 
+        {% set cal_month_param = calendar_data.month_str if calendar_data and (calendar_data.selected_day_iso or request.args.get('month')) else None %}
+        {% set cal_day_param = calendar_data.selected_day_iso if calendar_data else None %}
         {% if clusters %}
         <noscript>
           <form method="get" action="{{ url_for('protection.index') }}" class="plan-group plan-nojs-note">
@@ -235,6 +245,8 @@
             {% if recovery_filters.q %}<input type="hidden" name="recovery_q" value="{{ recovery_filters.q }}">{% endif %}
             {% if recovery_filters.cluster_id %}<input type="hidden" name="recovery_cluster_id" value="{{ recovery_filters.cluster_id }}">{% endif %}
             {% if recovery_page > 1 %}<input type="hidden" name="recovery_page" value="{{ recovery_page }}">{% endif %}
+            {% if cal_month_param %}<input type="hidden" name="month" value="{{ cal_month_param }}">{% endif %}
+            {% if cal_day_param %}<input type="hidden" name="day" value="{{ cal_day_param }}">{% endif %}
             <input type="hidden" name="target" value="existing">
             {% set nojs_cluster_opts = [] %}
             {% for c in clusters %}{% set _ = nojs_cluster_opts.append((c.id, c.name)) %}{% endfor %}
@@ -252,6 +264,8 @@
             {% if recovery_filters.q %}<input type="hidden" name="recovery_q" value="{{ recovery_filters.q }}">{% endif %}
             {% if recovery_filters.cluster_id %}<input type="hidden" name="recovery_cluster_id" value="{{ recovery_filters.cluster_id }}">{% endif %}
             {% if recovery_page > 1 %}<input type="hidden" name="recovery_page" value="{{ recovery_page }}">{% endif %}
+            {% if cal_month_param %}<input type="hidden" name="month" value="{{ cal_month_param }}">{% endif %}
+            {% if cal_day_param %}<input type="hidden" name="day" value="{{ cal_day_param }}">{% endif %}
             <input type="hidden" name="target" value="existing">
             <input type="hidden" name="dest_cluster_id" value="{{ default_dest_cluster_id }}">
             {% set nojs_vol_opts = [] %}
@@ -274,6 +288,11 @@
           data-single-cluster="{{ 'true' if clusters|length == 1 else 'false' }}"
         >
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          {% if recovery_filters.q %}<input type="hidden" name="recovery_q" value="{{ recovery_filters.q }}">{% endif %}
+          {% if recovery_filters.cluster_id %}<input type="hidden" name="recovery_cluster_id" value="{{ recovery_filters.cluster_id }}">{% endif %}
+          {% if recovery_page > 1 %}<input type="hidden" name="recovery_page" value="{{ recovery_page }}">{% endif %}
+          {% if cal_month_param %}<input type="hidden" name="month" value="{{ cal_month_param }}">{% endif %}
+          {% if cal_day_param %}<input type="hidden" name="day" value="{{ cal_day_param }}">{% endif %}
           {% if not nojs_overwrite %}
             <input type="hidden" id="plan-confirm-volume-id" name="confirm_overwrite_volume_id" value="">
           {% endif %}
@@ -301,7 +320,7 @@
             <div id="plan-existing-status" class="plan-status-msg" role="status" aria-live="polite" hidden></div>
             <div id="plan-existing-error" class="plan-existing-error"{% if not (nojs_dest and nojs_dest.error) %} hidden{% endif %}>
               {% if nojs_dest and nojs_dest.error %}
-                {% call ui.notice(tone='error', action_label='Try again', action_href=url_for('protection.index', tab='restore', select=selected_candidate.id, dest_cluster_id=default_dest_cluster_id, target='existing')) %}
+                {% call ui.notice(tone='error', action_label='Try again', action_href=url_for('protection.index', tab='restore', select=selected_candidate.id, dest_cluster_id=default_dest_cluster_id, target='existing', recovery_q=recovery_filters.q or None, recovery_cluster_id=recovery_filters.cluster_id, recovery_page=(recovery_page if recovery_page > 1 else None), month=cal_month_param, day=cal_day_param, confirm_retry=(confirm_retry if confirm_retry else None))) %}
                   <p><strong>Could not load volumes from {{ nojs_dest.cluster.name }}.</strong> {{ nojs_dest.error }}</p>
                   {% if nojs_dest.error_detail %}
                     <details><summary>Technical details</summary><code>{{ nojs_dest.error_detail }}</code></details>
