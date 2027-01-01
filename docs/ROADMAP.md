@@ -1,6 +1,6 @@
 # ops-dras Roadmap
 
-`ops-dras` is an OpenStack disaster recovery portal (`v0.2.4`) built with Python 3.12, Flask, Gunicorn, SQLAlchemy, Alembic, PostgreSQL 16, and a persistent queue worker. Near-term releases focus exclusively on OpenStack backup, recovery, and lab validation rather than multi-platform expansion.
+`ops-dras` is an OpenStack disaster recovery portal (`v0.2.4`) built with Python 3.12, Flask, Gunicorn, SQLAlchemy, Alembic, PostgreSQL 16, and a persistent queue worker. It backs up and restores Cinder volumes today. Releases through `v0.4.0` focus only on OpenStack. Other platforms are part of the [long-term direction](#long-term-direction).
 
 ## MVP Goal and Validation Target
 
@@ -24,7 +24,7 @@ Added from `v0.2.2` to `v0.2.4`:
 
 <img src="diagrams/roadmap-architecture.svg" alt="Planned architecture: today the web app and worker share PostgreSQL and talk to Keystone and Cinder. Dashed boxes show planned work: failure alerts by webhook, Slack, or email in v0.3.0, and VM recovery through Nova and Neutron in v0.4.0. PostgreSQL will also store schedules and VM recovery data.">
 
-Solid arrows show functionality that exists today. Dashed arrows show planned OpenStack work for `v0.3.0` and `v0.4.0`.
+Solid arrows show functionality that exists today. Dashed arrows show planned OpenStack work for `v0.3.0` and `v0.4.0`. [High-Level Design](high-level-design.md) shows the [current](high-level-design.md#current-workflow) and [target](high-level-design.md#target-workflow) workflows separately.
 
 ## Roadmap
 
@@ -32,9 +32,10 @@ Solid arrows show functionality that exists today. Dashed arrows show planned Op
 | --- | :---: | --- |
 | Now | Pre-`v0.3.0` | Real lab restore demo |
 | Automated backups and basics | `v0.3.0` | Backup schedules, retention policies, failure notifications, permanent private CA support, and an HTTPS deployment template |
-| OpenStack MVP | `v0.4.0` | Whole-VM boot-from-volume recovery and simple timed DR drills |
-| Post-MVP hardening and polish | `v0.5.0+` | Operator polish and hardening after validation with 3 OpenStack operators |
-| Deferred | Demand-driven | Proxmox VE, in-guest VM agent, `3-2-1-1-0` scorecard, and `app/providers/` refactor |
+| OpenStack MVP | `v0.4.0` | Automatic rebuild of a whole boot-from-volume VM (root and data disks, ports, security groups) and approved, time-limited boot drills |
+| Hardening and polish | Not scheduled | Operator polish and hardening after validation with 3 OpenStack operators |
+| Long-term direction | Not scheduled | DR and migration between OpenStack sites, VMware to OpenStack, Proxmox VE, and an agent per VM |
+| Deferred | Demand-driven | `3-2-1-1-0` scorecard and `app/providers/` refactor |
 
 ### Now
 
@@ -43,7 +44,7 @@ Solid arrows show functionality that exists today. Dashed arrows show planned Op
 ### v0.3.0: Scheduled Backups, Retention, Alerts, Private CA, and HTTPS
 
 - Backup schedules using cron policies for OpenStack volumes.
-- Backup retention policies that prune expired scheduled backups by age or count.
+- Backup retention policies that prune expired scheduled backups by age or count. Manual backups and parents of remaining incremental backups are kept.
 - Failure notifications via webhook, Slack, or email when backup or restore tasks fail.
 - Permanent private CA support (`REQUESTS_CA_BUNDLE` or host CA mount) that survives container rebuilds without disabling TLS verification.
 - HTTPS reverse-proxy deployment template with `SESSION_COOKIE_SECURE=1`.
@@ -51,14 +52,17 @@ Solid arrows show functionality that exists today. Dashed arrows show planned Op
 ### v0.4.0: OpenStack VM Recovery and Timed DR Drills
 
 - OpenStack VM-level recovery for boot-from-volume VMs using composite recovery points: Nova metadata (flavor, availability zone, keypair, metadata, tags, config drive), Neutron definitions (ports, subnets, security groups, and rules without copying raw source UUIDs), and Cinder backups per attached volume (distinguishing root `boot_index=0` from data volumes).
+- Operator-reviewed mapping of flavor, availability zone, keypair, networks, subnets, ports, and security groups. Missing disks, low quota, invalid mappings, or incompatible backup storage stop the run before anything is created.
 - Nine-stage idempotent recovery workflow that persists destination resource IDs after each stage so worker restarts do not create duplicates:
   `queued -> validating_mappings -> restoring_root_volume -> restoring_data_volumes -> creating_security_groups -> creating_ports -> creating_server -> attaching_data_volumes -> validating_server -> succeeded`.
-- Recovered VMs default to `SHUTOFF` with no floating IP attached. Overwriting an existing root volume requires explicit operator confirmation.
-- Simple DR drill to an isolated target that verifies recovery end to end and records recovery duration.
+- Recovered VMs are validated as `SHUTOFF` with no floating IP attached. Overwriting an existing root volume requires explicit operator confirmation.
+- Boot drill on an isolated network that starts only after operator approval, stops at a set time limit, records rebuild and boot durations, and cleans up only the resources it created.
+- Cross-cluster VM recovery has the same requirement as volume restore: both clusters must use a shared or compatible backup backend.
+- Not included: ephemeral disks, moving floating IPs, and automatic failover.
 
-### Post-MVP Hardening and Operator Polish (v0.5.0+)
+### Hardening and Operator Polish
 
-Planned after 3 OpenStack operators validate the `v0.4.0` workflow in lab environments:
+Considered after 3 OpenStack operators validate the `v0.4.0` workflow in lab environments. These items have no release number yet:
 
 - `task_events` history table and structured error columns on `tasks` (`failed_http_status`, `failed_cluster_id`, kept cluster-scoped until a second provider exists).
 - `MultiFernet` credential key rotation for `CLUSTER_CREDENTIALS_KEY`.
@@ -66,17 +70,24 @@ Planned after 3 OpenStack operators validate the `v0.4.0` workflow in lab enviro
 - Three-step restore wizard (`1. Select recovery point` -> `2. Map destination and validate` -> `3. Confirm and restore`) with overwrite and consistency warnings.
 - Offline Recovery Kit export containing addresses, recovery point metadata, cluster mappings, and manual recovery steps without secrets, gated by admin re-authentication.
 - Encrypted configuration snapshot (`config.json`) to rebuild `ops-dras` at a DR site.
-- Scheduled recurring DR drills and operational stabilization toward `v1.0.0`.
+- Scheduled recurring DR drills.
+
+### Long-Term Direction
+
+The goal is to protect, move, and recover workloads between sites, and to show proof that recovery works. These are directions, not commitments. They have no release number or date, and the order depends on lab results and user demand.
+
+- **OpenStack to OpenStack:** disaster recovery and planned migration between sites. Switching production over needs operator approval, a verified final copy, and proof that the source can no longer write.
+- **VMware to OpenStack:** migration with resource mapping and guest changes made only on a working copy, so the original copy stays intact.
+- **Proxmox VE:** backup and VM recovery between clusters, with mapping for nodes, storage, and networks.
+- **Agent per VM:** an optional agent inside the guest for file recovery and application-consistent backups.
 
 ### Deferred Until There Is User Demand
 
-These items are not in active development and will be revisited only after real OpenStack usage confirms demand:
+These items are not in active development:
 
-- Proxmox VE support (`vzdump` and Proxmox Backup Server).
-- In-guest VM agent for application-level backups and quiesce hooks.
 - `3-2-1-1-0` compliance scorecard with active immutability verification.
 - `app/providers/` and `app/domains/` refactor, `clusters -> providers` schema migration, `PlatformProvider` capability contracts, and shared contract tests. Do this refactor only when a second platform provider is actually going to be built.
-- Unified multi-platform restore UI and additional platforms (such as Kubernetes/Velero, libvirt/KVM, or VMware vSphere).
+- Unified multi-platform restore UI and other platforms, such as Kubernetes or libvirt/KVM.
 
 ## Security Principles
 
