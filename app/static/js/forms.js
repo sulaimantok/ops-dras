@@ -3,6 +3,7 @@
 document.addEventListener("submit", (event) => {
   const form = event.target;
   if (!(form instanceof HTMLFormElement)) return;
+  if (event.defaultPrevented) return;
   const submitter = event.submitter instanceof HTMLElement ? event.submitter : null;
   const confirmMessage =
     (submitter && submitter.dataset.confirmMessage) || form.dataset.confirmMessage;
@@ -30,6 +31,7 @@ document.addEventListener("submit", (event) => {
   const toggle = document.querySelector(".nav-toggle");
   const sidebar = document.getElementById("sidebar-nav");
   const workspace = document.querySelector(".workspace");
+  const skipLink = document.querySelector(".skip-link");
   const closeBtn = document.querySelector(".drawer-close");
   const backdrop = document.getElementById("drawer-backdrop");
   if (!toggle || !sidebar) return;
@@ -72,6 +74,7 @@ document.addEventListener("submit", (event) => {
       const open = isOpen();
       setInert(sidebar, !open);
       setInert(workspace, open);
+      setInert(skipLink, open);
       if (backdrop) backdrop.hidden = !open;
       toggle.setAttribute("aria-expanded", open ? "true" : "false");
     } else {
@@ -80,6 +83,7 @@ document.addEventListener("submit", (event) => {
       toggle.setAttribute("aria-expanded", "false");
       setInert(sidebar, false);
       setInert(workspace, false);
+      setInert(skipLink, false);
     }
   }
 
@@ -93,6 +97,7 @@ document.addEventListener("submit", (event) => {
     if (backdrop) backdrop.hidden = !open;
     setInert(sidebar, !open);
     setInert(workspace, open);
+    setInert(skipLink, open);
 
     if (open) {
       const target = closeBtn || getFocusableInDrawer()[0];

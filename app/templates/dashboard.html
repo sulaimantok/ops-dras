@@ -1,24 +1,268 @@
 {% extends "base.html" %}
+{% import "macros/ui.html" as ui %}
 {% block title %}Dashboard - ops-dras{% endblock %}
 {% block content %}
-<div class="page-header"><div><h1>Operations Dashboard</h1><p class="muted">Current state of clusters and disaster-recovery jobs.</p></div></div>
-<section class="stats-grid" aria-label="Operational summary">
-  <article class="stat-card"><span class="stat-label">Clusters</span><strong>{{ stats.clusters }}</strong></article>
-  <article class="stat-card"><span class="stat-label">Active tasks</span><strong>{{ stats.statuses.get('queued', 0) + stats.statuses.get('running', 0) }}</strong></article>
-  <article class="stat-card"><span class="stat-label">Succeeded</span><strong>{{ stats.statuses.get('succeeded', 0) }}</strong></article>
-  <article class="stat-card"><span class="stat-label">Failed</span><strong>{{ stats.statuses.get('failed', 0) }}</strong></article>
+<div class="dash-head">
+  <div>
+    <h1>Protection overview</h1>
+    <p class="muted small">Cluster inventory, backup activity, and active disaster-recovery routes &middot; Snapshot {{ snapshot_utc }}</p>
+  </div>
+  {% if shortcut_task %}
+    {% set sc_vol = shortcut_task.volume_name or shortcut_task.volume_id or 'volume' %}
+    <a
+      class="incident-shortcut{% if shortcut_task.is_unverified %} is-warn{% else %} is-bad{% endif %}"
+      href="{{ url_for('backups.list_backups', tab='attention') }}"
+    >
+      <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3L2 21h20L12 3zM12 9v5M12 17v.2"/></svg>
+      <span>
+        {% if shortcut_task.is_unverified %}
+          {{ 'Restore' if shortcut_task.task_type == 'restore' else 'Task' }} #{{ shortcut_task.id }} &middot; Result unknown ({{ sc_vol }})
+        {% else %}
+          {{ 'Restore' if shortcut_task.task_type == 'restore' else 'Task' }} #{{ shortcut_task.id }} &middot; Failed ({{ sc_vol }})
+        {% endif %}
+      </span>
+      <span aria-hidden="true">&rsaquo;</span>
+    </a>
+  {% endif %}
+</div>
+
+<section class="dash-kpis" aria-label="Operational summary">
+  <article class="kpi-card">
+    <span class="kpi-label">Clusters</span>
+    <strong class="kpi-num">{{ stats.clusters }}</strong>
+    <a class="kpi-meta" href="{{ url_for('clusters.list_clusters') }}">Configured clusters</a>
+  </article>
+
+  <article class="kpi-card{% if unverified_count > 0 %} is-warn{% elif counts.attention > 0 %} is-bad{% endif %}">
+    <span class="kpi-label">Needs attention</span>
+    <strong class="kpi-num">{{ counts.attention }}</strong>
+    <a class="kpi-meta" href="{{ url_for('backups.list_backups', tab='attention') }}">
+      {% if unverified_count > 0 %}
+        {{ unverified_count }} result unknown
+      {% else %}
+        All recorded actionable
+      {% endif %}
+    </a>
+  </article>
+
+  <article class="kpi-card{% if counts.in_progress > 0 %} is-info{% endif %}">
+    <span class="kpi-label">Active tasks</span>
+    <strong class="kpi-num">{{ counts.in_progress }}</strong>
+    <a class="kpi-meta" href="{{ url_for('backups.list_backups', tab='in_progress') }}">Queued &amp; running</a>
+  </article>
+
+  <article class="kpi-card">
+    <span class="kpi-label">Succeeded</span>
+    <strong class="kpi-num">{{ stats.statuses.get('succeeded', 0) }}</strong>
+    <a class="kpi-meta" href="{{ url_for('backups.list_backups', tab='finished', result='succeeded') }}">All recorded backups &amp; restores</a>
+  </article>
+
+  <article class="kpi-card">
+    <span class="kpi-label">Failed</span>
+    <strong class="kpi-num">{{ failed_only_count }}</strong>
+    <span class="kpi-meta">Excl. result unknown</span>
+  </article>
 </section>
 
-<div class="section-heading"><h2>Recent tasks</h2><a href="{{ url_for('backups.list_backups') }}">View all</a></div>
-{% if recent_tasks %}
-<div class="table-scroll"><table class="data-table">
-  <thead><tr><th>Task</th><th>Volume</th><th>Route</th><th>Stage</th><th>Updated</th></tr></thead>
-  <tbody>{% for t in recent_tasks %}<tr>
-    <td>#{{ t.id }} · {{ t.task_type }}</td><td>{{ t.volume_name or t.volume_id or '—' }}</td>
-    <td>{{ t.source_cluster_name or '—' }}{% if t.dest_cluster_name %} → {{ t.dest_cluster_name }}{% endif %}</td>
-    <td><span class="badge badge-{{ t.status }}">{{ t.stage }}</span></td><td>{{ t.updated_at|fmt_utc }}</td>
-  </tr>{% endfor %}</tbody>
-</table></div>
-{% else %}<p class="muted empty-state">No tasks have been created.</p>{% endif %}
-{% if stats.last_restore %}<p class="muted last-restore">Last restore: task #{{ stats.last_restore.id }}, {{ stats.last_restore.status }} at {{ stats.last_restore.updated_at|fmt_utc }}.</p>{% endif %}
+<div class="dash-main-grid">
+  <section class="panel-card dash-activity-card" aria-labelledby="dash-activity-heading">
+    <div class="dash-card-head">
+      <div>
+        <h2 id="dash-activity-heading">Backup activity per day</h2>
+        <p class="muted small">Click or focus a bar to inspect that UTC date.</p>
+      </div>
+      <div class="dash-range-wrap">
+        <label class="sr-only" for="dash-range-select">Activity range</label>
+        <select id="dash-range-select" class="dash-range-select">
+          <option value="30" selected>Last 30 days</option>
+          <option value="14">Last 14 days</option>
+          <option value="7">Last 7 days</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="dash-activity-summary">
+      <strong class="dash-big-num" id="dash-activity-total">{{ activity_totals[30] }}</strong>
+      <span class="muted small" id="dash-activity-range-label">
+        {{ 'succeeded backup' if activity_totals[30] == 1 else 'succeeded backups' }} in last 30 days
+      </span>
+    </div>
+
+    {% set denom = activity_max if activity_max > 0 else 1 %}
+    <div class="dash-chart-wrap" id="dash-activity-chart">
+      <div class="dash-y-axis" aria-hidden="true">
+        <span id="dash-scale-max">{{ activity_max }}</span>
+        <span id="dash-scale-mid">{{ (activity_max / 2)|round|int }}</span>
+        <span>0</span>
+      </div>
+      <div class="dash-plot-area">
+        <div class="dash-bars" role="group" aria-label="Succeeded backups per UTC day">
+          {% for d in activity_30d %}
+            {% set is_default = default_day and d.date == default_day.date %}
+            {% set pct = 4 if d.count == 0 else ([8, ((d.count / denom) * 100)|round|int]|max) %}
+            <button
+              type="button"
+              class="dash-bar-btn"
+              data-date="{{ d.date }}"
+              data-date-label="{{ d.label }}"
+              data-short-label="{{ d.short_label }}"
+              data-count="{{ d.count }}"
+              aria-pressed="{{ 'true' if is_default else 'false' }}"
+              aria-label="{{ d.label }}: {{ d.count }} succeeded backup{{ '' if d.count == 1 else 's' }} (UTC)"
+              title="{{ d.label }}: {{ d.count }} (UTC)"
+            >
+              <span class="dash-bar-track">
+                <span class="dash-bar-fill{% if d.count == 0 %} is-empty{% endif %}" style="height: {{ pct }}%;"></span>
+              </span>
+            </button>
+          {% endfor %}
+        </div>
+        <div class="dash-x-axis" aria-hidden="true">
+          <span id="dash-axis-start">{{ activity_30d[0].short_label if activity_30d else '' }}</span>
+          <span id="dash-axis-mid">{{ activity_30d[(activity_30d|length - 1) // 2].short_label if activity_30d else '' }}</span>
+          <span id="dash-axis-end">{{ activity_30d[-1].short_label if activity_30d else '' }}</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="dash-chart-foot">
+      <p class="small" id="dash-activity-readout">
+        {% if default_day %}
+          Selected day: <strong>{{ default_day.label }}</strong> &middot; {{ default_day.count }} succeeded backup{{ '' if default_day.count == 1 else 's' }} (UTC)
+        {% else %}
+          No succeeded backups recorded in the last 30 days.
+        {% endif %}
+      </p>
+      <span class="muted small">UTC &middot; Last 30 days</span>
+    </div>
+    <noscript>
+      <p class="muted small dash-noscript-note">
+        14-day total: {{ activity_totals[14] }} &middot; 7-day total: {{ activity_totals[7] }}.
+      </p>
+    </noscript>
+  </section>
+
+  <section class="dash-dark-card" aria-labelledby="dash-routes-heading">
+    <div class="dash-dark-head">
+      <div>
+        <h2 id="dash-routes-heading">DR routes and incidents</h2>
+        <p class="dash-dark-sub">Unverified restores require manual verification in OpenStack before retrying.</p>
+      </div>
+      <span class="dash-dark-pill">Live DB</span>
+    </div>
+
+    {% if route_items %}
+      <ul class="dash-route-list">
+        {% for t in route_items %}
+          {% set vol_label = t.volume_name or t.volume_id or 'volume' %}
+          {% set is_unk = t.is_unverified %}
+          {% set is_active = t.status in ('queued', 'running') %}
+          <li class="dash-route-item{% if is_unk %} is-warn{% elif is_active %} is-info{% else %} is-bad{% endif %}">
+            <div class="dash-route-top">
+              <span class="dash-route-title">#{{ t.id }} &middot; {{ vol_label }}</span>
+              {% if is_unk %}
+                <span class="dash-route-status is-warn">Result unknown</span>
+              {% elif is_active %}
+                <span class="dash-route-status is-info">{{ t.progress_label }}</span>
+              {% else %}
+                <span class="dash-route-status is-bad">Failed</span>
+              {% endif %}
+            </div>
+            <p class="dash-route-meta">
+              {% if t.task_type == 'restore' %}
+                Target: {{ t.dest_volume_label or 'New volume' }} ({{ t.dest_cluster_name or 'unknown cluster' }})
+              {% else %}
+                Backup on {{ t.source_cluster_name or 'unknown cluster' }}
+              {% endif %}
+              &middot; Stage: {{ t.stage }} &middot; {{ (t.finished_at or t.updated_at)|fmt_utc }}
+            </p>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <div class="dash-dark-empty">
+        <p>No active routes or unresolved incidents recorded.</p>
+      </div>
+    {% endif %}
+
+    <div class="dash-dark-actions">
+      <a class="btn btn-topo" href="{{ url_for('backups.list_backups', tab='attention') }}">Open Needs attention</a>
+      <a class="btn btn-topo-ghost" href="{{ url_for('backups.list_backups') }}">View all tasks</a>
+    </div>
+  </section>
+</div>
+
+<section class="panel-card dash-recent-card" aria-labelledby="dash-recent-heading">
+  <div class="dash-card-head">
+    <div>
+      <h2 id="dash-recent-heading">Recent tasks</h2>
+      <p class="muted small">8 most recent recorded tasks &middot; All times in UTC</p>
+    </div>
+    <a class="btn btn-secondary btn-xs" href="{{ url_for('backups.list_backups') }}">View all</a>
+  </div>
+
+  {% if recent_tasks %}
+    <ul class="dash-recent-list">
+      {% for t in recent_tasks %}
+        {% set vol_label = t.volume_name or t.volume_id or '—' %}
+        <li class="dash-recent-row">
+          <div class="dash-recent-cell dash-recent-id">
+            <span class="dash-recent-label">Task</span>
+            <span class="name">#{{ t.id }} &middot; {{ t.task_type|title }}</span>
+          </div>
+          <div class="dash-recent-cell dash-recent-vol">
+            <span class="dash-recent-label">Volume</span>
+            <span class="dash-wrap-text">{{ vol_label }}</span>
+          </div>
+          <div class="dash-recent-cell dash-recent-route">
+            <span class="dash-recent-label">Route</span>
+            <span class="muted small dash-wrap-text">{{ t.source_cluster_name or '—' }}{% if t.dest_cluster_name %} &rarr; {{ t.dest_cluster_name }}{% endif %}</span>
+          </div>
+          <div class="dash-recent-cell dash-recent-status">
+            <span class="dash-recent-label">Status</span>
+            {% if t.is_unverified %}
+              {{ ui.status('Result unknown', tone='wait', icon='warn', pill=True) }}
+            {% elif t.status == 'failed' %}
+              {{ ui.status('Failed', tone='bad', icon='cross', pill=True) }}
+            {% elif t.status == 'succeeded' %}
+              {{ ui.status('Succeeded', tone='ok', icon='check', pill=True) }}
+            {% elif t.status == 'cancelled' %}
+              {{ ui.status('Cancelled', tone='muted', pill=True) }}
+            {% elif t.status == 'running' or t.restore_requested_at %}
+              {{ ui.status(t.progress_label, tone='info', pill=True) }}
+            {% else %}
+              {{ ui.status(t.progress_label, tone='muted', pill=True) }}
+            {% endif %}
+          </div>
+          <div class="dash-recent-cell dash-recent-time">
+            <span class="dash-recent-label">Updated</span>
+            <span class="muted small">{{ (t.finished_at or t.updated_at)|fmt_utc }}</span>
+          </div>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    {{ ui.empty_state('No tasks have been created yet.', action_label='Open Volume Inventory', action_href=url_for('volumes.list_volumes')) }}
+  {% endif %}
+
+  {% if last_restore %}
+    <div class="dash-last-restore">
+      <span class="muted small">Last restore:</span>
+      <strong class="small">task #{{ last_restore.id }}</strong>
+      {% if last_restore.is_unverified %}
+        {{ ui.status('Result unknown', tone='wait', icon='warn', pill=True) }}
+      {% elif last_restore.status == 'failed' %}
+        {{ ui.status('Failed', tone='bad', icon='cross', pill=True) }}
+      {% elif last_restore.status == 'succeeded' %}
+        {{ ui.status('Succeeded', tone='ok', icon='check', pill=True) }}
+      {% elif last_restore.status == 'cancelled' %}
+        {{ ui.status('Cancelled', tone='muted', pill=True) }}
+      {% else %}
+        {{ ui.status(last_restore.progress_label, tone='info', pill=True) }}
+      {% endif %}
+      <span class="muted small">at {{ last_restore.updated_at|fmt_utc }}</span>
+    </div>
+  {% endif %}
+</section>
 {% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>{% endblock %}

@@ -1,14 +1,93 @@
+import calendar
 from collections import Counter
+from datetime import date, datetime, timezone
 import time
 
-from flask import Blueprint, current_app, render_template, request, session
+from flask import Blueprint, current_app, render_template, request, session, url_for
 
 from app import db
-from app.formatting import format_utc
+from app.formatting import _parse_utc_datetime, format_utc
 from app.security.auth import login_required
 from app.services.openstack import OpenStackClient, OpenStackError, friendly_cluster_error, parse_size_gib
 
 bp = Blueprint("protection", __name__, url_prefix="/protection")
+
+
+def _parse_month_param(raw):
+    text = (raw or "").strip()
+    if len(text) != 7 or text[4] != "-":
+        return None
+    try:
+        year = int(text[:4])
+        month = int(text[5:7])
+    except ValueError:
+        return None
+    if not (1970 <= year <= 9999 and 1 <= month <= 12):
+        return None
+    return year, month
+
+
+def _parse_day_param(raw):
+    text = (raw or "").strip()
+    if len(text) != 10:
+        return None
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def _shift_month(year, month, delta):
+    total = year * 12 + (month - 1) + delta
+    return total // 12, (total % 12) + 1
+
+
+def _build_calendar_data(year, month, day_counts, selected_day, today_utc, recovery_query, recovery_cluster_id):
+    cal = calendar.Calendar(firstweekday=0)
+    month_str = f"{year:04d}-{month:02d}"
+    prev_y, prev_m = _shift_month(year, month, -1)
+    next_y, next_m = _shift_month(year, month, 1)
+    base_kwargs = {
+        "tab": "restore",
+        "recovery_q": recovery_query or None,
+        "recovery_cluster_id": recovery_cluster_id or None,
+    }
+    weeks = []
+    for week in cal.monthdayscalendar(year, month):
+        row = []
+        for day_num in week:
+            if day_num == 0:
+                row.append(None)
+                continue
+            cell_date = date(year, month, day_num)
+            iso = cell_date.isoformat()
+            cnt = int(day_counts.get(iso, 0))
+            row.append({
+                "date_iso": iso,
+                "day_num": day_num,
+                "count": cnt,
+                "dots": min(cnt, 3),
+                "extra_dots": max(0, cnt - 3),
+                "is_selected": selected_day is not None and cell_date == selected_day,
+                "is_today": cell_date == today_utc,
+                "label": cell_date.strftime("%d %b %Y"),
+                "href": url_for("protection.index", month=month_str, day=iso, **base_kwargs),
+            })
+        weeks.append(row)
+
+    return {
+        "month_str": month_str,
+        "month_label": date(year, month, 1).strftime("%B %Y"),
+        "month_total": sum(int(v) for v in day_counts.values()),
+        "prev_href": url_for("protection.index", month=f"{prev_y:04d}-{prev_m:02d}", **base_kwargs),
+        "prev_label": date(prev_y, prev_m, 1).strftime("%B %Y"),
+        "next_href": url_for("protection.index", month=f"{next_y:04d}-{next_m:02d}", **base_kwargs),
+        "next_label": date(next_y, next_m, 1).strftime("%B %Y"),
+        "clear_day_href": url_for("protection.index", month=month_str, **base_kwargs),
+        "weeks": weeks,
+        "selected_day_iso": selected_day.isoformat() if selected_day else None,
+        "selected_day_label": selected_day.strftime("%A, %d %b %Y") if selected_day else None,
+    }
 
 
 def _interactive_volume_client(cluster):
@@ -29,7 +108,7 @@ def _resolve_active_tab():
     raw_tab = request.args.get("tab", "").strip().lower()
     if raw_tab in {"restore", "backup"}:
         return raw_tab
-    restore_params = ("recovery_q", "recovery_cluster_id", "recovery_page", "select")
+    restore_params = ("recovery_q", "recovery_cluster_id", "recovery_page", "select", "month", "day")
     if "cluster_id" in request.args and not any(k in request.args for k in restore_params):
         return "backup"
     return "restore"
@@ -132,6 +211,9 @@ def index():
     default_dest_cluster_id = None
     target_mode = "new"
     nojs_dest = None
+    calendar_data = None
+    selected_day = None
+    explicit_month = None
 
     if active_tab == "backup":
         if cluster_id and not selected_cluster:
@@ -142,9 +224,20 @@ def index():
             except OpenStackError as exc:
                 error, error_detail = friendly_cluster_error(selected_cluster["name"], exc)
     else:
+        today_utc = datetime.now(timezone.utc).date()
+        selected_day = _parse_day_param(request.args.get("day"))
+        explicit_month = _parse_month_param(request.args.get("month"))
+        if explicit_month is not None:
+            cal_year, cal_month = explicit_month
+        elif selected_day is not None:
+            cal_year, cal_month = selected_day.year, selected_day.month
+        else:
+            cal_year, cal_month = today_utc.year, today_utc.month
+
         recovery_total = db.count_recovery_points(
             search=recovery_query or None,
             cluster_id=recovery_cluster_id,
+            utc_date=selected_day,
         )
         recovery_pages = max(1, (recovery_total + recovery_per_page - 1) // recovery_per_page)
         recovery_page = min(recovery_page, recovery_pages)
@@ -154,6 +247,33 @@ def index():
             offset=recovery_start,
             search=recovery_query or None,
             cluster_id=recovery_cluster_id,
+            utc_date=selected_day,
+        )
+        day_counts = db.monthly_recovery_point_counts(
+            cal_year,
+            cal_month,
+            search=recovery_query or None,
+            cluster_id=recovery_cluster_id,
+        )
+        if explicit_month is None and selected_day is None and not day_counts and page_tasks:
+            latest_dt = _parse_utc_datetime(page_tasks[0].get("finished_at") or page_tasks[0].get("updated_at"))
+            if latest_dt is not None and (latest_dt.year, latest_dt.month) != (cal_year, cal_month):
+                cal_year, cal_month = latest_dt.year, latest_dt.month
+                day_counts = db.monthly_recovery_point_counts(
+                    cal_year,
+                    cal_month,
+                    search=recovery_query or None,
+                    cluster_id=recovery_cluster_id,
+                )
+
+        calendar_data = _build_calendar_data(
+            cal_year,
+            cal_month,
+            day_counts,
+            selected_day,
+            today_utc,
+            recovery_query,
+            recovery_cluster_id,
         )
         restore_candidates, unreachable_clusters, cluster_errors = _check_recovery_points(page_tasks, clusters)
 
@@ -201,6 +321,8 @@ def index():
         unreachable_clusters=unreachable_clusters,
         cluster_errors=cluster_errors,
         recovery_filters={"q": recovery_query, "cluster_id": recovery_cluster_id},
+        calendar_data=calendar_data,
+        selected_day=selected_day,
         recovery_page=recovery_page,
         recovery_pages=recovery_pages,
         recovery_total=recovery_total,

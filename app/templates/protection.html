@@ -14,7 +14,7 @@
 
 {% if active_tab == 'restore' %}
   {% if cluster_errors %}
-    {% set retry_url = url_for('protection.index', tab='restore', recovery_q=recovery_filters.q or None, recovery_cluster_id=recovery_filters.cluster_id, recovery_page=recovery_page if recovery_page > 1 else None, select=selected_candidate.id if selected_candidate else None) %}
+    {% set retry_url = url_for('protection.index', tab='restore', recovery_q=recovery_filters.q or None, recovery_cluster_id=recovery_filters.cluster_id, month=(calendar_data.month_str if calendar_data else None), day=(calendar_data.selected_day_iso if calendar_data else None), recovery_page=recovery_page if recovery_page > 1 else None, select=selected_candidate.id if selected_candidate else None) %}
     {% call ui.notice(tone='warning', action_label='Check again', action_href=retry_url, extra_class='flash-warning') %}
       {% for err in cluster_errors %}
         <p>
@@ -46,8 +46,66 @@
         </div>
       </form>
 
+      {% if calendar_data %}
+        <section class="panel-card cal-card" aria-labelledby="recovery-cal-heading">
+          <div class="cal-head">
+            <div>
+              <h2 id="recovery-cal-heading">{{ calendar_data.month_label }}</h2>
+              <p class="muted small">
+                {{ calendar_data.month_total }} recorded recovery point{{ '' if calendar_data.month_total == 1 else 's' }} &middot; UTC
+                {% if calendar_data.selected_day_label %}
+                  &middot; Filtered to <strong>{{ calendar_data.selected_day_label }}</strong>
+                {% endif %}
+              </p>
+            </div>
+            <div class="cal-nav">
+              <a class="btn btn-secondary btn-xs" href="{{ calendar_data.prev_href }}" aria-label="Previous month ({{ calendar_data.prev_label }})">&lsaquo; Prev</a>
+              <a class="btn btn-secondary btn-xs" href="{{ calendar_data.next_href }}" aria-label="Next month ({{ calendar_data.next_label }})">Next &rsaquo;</a>
+              {% if calendar_data.selected_day_iso %}
+                <a class="btn btn-secondary btn-xs" href="{{ calendar_data.clear_day_href }}">All days</a>
+              {% endif %}
+            </div>
+          </div>
+
+          <div class="cal-grid" role="group" aria-label="{{ calendar_data.month_label }} recovery calendar (UTC)">
+            {% for dow in ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] %}
+              <div class="cal-dow" aria-hidden="true">{{ dow }}</div>
+            {% endfor %}
+            {% for week in calendar_data.weeks %}
+              {% for cell in week %}
+                {% if cell is none %}
+                  <div class="cal-cell cal-cell-empty" aria-hidden="true"></div>
+                {% else %}
+                  <a
+                    href="{{ cell.href }}"
+                    class="cal-day{% if cell.count > 0 %} has-points{% endif %}{% if cell.is_selected %} is-selected{% endif %}{% if cell.is_today %} is-today{% endif %}"
+                    {% if cell.is_selected %}aria-current="date"{% endif %}
+                    aria-label="{{ cell.label }}: {{ cell.count }} recovery point{{ '' if cell.count == 1 else 's' }} (UTC)"
+                  >
+                    <span class="cal-num">{{ cell.day_num }}</span>
+                    {% if cell.count > 0 %}
+                      <span class="cal-dots" aria-hidden="true">
+                        {% for _ in range(cell.dots) %}<i></i>{% endfor %}
+                        {% if cell.extra_dots > 0 %}<span class="cal-more">+{{ cell.extra_dots }}</span>{% endif %}
+                      </span>
+                    {% endif %}
+                  </a>
+                {% endif %}
+              {% endfor %}
+            {% endfor %}
+          </div>
+
+          <p class="cal-legend muted small">
+            <span class="cal-legend-dot" aria-hidden="true"></span>
+            Dots mark recorded succeeded backups per UTC day. Live Cinder status is checked only for the displayed day or page.
+          </p>
+        </section>
+      {% endif %}
+
       {% if not restore_candidates %}
-        {% if recovery_filters.q or recovery_filters.cluster_id %}
+        {% if calendar_data and calendar_data.selected_day_iso %}
+          {{ ui.empty_state('No recovery points recorded on ' ~ calendar_data.selected_day_label ~ ' (UTC).', action_label='Show all days', action_href=calendar_data.clear_day_href) }}
+        {% elif recovery_filters.q or recovery_filters.cluster_id %}
           {{ ui.empty_state('No recovery points match the current filters.', action_label='Clear filters', action_href=url_for('protection.index', tab='restore')) }}
         {% else %}
           {{ ui.empty_state('No recovery points yet. Create a backup from the Back up tab first.', action_label='Go to Back up', action_href=url_for('protection.index', tab='backup')) }}
@@ -72,7 +130,7 @@
                 {% set is_sel = can_act and selected_candidate and selected_candidate.id == t.id %}
                 {% set backed_up_str = (t.finished_at or t.updated_at)|fmt_utc %}
                 {% set vol_label = t.volume_name or t.volume_id %}
-                {% set select_href = url_for('protection.index', tab='restore', recovery_q=recovery_filters.q or None, recovery_cluster_id=recovery_filters.cluster_id, recovery_page=recovery_page if recovery_page > 1 else None, select=t.id) %}
+                {% set select_href = url_for('protection.index', tab='restore', recovery_q=recovery_filters.q or None, recovery_cluster_id=recovery_filters.cluster_id, month=(calendar_data.month_str if calendar_data and (calendar_data.selected_day_iso or request.args.get('month')) else None), day=(calendar_data.selected_day_iso if calendar_data else None), recovery_page=recovery_page if recovery_page > 1 else None, select=t.id) %}
                 <tr
                   data-live-status="{{ t.live_status }}"
                   {% if is_sel %}class="sel"{% endif %}
@@ -130,11 +188,11 @@
         {% if recovery_pages > 1 %}
           <nav class="pagination" aria-label="Recovery point pages">
             {% if recovery_page > 1 %}
-              {{ ui.button('Previous', variant='secondary', href=url_for('protection.index', tab='restore', recovery_q=recovery_filters.q or None, recovery_cluster_id=recovery_filters.cluster_id, recovery_page=recovery_page - 1)) }}
+              {{ ui.button('Previous', variant='secondary', href=url_for('protection.index', tab='restore', recovery_q=recovery_filters.q or None, recovery_cluster_id=recovery_filters.cluster_id, month=(calendar_data.month_str if calendar_data and (calendar_data.selected_day_iso or request.args.get('month')) else None), day=(calendar_data.selected_day_iso if calendar_data else None), recovery_page=recovery_page - 1)) }}
             {% endif %}
             <span class="muted small">Page {{ recovery_page }} of {{ recovery_pages }}</span>
             {% if recovery_page < recovery_pages %}
-              {{ ui.button('Next', variant='secondary', href=url_for('protection.index', tab='restore', recovery_q=recovery_filters.q or None, recovery_cluster_id=recovery_filters.cluster_id, recovery_page=recovery_page + 1)) }}
+              {{ ui.button('Next', variant='secondary', href=url_for('protection.index', tab='restore', recovery_q=recovery_filters.q or None, recovery_cluster_id=recovery_filters.cluster_id, month=(calendar_data.month_str if calendar_data and (calendar_data.selected_day_iso or request.args.get('month')) else None), day=(calendar_data.selected_day_iso if calendar_data else None), recovery_page=recovery_page + 1)) }}
             {% endif %}
           </nav>
         {% endif %}
@@ -383,7 +441,20 @@
                 <small class="table-subtext"><code>{{ v.id[:12] }}...</code>{% if v.bootable|string|lower == 'true' %} &middot; bootable{% endif %}</small>
               </td>
               <td class="col-size">{{ v.size|fmt_gib or (v.size ~ ' GiB') }}</td>
-              <td><span class="badge badge-{{ v.status }}">{{ v.status }}</span></td>
+              <td>
+                {%- set vs = (v.status or 'unknown')|lower -%}
+                {%- if vs == 'available' -%}
+                  {{ ui.status(v.status, tone='ok', pill=True) }}
+                {%- elif vs == 'in-use' -%}
+                  {{ ui.status(v.status, tone='info', pill=True) }}
+                {%- elif 'error' in vs -%}
+                  {{ ui.status(v.status, tone='bad', pill=True) }}
+                {%- elif vs in ('creating', 'running', 'pending', 'queued', 'restoring', 'restoring-backup', 'maintenance', 'reserved', 'attaching', 'detaching', 'backing-up') -%}
+                  {{ ui.status(v.status, tone='wait', pill=True) }}
+                {%- else -%}
+                  {{ ui.status(v.status or 'unknown', tone='muted', pill=True) }}
+                {%- endif -%}
+              </td>
               <td class="col-action">
                 {% if can_act %}
                   <form method="post" action="{{ url_for('volumes.backup_volume') }}" class="protection-action">
