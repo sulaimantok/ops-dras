@@ -9,9 +9,9 @@
   {%- endif -%}
 {%- endmacro %}
 
-{% macro status(label, tone='muted', icon=None, extra_class='') -%}
-  {%- set tone_class = {'ok': 'ok', 'wait': 'wait', 'bad': 'bad-t', 'muted': 'off'}.get(tone, 'off') -%}
-  <span class="st {{ tone_class }}{% if extra_class %} {{ extra_class }}{% endif %}">
+{% macro status(label, tone='muted', icon=None, extra_class='', pill=False) -%}
+  {%- set tone_class = {'ok': 'ok', 'wait': 'wait', 'bad': 'bad-t', 'info': 'info-t', 'muted': 'off'}.get(tone, 'off') -%}
+  <span class="st {{ tone_class }}{% if pill %} st-pill{% endif %}{% if extra_class %} {{ extra_class }}{% endif %}">
     {%- if icon == 'check' -%}
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 5"/></svg>
     {%- elif icon == 'warn' -%}

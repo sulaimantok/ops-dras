@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 import time
 
-from flask import Blueprint, current_app, flash, jsonify, redirect, render_template, request, session, url_for
+from flask import Blueprint, current_app, flash, g, jsonify, redirect, render_template, request, session, url_for
 
 from app import db
 from app.formatting import format_duration
@@ -154,6 +154,7 @@ def _build_tasks_context():
         active_tab = "overview"
 
     counts = db.task_tab_counts()
+    g.attention_count = int(counts.get("attention", 0))
     per_page = 20
 
     attention_tasks = []

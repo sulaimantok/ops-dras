@@ -1,46 +1,84 @@
 # ops-dras - Style Reference
 
-Direction: a calm control desk for OpenStack disaster recovery. Keep the interface dark slate and blue, reserve color for status and action, always show full volume names, and name the volume at risk before any destructive action. Dark-only is deliberate because operators use this console during incidents and maintenance windows with no marketing content.
+Direction: Cobalt & Steel Slate operations console for OpenStack disaster recovery. A dark Steel Slate navigation rail (`#0f172a`) anchors a calm light workspace (`#f4f6f9` / `#ffffff`) with Cobalt (`#1d4ed8`) for primary actions, Sky Blue (`#38bdf8` / `#60a5fa`) for dark route and topology accents, amber (`#f59e0b` / `#ffc571`) for `Result unknown` and attention counts, and thin emerald (`#047857`) reserved strictly for final passing states (`Succeeded`, `Available`, passing preflight or connection tests). Always show full volume names and name the volume at risk before any destructive action.
 
 Dial: ENERGY 1 / RHYTHM 1 / MOTION 1
+
+## Brand Mark - Twin-Node Relay
+
+The Twin-Node Relay mark represents two OpenStack volume/cluster nodes linked by a directional bridge arrow.
+
+- **On dark backgrounds** (sidebar header, login header, favicon badge): `#60a5fa` left node, `#38bdf8` right node, `#f8fafc` bridge arrow.
+- **On light backgrounds** (mobile topbar brand): `#1d4ed8` left node, `#0284c7` right node, `#0f172a` bridge arrow.
+- **Assets**: `app/static/images/favicon.svg` (linked in `base.html`) and `docs/images/logo.svg` (single-file adaptive SVG using `@media (prefers-color-scheme: dark)` so light mode shows `#1d4ed8` / `#0284c7` with `#334155` badge outline and dark mode switches to `#f8fafc` / `#38bdf8` with `#64748b` badge outline).
 
 ## Tokens - Colors
 
 All ratios are computed with WCAG 2.x luminance against the adjacent surface. Normal text must stay at 4.5:1 or higher; interactive borders and status outlines at 3.0:1 or higher.
 
+### Light Workspace Surfaces
+
 | Role | Token | Value | Use | Verified contrast |
 | --- | --- | --- | --- | --- |
-| Page background | `--bg` | `#0f1420` | Body canvas, form inputs | Base surface |
-| Panel surface | `--panel` | `#161d2e` | Topbar, tables, plan panel, cards | Base surface |
-| Raised surface | `--raised` | `#1d2540` | Selected row, hover fill, disabled button, neutral badge | Base surface |
-| Divider line | `--line` | `#2a3350` | Structural borders and table rules (not input boundaries) | Structural only |
-| Control border | `--control` | `#6d789c` | Enabled buttons, inputs, selects, radio/tab focus neighbors | 4.22 on `--bg`, 3.86 on `--panel`, 3.46 on `--raised` |
-| Primary text | `--text` | `#e6e9f2` | Headings, body copy, names, values | 15.16 on `--bg`, 13.85 on `--panel`, 12.44 on `--raised` |
-| Muted text | `--muted` | `#a3abc2` | Metadata, table headers, placeholders, disabled text | 8.03 on `--bg`, 7.33 on `--panel`, 6.59 on `--raised` |
-| Primary action | `--action` | `#3a66e0` | Primary button fill (one main action per surface) | 5.05 with `#ffffff` |
-| Primary hover | `--action-hover` | `#3159c9` | Primary button hover fill | 6.17 with `#ffffff` |
-| Link and focus | `--link` | `#8fabff` | Links, active tab/nav underline, focus ring | 8.27 on `--bg`, 7.55 on `--panel`, 6.78 on `--raised` |
-| Success text/icon | `--ok` | `#3fd39c` | Available, succeeded | 9.65 on `--bg`, 8.81 on `--panel`, 7.81 on `--ok-bg` |
-| Success fill | `--ok-bg` | `#152b29` | Success banner and badge background | Paired with `--ok` |
-| Success border | `--ok-line` | `#2b8a67` | Success notice border | 4.32 on `--bg`, 3.95 on `--panel` |
-| Warning text/icon | `--wait` | `#efb949` | Not checked, in progress, attention | 10.26 on `--bg`, 9.37 on `--panel`, 8.57 on `--wait-bg` |
-| Warning fill | `--wait-bg` | `#29241f` | Warning notice and badge background | Paired with `--wait` |
-| Warning border | `--wait-line` | `#91743a` | Warning notice border | 4.17 on `--bg`, 3.81 on `--panel`, 3.49 on `--wait-bg` |
-| Danger text/icon | `--bad` | `#ff8c9b` | Failed, not found, overwrite heading | 8.30 on `--bg`, 7.59 on `--panel`, 7.24 on `--bad-bg` |
-| Danger fill | `--bad-fill` | `#c9354b` | Destructive confirm button fill | 5.13 with `#ffffff` |
-| Danger hover | `--bad-fill-hover` | `#b02b3f` | Destructive button hover fill | 6.44 with `#ffffff` |
-| Danger surface | `--bad-bg` | `#2d1c29` | Overwrite warning box, error notice, error badge | Paired with `--bad` |
-| Danger border | `--bad-line` | `#b84b60` | Overwrite warning box and error notice border | 3.69 on `--bg`, 3.37 on `--panel`, 3.22 on `--bad-bg` |
-| Info fill | `--info-bg` | `#18243f` | Info notice, in-use/auth/stage badge background | 6.92 with `--link` |
-| Info border | `--info-line` | `#5c7fd6` | Info notice border | 4.79 on `--bg`, 4.37 on `--panel` |
+| Workspace canvas | `--bg` | `#f4f6f9` | Body background | Base surface |
+| Panel surface | `--panel` | `#ffffff` | Cards, tables, topbar, inputs, plan panel | Base surface |
+| Raised surface | `--raised` | `#eef2f6` | Table headers, hover fills, disabled buttons, neutral chips | Base surface |
+| Divider line | `--line` | `#dbe2ea` | Structural borders and table rules | Structural only |
+| Control border | `--control` | `#64748b` | Enabled buttons, inputs, selects, dashed empty states | 4.40 on `--bg`, 4.76 on `--panel` |
+| Primary text | `--text` | `#0f172a` | Headings, body copy, names, values | 16.49 on `--bg` |
+| Muted text | `--muted` | `#475569` | Metadata, table headers, placeholders, disabled text | 7.00 on `--bg`, 7.58 on `--panel` |
+| Primary action | `--action` | `#1d4ed8` | Primary button fill (one main action per surface) | 6.70 with `#ffffff` |
+| Primary hover | `--action-hover` | `#1e40af` | Primary button hover fill | 8.72 with `#ffffff` |
+| Soft cobalt tint | `--action-soft` / `--action-soft-2` | `#eff6ff` / `#dbeafe` | Selected row tint and info background | 8.01 with `--info` |
+| Link | `--link` | `#1d4ed8` | Inline links | 6.19 on `--bg` |
+| Focus ring | `--focus` | `#2563eb` | `:focus-visible` outline on light surfaces | 5.17 on `#ffffff` |
 
-Compatibility aliases `--panel-2`, `--border`, `--accent`, `--accent-2`, `--danger`, and `--warn` point to the canonical tokens above so untouched pages inherit fixed contrast automatically.
+### Steel Slate Sidebar
+
+| Role | Token | Value | Use | Verified contrast |
+| --- | --- | --- | --- | --- |
+| Sidebar surface | `--navy` | `#0f172a` | Fixed left navigation rail, login card header | Base surface |
+| Hover surface | `--navy-hover` | `#162238` | Nav item hover fill | Paired with `#cbd5e1` / `#ffffff` |
+| Active surface | `--navy-active` | `#1e3a5f` | Current nav item fill | 10.02 with `--navy-accent` |
+| Default text | `--navy-text` | `#cbd5e1` | Nav item text and icons | 12.02 on `--navy` |
+| Muted text | `--navy-muted` | `#94a3b8` | Group labels, subtitle, user role | 6.96 on `--navy`, 6.20 on `--navy-hover` |
+| Active text | `--navy-accent` | `#e0f2fe` | Active nav item text and icon | 10.02 on `--navy-active` |
+| Active bar | `--navy-bar` | `#38bdf8` | 3px left indicator bar on active nav item | Focus/accent signal |
+| Attention badge | `--badge-amber-bg` / `--badge-amber-ink` | `#f59e0b` / `#0b1220` | Sidebar `attention_count` badge when > 0 | 8.72 |
+| Dark focus ring | `--focus-dark` | `#7dd3fc` | `:focus-visible` outline inside sidebar and dark cards | High contrast on `#0f172a` |
+
+### Semantic Status Colors
+
+| Role | Token | Value | Use | Verified contrast |
+| --- | --- | --- | --- | --- |
+| Success text/icon | `--ok` | `#047857` | `Succeeded`, `Available`, passing checks only | 5.21 on `--ok-bg`, 5.48 on `--panel` |
+| Success fill/line | `--ok-bg` / `--ok-line` | `#ecfdf5` / `#059669` | Success notices, pills, passing connection tests | 3.77 border on `--panel` |
+| Warning text/icon | `--wait` | `#92400e` | `Result unknown`, `Not checked`, attention | 6.84 on `--wait-bg`, 7.09 on `--panel` |
+| Warning fill/line | `--wait-bg` / `--wait-line` | `#fffbeb` / `#d97706` | Warning notices and badges | 3.07 border on `--wait-bg` |
+| Danger text/icon | `--bad` | `#b91c1c` | `Failed`, `Not found`, overwrite warning | 5.91 on `--bad-bg`, 6.47 on `--panel` |
+| Danger fill/hover | `--bad-fill` / `--bad-fill-hover` | `#b91c1c` / `#991b1b` | Destructive confirm buttons | 6.47 with `#ffffff` |
+| Danger fill/line | `--bad-bg` / `--bad-line` | `#fef2f2` / `#dc2626` | Overwrite box, error notices | 4.41 border on `--bad-bg` |
+| Info text/fill/line | `--info` / `--info-bg` / `--info-line` | `#1e40af` / `#eff6ff` / `#2563eb` | `Importing`, `in-use`, roles, auth pills | 8.01 text on `--info-bg` |
+
+### Dark Card & Topology Tokens (Reserved for Phases 2-3)
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `--topo-bg` | `#0b1220` | Dark topology canvas |
+| `--topo-panel` | `#111b2e` | Dark route/incident card panel |
+| `--topo-grid` | `#1e293b` | Dark diagram grid lines |
+| `--topo-line` | `#243247` | Dark card dividers |
+| `--topo-ink` / `--topo-muted` | `#f1f5f9` / `#94a3b8` | Dark card primary/secondary text |
+| `--topo-accent` / `--topo-blue` / `--topo-tab-ink` | `#38bdf8` / `#60a5fa` / `#7dd3fc` | Sky blue CTA (`#0b1220` text), active links, focus |
+| `--topo-amber` / `--topo-amber-line` | `#ffc571` / `#f59e0b` | `Result unknown` on dark surfaces |
+
+Compatibility aliases (`--panel-2`, `--border`, `--accent`, `--accent-2`, `--danger`, `--warn`, `--paper`, `--ink`) map to the canonical tokens above.
 
 ## Tokens - Typography
 
-- Sans stack: `-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif` (system fonts keep the console self-contained on air-gapped networks with zero layout shift).
-- Numeric figures: `font-variant-numeric: tabular-nums` on `body` so timestamps, sizes, and counts align vertically.
-- Mono stack: `ui-monospace, SFMono-Regular, Menlo, monospace` for volume IDs, backup IDs, URLs, and technical error details (`overflow-wrap: anywhere`).
+- **Sans stack**: self-hosted unmodified **IBM Plex Sans Var** (`@ibm/plex-sans-variable@0.2.0`, Version 3.000, `app/static/fonts/ibm-plex-sans.woff2`, `wght 100..700`, `wdth 85..100`, 891 glyphs, SIL OFL 1.1 in `third_party_licenses/ibm-plex-sans-OFL.txt`, SHA-256 and provenance in `THIRD_PARTY_NOTICES`) with system fallback `-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`. Zero external CDN requests; safe for air-gapped networks.
+- **Numeric figures**: `font-variant-numeric: tabular-nums` on `body` so timestamps, sizes, and counts align vertically.
+- **Mono stack**: `ui-monospace, SFMono-Regular, Menlo, monospace` for UUIDs, volume/backup IDs, URLs, and UTC readouts (`overflow-wrap: anywhere`).
 
 | Element | Size / Line height | Weight | Color |
 | --- | --- | --- | --- |
@@ -50,54 +88,42 @@ Compatibility aliases `--panel-2`, `--border`, `--accent`, `--accent-2`, `--dang
 | Labels and buttons | `14px / 1.2` | `600` | `--text` (or `#ffffff` on filled buttons) |
 | Meta, hints, table headers, code | `13px / 1.4` | `400` (headers `600`) | `--muted` (`--text` for values) |
 
-All timestamps render in UTC through the shared Jinja filter `fmt_utc`: `DD Mon HH:MM UTC` for the current UTC year (for example `21 Dec 23:15 UTC`) and `DD Mon YYYY HH:MM UTC` for any other year (for example `21 Dec 2025 23:15 UTC`). Elapsed durations use `fmt_duration`.
+All timestamps render in UTC through the shared Jinja filter `fmt_utc`. Elapsed durations use `fmt_duration`.
 
 ## Tokens - Spacing & Shapes
 
-- Spacing scale: `--s1: 4px`, `--s2: 8px`, `--s3: 12px`, `--s4: 16px`, `--s6: 24px`, `--s8: 32px`.
-- Radii: `--r: 6px` (buttons, inputs, selects, notices, overwrite box), `--r-panel: 8px` (panels, tables, cards).
-- Borders replace shadows: use `1px solid var(--line)` for structure and `1px solid var(--control)` for interactive boundaries. Do not use backdrop blur or glowing shadows.
-- Motion: hover/press feedback only under `@media (prefers-reduced-motion: no-preference)` (`120ms ease` background/border color on `.btn`, `translateY(1px)` on `:active`). No page-load fades, bounces, or looping pulses.
+- Spacing scale: `--s1: 4px`, `--s2: 8px`, `--s3: 12px`, `--s4: 16px`, `--s5: 20px`, `--s6: 24px`, `--s8: 32px`.
+- Radii: `--r: 6px` (buttons, inputs, selects, notices, overwrite box), `--r-panel: 10px` (panels, cards, tables).
+- Borders replace shadows: use `1px solid var(--line)` for structure and `1px solid var(--control)` for interactive boundaries. Only the mobile slide-out drawer carries an elevation shadow.
+- Motion: hover/press feedback and drawer slide only under `@media (prefers-reduced-motion: no-preference)`. All transitions disable under `prefers-reduced-motion: reduce`.
 
 ## Components
 
-Reusable Jinja macros live in `app/templates/macros/ui.html`.
+Reusable Jinja macros live in `app/templates/macros/ui.html`:
 
-- **Button (`ui.button`)**: `variant` is `primary`, `secondary`, or `danger`. Secondary buttons are transparent with a `--control` border. Disabled buttons use `--raised` fill, `--line` border, `--muted` text, and `cursor: not-allowed`. Minimum height is `36px` on desktop and `44px` on viewports `<= 760px`.
-- **Status (`ui.status`)**: inline text plus an optional 15px stroke SVG (`check`, `warn`, or `cross`, `aria-hidden="true"`). Tones are `ok`, `wait`, `bad`, and `muted`. Always communicate status in words, never color alone.
-- **Fields (`ui.field`, `ui.select_field`)**: visible `<label for="...">` above every input and select. Border is `--control`. Placeholder text uses `--muted` at `opacity: 1`. On `<= 760px`, font size is `16px` and min-height is `44px` to avoid iOS zoom and undersized tap targets.
-- **Notice (`ui.notice`)**: bordered message box for cluster warnings, errors, info, and success. Errors default to `role="alert"` and `aria-live="assertive"`; other tones default to `role="status"` and `aria-live="polite"`. Flash messages in `base.html` follow the same live-region rule.
-- **Empty state (`ui.empty_state`)**: plain dashed `--control` or `--line` container stating why the view is empty and offering the single next action (for example `Clear filters` or `Go to Back up`).
-- **Tabs (`.tabs`)**: real `<a href="...">` links for server-routed views so tabs work without JavaScript; active tab carries `aria-current="page"` and a `2px solid var(--link)` bottom bar.
-- **Overwrite warning (`.lose`)**: `--bad-bg` fill and `--bad-line` border. Names the target volume and cluster, lists size, full volume ID, and last backup recorded in ops-dras, and requires typing the volume name (or volume ID when unnamed or duplicated) before enabling the `danger` submit button.
-- **Tables (`.protection-table`, `.tasks-table`)**: full volume names wrap via `overflow-wrap: anywhere`. On `<= 760px`, rows collapse into a 2-column CSS grid with no horizontal scroll. Use `.col-action` rather than `:last-child` so read-only roles keep clean alignment.
-- **Task rows and progress steps (`.att`, `.task-row`, `.steps`)**: grouped panels for `Needs attention` and `In progress`. Progress uses semantic `<ol class="steps">` rendered only from real worker stages (`aria-current="step"` on the active stage). On `<= 760px`, steps stack vertically with a 3px left rule and action buttons move below the text. Live refresh status sits in `#tasks-live-status` without `role` or `aria-live` so 4-second clock ticks do not spam screen readers; refresh failures and session expiry announce through `role="alert"` without recreating an identical visible notice.
+- **Button (`ui.button`)**: `primary` (Cobalt), `secondary` (white with `--control` border), `danger` (`#b91c1c`). Min height `36px` desktop, `44px` on `<= 760px`.
+- **Status (`ui.status`)**: inline text + optional 15px stroke SVG (`check`, `warn`, `cross`). Tones: `ok`, `wait`, `bad`, `info`, `muted`. Pass `pill=True` for compact bordered status/role/auth pills.
+- **Fields (`ui.field`, `ui.select_field`)**: visible `<label for="...">` above every input and select. On `<= 760px`, font size is `16px` and min-height is `44px`.
+- **Notice (`ui.notice`)**: bordered alert/status box. Errors default to `role="alert"` / `aria-live="assertive"`; other tones default to `role="status"` / `aria-live="polite"`.
+- **Empty state (`ui.empty_state`)**: dashed `--control` box explaining why the view is empty with one next action.
+- **Tabs (`.tabs`)**: real `<a href="...">` links with `aria-current="page"` and `2px solid var(--action)` bottom bar.
+- **Overwrite warning (`.lose`)**: `--bad-bg` fill and `--bad-line` border, requiring exact volume name/ID confirmation.
 
-## Layout
+## Layout & Navigation Shell
 
-- Container max width: `1240px`, centered with `28px` horizontal padding (`16px` on `<= 760px`).
-- Header: `56px` min-height bar on `--panel`. Active nav link has `aria-current="page"` and a `2px solid var(--link)` bottom underline. At `<= 760px` with JavaScript enabled, links collapse behind a labeled `Menu` button (`aria-expanded`, `Escape` closes and returns focus).
-- Protection Restore tab: two-column grid `minmax(0, 1fr) 400px` with a sticky Restore plan panel. Below `1020px`, an active Restore plan moves first (`order: -1`); an empty Restore plan (`.plan-empty`) stays below the list so it never pushes backups down the screen. Read-only viewers see a single full-width list.
-- Protection Back up tab: row `Queue backup` buttons use the `secondary` variant so no row competes as the sole primary action.
-- Zero horizontal overflow down to `320px`, including unbroken 60+ character volume names.
+- Desktop (`>= 1080px`): two-column grid `248px minmax(0, 1fr)` with sticky `#0f172a` sidebar and `#f4f6f9` workspace (`max-width: 1220px` inner container).
+- Sidebar navigation groups (existing live routes only):
+  - **Overview**: Dashboard (`/dashboard`), Volume Inventory (`/volumes`)
+  - **Protection**: Backup & Recovery (`/protection`)
+  - **Operations**: Tasks (`/backups`) with amber `attention_count` badge when `> 0`
+  - **System**: Clusters (`/clusters`), Administration (`/admin`, admin only)
+  - Footer: signed-in user summary + role + Log out (`/logout`)
+- Tablet and Mobile (`<= 1079px`): compact top bar with `Menu` button (`aria-expanded`, `aria-controls="sidebar-nav"`) and light-background Twin-Node Relay brand link. Slide-out drawer closes via `Close` button, backdrop click, or `Escape` (returning focus to `Menu`). Without JavaScript (`html:not(.js)`), the sidebar remains accessible stacked above content.
+- Keep `href="/..." aria-current="page"` with no intervening attributes between `href` and `aria-current="page"`.
+- Unauthenticated pages (`/login`) render without the sidebar using a centered card with a `#0f172a` Twin-Node Relay header.
+- Zero horizontal overflow down to `320px`.
 
-## Do's and Don'ts
+## Migration Status
 
-- **Do** use `DESIGN.md` tokens and `app/templates/macros/ui.html` instead of adding inline styles or duplicate hex colors.
-- **Do** pair every color status with text and use inline 15px icons only for key outcomes (`Available`, `Not checked`, `Failed`, `Not found`).
-- **Do** keep `:focus-visible` outlines (`2px solid var(--link)`, `offset: 2px`) visible on every interactive element.
-- **Do** display full volume names without ellipsis truncation in Protection tables and confirmation panels.
-- **Do** use server-validated `POST` forms with CSRF tokens for mutations and `GET` links/forms for tabs, filters, and No-JS lookups (never put `csrf_token` in a `GET` form).
-- **Don't** add React, Tailwind, charting libraries, external fonts, external icon packs, light theme toggles, or decorative animations.
-- **Don't** add pill-badge clutter, eyebrow labels like `01 / Create`, or placeholder columns that repeat the same string on every row.
-- **Don't** hide destructive confirmation failures silently or leave a blank volume picker when a destination cluster fails to respond.
-
-## Agent Prompt Guide
-
-Read `DESIGN.md` before changing any template or stylesheet. Reuse tokens from `:root` in `app/static/css/style.css` and macros from `app/templates/macros/ui.html`. Keep layouts calm and content-driven, verify every new color pairing meets 4.5:1 (text) or 3.0:1 (non-text boundary), keep timestamps in `fmt_utc`, and confirm zero horizontal overflow at `1440px`, `390px`, and `320px`.
-
-## Open questions
-
-- Dashboard (`dashboard.html`), Volumes (`volumes.html`), Clusters (`clusters.html`), Admin (`admin.html`), and Login (`login.html`) currently inherit the updated tokens, UTC timestamps, active nav marker, and live flash regions while keeping their earlier layouts. Protection and Tasks now follow `DESIGN.md` and `app/templates/macros/ui.html`.
-- Legacy `.badge-*` classes remain in `style.css` mapped to the verified token palette until Volumes and Dashboard transition to `ui.status`.
-- Cluster form label wiring (`for`/`id`) and Login button/username polish remain tracked from the UI evaluation for a subsequent wave.
+- **Phase 1 (complete)**: Self-hosted IBM Plex Sans + OFL license, Twin-Node Relay logo & favicon, Cobalt & Steel Slate shell/sidebar/drawer, global `attention_count` badge, `DESIGN.md`, `macros/ui.html`, `login.html`, `admin.html` (responsive stacked cards), `clusters.html` (zero inline styles, full `label`/`id` wiring, `ui.status` pills).
+- **Phases 2-3 (pending)**: Dashboard (`/dashboard`), Volume Inventory (`/volumes`), Backup & Recovery / Restore Workflow (`/protection`), DR Topology (`/topology`), and Incident Monitoring (`/backups`). All currently inherit the light Cobalt & Steel Slate surfaces and remain legible with no contract changes.
