@@ -1,17 +1,27 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import logging
 import threading
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import pytest
 
+from app.security.redaction import failure_summary
 from app.services.openstack import OpenStackClient, OpenStackError, friendly_cluster_error
 
 DUMMY_PASSWORD = "dummy-password-marker-not-real"
 DUMMY_APP_SECRET = "dummy-app-cred-secret-marker"
 DUMMY_TOKEN = "dummy-x-auth-token-marker"
 REDIRECT_LOCATION = "https://attacker.example/steal?token=leaked-header-value"
-REDIRECT_STATUSES = (301, 302, 307, 308)
+REDIRECT_STATUSES = (300, 301, 302, 303, 304, 307, 308)
+FORBIDDEN_MARKERS = (
+    DUMMY_PASSWORD,
+    DUMMY_APP_SECRET,
+    DUMMY_TOKEN,
+    "leaked-subject-token",
+    REDIRECT_LOCATION,
+    "attacker.example",
+)
 
 
 def _cluster_cfg(auth_method="password"):
@@ -79,7 +89,8 @@ def _auth_success_response(token="issued-tok-123"):
 @pytest.mark.parametrize("status_code", REDIRECT_STATUSES)
 @pytest.mark.parametrize("auth_method", ["password", "application_credential"])
 @patch("app.services.openstack.requests.post")
-def test_keystone_auth_rejects_redirects_without_leaking_secrets(post, auth_method, status_code):
+def test_keystone_auth_rejects_redirects_without_leaking_secrets(post, auth_method, status_code, caplog):
+    caplog.set_level(logging.DEBUG)
     post.return_value = _redirect_response(status_code)
     client = OpenStackClient(_cluster_cfg(auth_method=auth_method))
 
@@ -94,25 +105,27 @@ def test_keystone_auth_rejects_redirects_without_leaking_secrets(post, auth_meth
 
     message = str(error.value)
     assert str(status_code) in message
-    for forbidden in (
-        DUMMY_PASSWORD,
-        DUMMY_APP_SECRET,
-        DUMMY_TOKEN,
-        "leaked-subject-token",
-        REDIRECT_LOCATION,
-        "attacker.example",
-    ):
+    assert "auth url" in message.lower()
+    assert "clusters" in message.lower()
+    assert "credentials" not in message.lower()
+    for forbidden in FORBIDDEN_MARKERS:
         assert forbidden not in message
+        assert forbidden not in caplog.text
 
     summary, detail = friendly_cluster_error("cluster-redirect-test", error.value)
     assert "redirect" in summary.lower()
+    assert "auth url" in summary.lower()
+    assert "clusters" in summary.lower()
     assert "credentials" not in summary.lower()
-    assert REDIRECT_LOCATION not in detail
+    for forbidden in FORBIDDEN_MARKERS:
+        assert forbidden not in summary
+        assert forbidden not in detail
     assert client._token is None
 
 
 @pytest.mark.parametrize("status_code", REDIRECT_STATUSES)
-def test_keystone_auth_loopback_never_follows_redirect(status_code):
+def test_keystone_auth_loopback_never_follows_redirect(status_code, caplog):
+    caplog.set_level(logging.DEBUG)
     target_hits = []
     auth_hits = []
 
@@ -165,8 +178,9 @@ def test_keystone_auth_loopback_never_follows_redirect(status_code):
         assert error.value.retryable is False
         assert auth_hits == ["/v3/auth/tokens"]
         assert target_hits == []
-        assert target_url not in str(error.value)
-        assert DUMMY_PASSWORD not in str(error.value)
+        for forbidden in (target_url, DUMMY_PASSWORD, DUMMY_APP_SECRET, DUMMY_TOKEN):
+            assert forbidden not in str(error.value)
+            assert forbidden not in caplog.text
     finally:
         auth_server.shutdown()
         auth_server.server_close()
@@ -205,7 +219,8 @@ def test_keystone_auth_201_succeeds_with_redirects_disabled(post, auth_method):
     ],
 )
 @patch("app.services.openstack.requests.request")
-def test_cinder_requests_disable_and_reject_redirects(request, operation, status_code):
+def test_cinder_requests_disable_and_reject_redirects(request, operation, status_code, caplog):
+    caplog.set_level(logging.DEBUG)
     resp = _redirect_response(status_code)
     request.return_value = resp
     client = _authenticated_client()
@@ -221,9 +236,11 @@ def test_cinder_requests_disable_and_reject_redirects(request, operation, status
 
     message = str(error.value)
     assert str(status_code) in message
-    assert DUMMY_TOKEN not in message
-    assert REDIRECT_LOCATION not in message
-    assert "attacker.example" not in message
+    assert "block-storage endpoint" in message.lower()
+    assert "service catalog" in message.lower()
+    for forbidden in FORBIDDEN_MARKERS:
+        assert forbidden not in message
+        assert forbidden not in caplog.text
 
 
 @patch("app.services.openstack.requests.request")
@@ -296,3 +313,53 @@ def test_delete_and_restore_preserve_unknown_outcome_codes_on_redirect(request, 
         client.restore_backup("bkp-1")
     assert res_err.value.code == "restore_submission_unknown"
     assert request.call_args.kwargs["allow_redirects"] is False
+
+
+@pytest.mark.parametrize("status_code", REDIRECT_STATUSES)
+def test_friendly_cluster_error_and_failure_summary_for_keystone_redirect(status_code):
+    exc = OpenStackError(
+        f"Keystone redirected the authentication request (HTTP {status_code}). "
+        "Replace the Auth URL in Clusters with the final address.",
+        code="keystone_auth",
+        http_status=status_code,
+        retryable=False,
+    )
+    summary, detail = friendly_cluster_error("region-redir", exc)
+    assert "region-redir" in summary
+    assert f"HTTP {status_code}" in summary
+    assert "auth url" in summary.lower()
+    assert "clusters" in summary.lower()
+    assert "final address" in summary.lower()
+    assert "credentials" not in summary.lower()
+    assert detail == str(exc)
+
+    notif_summary = failure_summary("backup", "failed", exc.code)
+    assert notif_summary == "OpenStack authentication failed."
+    for forbidden in FORBIDDEN_MARKERS:
+        assert forbidden not in summary
+        assert forbidden not in notif_summary
+
+
+@pytest.mark.parametrize("status_code", [*REDIRECT_STATUSES, None])
+def test_friendly_cluster_error_and_failure_summary_for_cinder_redirect(status_code):
+    exc = OpenStackError(
+        "Cinder redirected the request. Check the block-storage endpoint in the service catalog.",
+        code="cinder_redirect",
+        http_status=status_code,
+        retryable=False,
+    )
+    summary, detail = friendly_cluster_error("region-redir", exc)
+    assert "region-redir" in summary
+    if status_code is not None:
+        assert f"HTTP {status_code}" in summary
+    assert "block-storage endpoint" in summary.lower()
+    assert "service catalog" in summary.lower()
+    assert detail == str(exc)
+
+    notif_summary = failure_summary("backup", "failed", exc.code)
+    assert "block-storage endpoint" in notif_summary.lower()
+    assert "service catalog" in notif_summary.lower()
+    assert failure_summary("restore", "failed", exc.code) == notif_summary
+    for forbidden in FORBIDDEN_MARKERS:
+        assert forbidden not in summary
+        assert forbidden not in notif_summary

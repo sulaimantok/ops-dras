@@ -41,6 +41,7 @@ def failure_summary(task_type, stage, code):
         "keystone_network": "Could not contact Keystone.",
         "cinder_network": "Could not contact Cinder.",
         "cinder_http": "Cinder rejected the request.",
+        "cinder_redirect": "Cinder redirected the request. Check the block-storage endpoint in the service catalog.",
         "cluster_missing": "The configured cluster is unavailable.",
         "backup_timeout": "The backup did not complete before the monitoring deadline.",
         "restore_failed": "Cinder reported a restore failure.",
