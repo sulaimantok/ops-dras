@@ -1,9 +1,9 @@
 # Support Matrix
 
 This matrix documents only what is available in `ops-dras` today (`v0.3.0`
-released baseline at tag `32f5f7a`, plus unreleased `main` changes through
-commit `e55b943` ready for `v0.4.0`, covering PR #32, #34, #35, #36, #37, #38,
-and #39).
+released baseline at tag `v0.3.0` (commit `32f5f7a`), plus unreleased `main`
+changes through commit `e55b943` ready for `v0.4.0`, covering PR #32, #34,
+#35, #36, #37, #38, and #39).
 Planned releases after `v0.4.0`, future platforms, and unmerged work are
 excluded from the supported table; see [Roadmap](ROADMAP.md) for future plans.
 
@@ -43,7 +43,7 @@ individual storage products.
 | Reverse-proxy rate-limit hardening | `TRUSTED_PROXIES` allowlist validates `X-Forwarded-For` right-to-left for login and account rate limits (PR #36) | Defaults to empty (fail-closed: ignores `X-Forwarded-For` and uses peer IP). Deployments behind Nginx, Caddy, or another proxy must set `TRUSTED_PROXIES` to the exact proxy peer IP(s) and bind Compose port `127.0.0.1:8080:8080` | Tested (automated tests); Configuration-dependent |
 | Workspace navigation and shell | Collapsible desktop sidebar with tooltips and per-user preference (PR #32, #34) | Preference is persisted per user and applied across pages on desktop widths | Tested (automated tests) |
 | Container deployment | Linux, Docker Engine 24+, `amd64` and `arm64` | Quick-start Compose pins published image tag `0.3.0` until `v0.4.0` is published; HTTPS reverse proxy templates are provided for Caddy and Nginx (3 MB request body limit) | Tested (CI Compose smoke on PR `amd64` only; release workflow builds `amd64` and `arm64` without `arm64` runtime smoke); Unverified (Docker Engine 24+ minimum version and external proxy deployments) |
-| Access control and Account Center | `admin`, `operator`, and `viewer` roles with CSRF protection, audit logging, and Account Center (profile, avatar upload, password change, preferences) (PR #34) | Viewer is read-only. Destructive or administrative configuration actions require `admin`. Avatar uploads accept PNG, JPEG, or WebP up to 2 MiB (stored re-encoded up to 128 KiB, 256x256); default request body limit is 3 MiB (`MAX_CONTENT_LENGTH`). Password changes invalidate older sessions via `session_version` | Tested (automated tests) |
+| Access control and Account Center | `admin`, `operator`, and `viewer` roles with CSRF protection, audit logging, and Account Center (profile, avatar upload, password change, preferences) (PR #34) | Viewer is read-only. Operators can create backups and schedules and run restores, including confirmed overwrites of existing volumes. Deleting backups, removing task history, and changing clusters, retention policies, notification channels, or users require `admin`. Avatar uploads accept PNG, JPEG, or WebP up to 2 MiB (stored re-encoded up to 128 KiB, 256x256); default request body limit is 3 MiB (`MAX_CONTENT_LENGTH`). Password changes invalidate older sessions via `session_version` | Tested (automated tests) |
 
 ## Not supported today
 

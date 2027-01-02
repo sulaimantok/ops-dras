@@ -4,6 +4,7 @@
 
 ```text
 Volumes     Cinder inventory and native quick backup action
+Backups     Browse recorded backups, check live status, and delete backups (admin)
 Protection  Create backups and restore recovery points
 Policies    Schedule backups and configure retention and failure alerts
 DR Topology Review routes observed in recorded backup and restore tasks
@@ -152,9 +153,18 @@ recorded scope, and legacy retention intents with `NULL` scope.
 1. **Stop all writers before manual database changes.** Stop the `ops-dras`
    web app, `policy-worker`, and `worker` (or any external scheduler) so no
    process can send or reconcile requests while you inspect and update rows.
-2. **List pending markers (read-only).** Note that `retention_deletions` uses
-   composite primary key `(cluster_id, backup_id)` with unique integer
-   `task_id` (there is no `id` column):
+2. **List pending markers (read-only).** Open `psql` against PostgreSQL:
+
+   ```bash
+   # Quick start
+   docker compose -f docker-compose.quickstart.yml exec postgres psql -U ops_dras -d ops_dras
+   # Source
+   docker compose exec postgres psql -U ops_dras -d ops_dras
+   ```
+
+   Note that `retention_deletions` uses composite primary key
+   `(cluster_id, backup_id)` with unique integer `task_id` (there is no `id`
+   column):
 
    ```sql
    SELECT task_id, cluster_id, backup_id, origin, actor,
@@ -175,8 +185,8 @@ recorded scope, and legacy retention intents with `NULL` scope.
      place until OpenStack resolves the backup state.
    - Never resend `DELETE` automatically while a marker is pending.
 4. **Update exactly one row inside a transaction.** Replace `<task_id>`,
-   `<cluster_id>`, and `<backup_id>` with values from step 2 (quote
-   `backup_id` as a lowercase UUID string). Run the statement without
+   `<cluster_id>`, and `<backup_id>` with values from step 2 (copy `backup_id`
+   exactly as shown in step 2, inside single quotes). Run the statement without
    `COMMIT;` first and verify `UPDATE 1` or `DELETE 1`; run `ROLLBACK;` if
    the row count is anything else.
 
@@ -185,7 +195,7 @@ recorded scope, and legacy retention intents with `NULL` scope.
    ```sql
    BEGIN;
    UPDATE retention_deletions
-   SET deleted_at = NOW()
+   SET deleted_at = timezone('utc', now())
    WHERE task_id = <task_id>
      AND cluster_id = <cluster_id>
      AND backup_id = '<backup_id>'
@@ -219,25 +229,32 @@ recorded scope, and legacy retention intents with `NULL` scope.
    COMMIT;
    ```
 
-   If the backup should be kept, set `RETENTION_DELETE_ENABLED=0` or disable
-   or detach its retention policy before restarting `policy-worker`.
+   If the backup should be kept, set `RETENTION_DELETE_ENABLED=0` in `.env` and
+   recreate the containers with `docker compose up -d` (`restart` and `start`
+   do not reload `.env`). To keep automatic deletion enabled for other
+   schedules, start only the web app, set the schedule's retention policy to
+   **No policy** in **Policies**, then start `policy-worker`. Pausing the
+   schedule does not stop retention.
 
 5. **Record the intervention before restarting writers.** Record the ticket or
    incident ID, operator name, supporting OpenStack evidence, timestamp, and
    exact SQL executed with row count in your operator audit records (and in
    `audit_logs` where policy requires). If the backup should be kept, confirm
-   `RETENTION_DELETE_ENABLED=0` or the retention policy is disabled/detached,
-   then restart writers and confirm normal reconciliation.
+   `RETENTION_DELETE_ENABLED=0` or the schedule shows **No policy**, then
+   restart writers and confirm normal reconciliation.
 
 ### Upgrade and recovery for legacy `NULL`-scope retention markers
 
 Before upgrading from `v0.3.0` (`20270101_08`) or `4B`
 (`20270102_4b_user_account_center`):
 
-1. Set `RETENTION_DELETE_ENABLED=0` and restart `policy-worker` to stop new
-   retention deletion attempts.
-2. Wait for or verify existing attempted markers (`attempted_at IS NOT NULL AND
-   deleted_at IS NULL`) before running the upgrade.
+1. While still on `v0.3.0` (or `4B`), set `RETENTION_DELETE_ENABLED=0` in
+   `.env` and recreate `policy-worker` with `docker compose up -d` (add
+   `-f docker-compose.quickstart.yml --profile backup-policies` for
+   quick-start) to stop new retention deletion attempts.
+2. Keep `policy-worker` running until
+   `SELECT COUNT(*) FROM retention_deletions WHERE deleted_at IS NULL;` returns
+   `0` before stopping all writers, backing up the database, and upgrading.
 3. Legacy rows migrated to `20270102_5b_delete_intent` keep `cinder_endpoint`
    and `project_id` as `NULL` because their original resolved scope was not
    recorded. Do not retroactively backfill scope from current cluster settings

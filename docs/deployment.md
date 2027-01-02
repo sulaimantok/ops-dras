@@ -82,6 +82,8 @@ docker compose -f docker-compose.quickstart.yml pull
 docker compose -f docker-compose.quickstart.yml up -d
 ```
 
+If you use backup policies, add `--profile backup-policies` to both commands.
+
 If you use a private CA bundle, include `-f docker-compose.ca.yml` on every
 Compose command that recreates containers (otherwise `ops-dras`, `worker`, and
 `policy-worker` lose the CA mount and `REQUESTS_CA_BUNDLE`):
@@ -149,9 +151,38 @@ initial bootstrap.
   identify the exact proxy peer IP(s).
 - **Alembic migrations and pending deletions:** upgrading from `v0.3.0`
   (`20270101_08`) applies `20270102_4b_user_account_center` followed by
-  `20270102_5b_delete_intent`. Stop writers, set `RETENTION_DELETE_ENABLED=0`,
-  and check pending deletion markers before migrating (see
-  [Upgrade and recovery for legacy `NULL`-scope retention markers](operations.md#upgrade-and-recovery-for-legacy-null-scope-retention-markers)).
+  `20270102_5b_delete_intent`. While still on `v0.3.0`, set
+  `RETENTION_DELETE_ENABLED=0` and recreate `policy-worker` with `up -d`. Keep
+  it running until
+  `SELECT COUNT(*) FROM retention_deletions WHERE deleted_at IS NULL;` returns
+  `0`. Then stop all writers, back up the database, and upgrade. See
+  [Upgrade and recovery for legacy `NULL`-scope retention markers](operations.md#upgrade-and-recovery-for-legacy-null-scope-retention-markers).
+
+**Back up the database first.** After stopping the writers and before pulling
+or building the new version, run the command below, confirm the file is not
+empty, and keep it together with a copy of `.env`.
+
+```bash
+# Quick start
+docker compose -f docker-compose.quickstart.yml exec -T postgres pg_dump -U ops_dras ops_dras > ops-dras-before-v0.4.0.sql
+# Source
+docker compose exec -T postgres pg_dump -U ops_dras ops_dras > ops-dras-before-v0.4.0.sql
+```
+
+**Roll back to v0.3.0.** Changing the image tag alone is not enough: `v0.3.0`
+cannot start on a `v0.4.0` database. Stop the writers, then run the downgrade
+while still on `v0.4.0`:
+
+```bash
+# Quick start
+docker compose -f docker-compose.quickstart.yml run --rm --entrypoint alembic ops-dras downgrade 20270101_08
+# Source
+docker compose run --rm --entrypoint alembic ops-dras downgrade 20270101_08
+```
+
+Then set `OPS_DRAS_IMAGE_TAG=0.3.0` (or check out `v0.3.0` and rebuild) and run
+`up -d`. The downgrade is refused while a manual deletion is pending. It
+removes Account Center profiles, avatars, preferences, and deletion attribution.
 
 #### Replace a legacy admin password
 
@@ -399,12 +430,10 @@ disabling TLS verification.
 
 `docker-compose.ca.yml` sets `create_host_path: false`, so Docker refuses to
 start instead of creating an empty directory if the host file is missing.
-On source builds and releases after `0.2.4`, `OpenStackClient` also validates
-that `REQUESTS_CA_BUNDLE` points to a readable file before making HTTPS calls
-and reports `tls_ca_bundle_invalid` or `tls_verification_failed` without
-retrying. The currently published `0.2.4` image does not yet include that
-explicit preflight validation and relies on `requests`' default
-`REQUESTS_CA_BUNDLE` handling.
+Starting in `0.3.0`, `OpenStackClient` also validates that
+`REQUESTS_CA_BUNDLE` points to a readable file before making HTTPS calls and
+reports `tls_ca_bundle_invalid` or `tls_verification_failed` without retrying.
+(Earlier images relied on `requests`' default `REQUESTS_CA_BUNDLE` handling.)
 
 Verify against your own Keystone URL (replace with your endpoint):
 

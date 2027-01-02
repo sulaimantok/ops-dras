@@ -86,8 +86,8 @@ The dedicated policy diagram below shows the `v0.3.0` implementation.
   `list_backups` for that volume succeeds and omits the backup ID. A restore
   request withdraws any unsent intent (`attempted_at` and `deleted_at` still
   `NULL`) under the cluster lock. A definitive rejection withdraws the marker.
-  An ambiguous result requires a fresh available observation after a one-minute
-  settle interval before restores can resume.
+  An ambiguous result stays pending until absence is confirmed on the original
+  scope.
 - Failed or unverified backup and restore tasks write a delivery row per enabled
   channel in the same transaction as the task result. The notification loop
   claims delivery rows independently and retries up to three total attempts.
@@ -102,7 +102,7 @@ The dedicated policy diagram below shows the `v0.3.0` implementation.
   `allow_redirects=False` and reject HTTP `3xx` redirects so credentials,
   `X-Auth-Token` headers, and mutating bodies are never forwarded to redirect
   targets. Standard Keystone and Cinder requests raise redirect errors
-  (`keystone_redirect` / `cinder_redirect`); `delete_backup()` and
+  (`keystone_auth` with the `3xx` status, or `cinder_redirect`); `delete_backup()` and
   `restore_backup()` treat `3xx` responses as ambiguous/unknown rather than
   retrying or following them.
 - `OpenStackClient.delete_backup()` provides a single streaming, non-redirected,

@@ -4,7 +4,7 @@
 
 Open-source backup, disaster recovery, and workload migration orchestration.
 
-Today (`v0.3.0` released baseline, tag `32f5f7a`), `ops-dras` backs up and restores OpenStack Cinder volumes with Python 3.12, Flask, Gunicorn, SQLAlchemy, Alembic, PostgreSQL 16, and a persistent queue worker. All `v0.4.0` scope (collapsible desktop sidebar, Account Center, cross-cluster Backup Catalog and `/tasks` split, manual Delete Backup UI modal and fail-closed backend, `TRUSTED_PROXIES` rate-limit hardening, and HTTP `3xx` redirect rejection) is merged on `main` through `e55b943` and ready for the `v0.4.0` release. Whole VM recovery and timed DR drills are targeted for `v0.5.0` (not yet released). Post-`v0.5.0` tracks cover multi-platform expansion and migration capabilities under [Post-v0.5.0 public roadmap](#post-v050-public-roadmap).
+Today (`v0.3.0` released baseline, tag `v0.3.0`, commit `32f5f7a`), `ops-dras` backs up and restores OpenStack Cinder volumes with Python 3.12, Flask, Gunicorn, SQLAlchemy, Alembic, PostgreSQL 16, and a persistent queue worker. All `v0.4.0` scope (collapsible desktop sidebar, Account Center, cross-cluster Backup Catalog and `/tasks` split, manual Delete Backup UI modal and fail-closed backend, `TRUSTED_PROXIES` rate-limit hardening, and HTTP `3xx` redirect rejection) is merged on `main` through `e55b943` and ready for the `v0.4.0` release. Whole VM recovery and timed DR drills are targeted for `v0.5.0` (not yet released). Post-`v0.5.0` tracks cover multi-platform expansion and migration capabilities under [Post-v0.5.0 public roadmap](#post-v050-public-roadmap).
 
 ## MVP Goal and Validation Target
 

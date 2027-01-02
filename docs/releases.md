@@ -117,9 +117,19 @@ Before upgrading to `v0.4.0`, review the mandatory upgrade notes in
   containers with `docker compose up -d`.
 - **Database migrations and pending deletions:** Alembic upgrades from `v0.3.0`
   (`20270101_08`) through `20270102_4b_user_account_center` to
-  `20270102_5b_delete_intent`. Stop writers, set `RETENTION_DELETE_ENABLED=0`,
-  and check pending deletion markers before upgrading (see
-  [Upgrade and recovery for legacy `NULL`-scope retention markers](operations.md#upgrade-and-recovery-for-legacy-null-scope-retention-markers)).
+  `20270102_5b_delete_intent`. While still on `v0.3.0`, set
+  `RETENTION_DELETE_ENABLED=0` and recreate `policy-worker` with `up -d`. Keep
+  it running until
+  `SELECT COUNT(*) FROM retention_deletions WHERE deleted_at IS NULL;` returns
+  `0`. Then stop all writers, back up the database with `pg_dump` (confirm the
+  file is not empty and keep it with a copy of `.env`), and upgrade. See
+  [Upgrade and recovery for legacy `NULL`-scope retention markers](operations.md#upgrade-and-recovery-for-legacy-null-scope-retention-markers).
+- **Rollback to `v0.3.0`:** stop writers and run
+  `alembic downgrade 20270101_08` while still on `v0.4.0` before returning to
+  `0.3.0` (the downgrade is refused while a manual deletion is pending and
+  removes Account Center profiles, avatars, preferences, and deletion
+  attribution). See [Prepare for upgrade](deployment.md#prepare-for-upgrade)
+  for exact Compose commands.
 
 See the [Contribution Guide](CONTRIBUTING.md)
 for the complete contributor and maintainer workflow.
