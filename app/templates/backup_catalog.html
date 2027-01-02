@@ -2,7 +2,8 @@
 {% import "macros/ui.html" as ui %}
 {% block title %}Backups - ops-dras{% endblock %}
 {% block content %}
-{% set close_detail_href = url_for('backup_catalog.index', cluster_id=filters.cluster_id, q=filters.q or None, type=filters.type or None, status=filters.status or None, from=filters.from_raw or None, to=filters.to_raw or None, page=(page if page > 1 else None)) %}
+{% set per_page_param = per_page if per_page != 20 else None %}
+{% set close_detail_href = url_for('backup_catalog.index', cluster_id=filters.cluster_id, q=filters.q or None, type=filters.type or None, status=filters.status or None, from=filters.from_raw or None, to=filters.to_raw or None, page=(page if page > 1 else None), per_page=per_page_param) %}
 <div class="page-head catalog-page-head">
   <div>
     <h1>Backups</h1>
@@ -53,6 +54,9 @@
 <form method="get" action="{{ url_for('backup_catalog.index') }}" class="panel-card catalog-filters" id="catalog-filter-form" aria-label="Backup catalog filters">
   {% if filters.detail_id %}
     <input type="hidden" name="detail" value="{{ filters.detail_id }}">
+  {% endif %}
+  {% if per_page_param %}
+    <input type="hidden" name="per_page" value="{{ per_page_param }}">
   {% endif %}
   <div class="catalog-filter-grid">
     {{ ui.field('catalog-q', 'Search volume or backup ID', name='q', type='search', value=filters.q, placeholder='Name, UUID, or backup ID', extra_class='catalog-filter-search') }}
@@ -148,12 +152,15 @@
             {% for item in items %}
               {% set vol_label = item.volume_name or item.volume_id or 'Unnamed volume' %}
               {% set is_selected = (detail_item and detail_item.id == item.id) %}
-              {% set detail_href = url_for('backup_catalog.index', cluster_id=filters.cluster_id, q=filters.q or None, type=filters.type or None, status=filters.status or None, from=filters.from_raw or None, to=filters.to_raw or None, page=(page if page > 1 else None), detail=item.id) %}
+              {% set detail_href = url_for('backup_catalog.index', cluster_id=filters.cluster_id, q=filters.q or None, type=filters.type or None, status=filters.status or None, from=filters.from_raw or None, to=filters.to_raw or None, page=(page if page > 1 else None), per_page=per_page_param, detail=item.id) %}
               <tr
                 class="catalog-row{% if is_selected %} is-selected{% endif %}"
                 data-task-id="{{ item.id }}"
                 data-backup-id="{{ item.source_backup_id or '' }}"
                 data-db-status="{{ item.db_status }}"
+                data-recorded-label="{{ 'Recorded' if item.db_status == 'recorded' else item.db_status_label }}"
+                data-recorded-tone="{{ item.db_status_tone }}"
+                data-deletion-state="{{ item.retention_state or '' }}"
               >
                 <td class="col-primary">
                   <div class="catalog-vol-wrap">
@@ -169,7 +176,7 @@
                     </div>
                   </div>
                 </td>
-                <td data-label="Cluster">{{ item.source_cluster_name or 'Removed cluster' }}</td>
+                <td class="col-cluster" data-label="Cluster">{{ item.source_cluster_name or 'Removed cluster' }}</td>
                 <td data-label="Type &amp; Chain">
                   <div class="catalog-chain-wrap">
                     <span class="catalog-type-pill{% if item.is_incremental_display %} is-inc{% endif %}">{{ item.type_label }}</span>
@@ -181,7 +188,7 @@
                   </div>
                 </td>
                 <td class="col-size" data-label="Size" data-size-slot="{{ item.id }}">—</td>
-                <td class="col-date" data-label="Created (UTC)">{{ (item.finished_at or item.updated_at or item.created_at)|fmt_utc }}</td>
+                <td class="col-date" data-label="Created (UTC)">{{ item.created_at|fmt_utc if item.created_at else '—' }}</td>
                 <td data-label="Origin" class="col-origin">{{ item.origin_label }}</td>
                 <td data-label="Status" data-status-slot="{{ item.id }}">
                   {% if item.db_status == 'recorded' %}
@@ -210,11 +217,11 @@
       {% if pages > 1 %}
         <nav class="pagination" aria-label="Backup catalog pages">
           {% if page > 1 %}
-            {{ ui.button('Previous', variant='secondary', href=url_for('backup_catalog.index', cluster_id=filters.cluster_id, q=filters.q or None, type=filters.type or None, status=filters.status or None, from=filters.from_raw or None, to=filters.to_raw or None, page=page - 1)) }}
+            {{ ui.button('Previous', variant='secondary', href=url_for('backup_catalog.index', cluster_id=filters.cluster_id, q=filters.q or None, type=filters.type or None, status=filters.status or None, from=filters.from_raw or None, to=filters.to_raw or None, page=page - 1, per_page=per_page_param)) }}
           {% endif %}
           <span class="muted small">Page {{ page }} of {{ pages }}</span>
           {% if page < pages %}
-            {{ ui.button('Next', variant='secondary', href=url_for('backup_catalog.index', cluster_id=filters.cluster_id, q=filters.q or None, type=filters.type or None, status=filters.status or None, from=filters.from_raw or None, to=filters.to_raw or None, page=page + 1)) }}
+            {{ ui.button('Next', variant='secondary', href=url_for('backup_catalog.index', cluster_id=filters.cluster_id, q=filters.q or None, type=filters.type or None, status=filters.status or None, from=filters.from_raw or None, to=filters.to_raw or None, page=page + 1, per_page=per_page_param)) }}
           {% endif %}
         </nav>
       {% endif %}

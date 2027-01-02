@@ -558,7 +558,7 @@ def test_shared_p2_active_nav_utc_filter_default_backup_mode_and_flash_roles(
     _login(client)
     with client.application.app_context():
         cluster_id = _create_cluster("region-a")
-        _create_backup(
+        bk_id = _create_backup(
             cluster_id, "db-primary", backup_id="bkp-ts", finished_at=datetime(2026, 12, 21, 23, 15),
         )
 
@@ -581,7 +581,7 @@ def test_shared_p2_active_nav_utc_filter_default_backup_mode_and_flash_roles(
 
     assert "21 Dec 23:15 UTC" in client.get("/dashboard").data.decode()
     assert "21 Dec 23:15 UTC" in client.get("/tasks").data.decode()
-    assert "21 Dec 23:15 UTC" in client.get("/backups").data.decode()
+    assert "21 Dec 23:15 UTC" in client.get(f"/backups?detail={bk_id}").data.decode()
     assert "UTC" in client.get("/admin").data.decode()
 
     openstack_client.return_value.list_volumes.return_value = [

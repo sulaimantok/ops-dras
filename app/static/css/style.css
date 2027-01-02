@@ -3012,7 +3012,7 @@ body[data-density="compact"] :is(.data-table, .admin-table, .protection-table, .
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--s4);
-  align-items: start;
+  align-items: stretch;
 }
 .catalog-layout.has-detail {
   grid-template-columns: minmax(0, 1fr) 390px;
@@ -3026,7 +3026,7 @@ body[data-density="compact"] :is(.data-table, .admin-table, .protection-table, .
   display: none;
 }
 .catalog-list-section { min-width: 0; }
-.catalog-detail-host { min-width: 0; }
+.catalog-detail-host { min-width: 0; align-self: stretch; }
 
 .catalog-table-card {
   background: var(--panel);
@@ -3090,6 +3090,7 @@ body[data-density="compact"] :is(.data-table, .admin-table, .protection-table, .
 .catalog-chain-sub code { background: none; padding: 0; font-size: 11px; color: var(--muted); }
 .catalog-table td.col-size,
 .catalog-table th.col-size { white-space: nowrap; text-align: right; }
+.catalog-table td.col-cluster { overflow-wrap: anywhere; word-break: break-word; max-width: 190px; }
 .catalog-table td.col-date { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .catalog-table td.col-origin { overflow-wrap: anywhere; }
 .catalog-table td.col-action { text-align: right; white-space: nowrap; }
@@ -3137,7 +3138,9 @@ body[data-density="compact"] :is(.data-table, .admin-table, .protection-table, .
 
 .catalog-detail {
   position: sticky;
-  top: 70px;
+  top: 68px;
+  max-height: calc(100vh - 84px);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -3246,6 +3249,8 @@ body[data-density="compact"] :is(.data-table, .admin-table, .protection-table, .
   }
   .catalog-detail {
     position: static;
+    max-height: none;
+    overflow-y: visible;
   }
 }
 

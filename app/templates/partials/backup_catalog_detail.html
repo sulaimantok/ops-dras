@@ -12,11 +12,19 @@
 {% elif detail_item %}
   {% set d = detail_item %}
   {% set d_vol = d.volume_name or d.volume_id or 'Unnamed volume' %}
-  <aside class="panel-card catalog-detail" id="catalog-detail-panel" data-detail-task-id="{{ d.id }}" aria-labelledby="catalog-detail-title">
+  <aside
+    class="panel-card catalog-detail"
+    id="catalog-detail-panel"
+    data-detail-task-id="{{ d.id }}"
+    data-recorded-label="{{ 'Recorded (DB)' if d.db_status == 'recorded' else d.db_status_label }}"
+    data-recorded-tone="{{ d.db_status_tone }}"
+    data-deletion-state="{{ d.retention_state or '' }}"
+    aria-labelledby="catalog-detail-title"
+  >
     <div class="catalog-detail-head">
       <div class="catalog-detail-heading">
         <span class="muted small">Backup #{{ d.id }}</span>
-        <h2 id="catalog-detail-title">{{ d_vol }}</h2>
+        <h2 id="catalog-detail-title" tabindex="-1">{{ d_vol }}</h2>
       </div>
       <a class="btn btn-secondary btn-xs" href="{{ close_detail_href }}" data-catalog-close aria-label="Close backup details">Close</a>
     </div>
@@ -86,7 +94,7 @@
         <dt>Parent backup</dt>
         <dd>
           {% if d.parent_task_id %}
-            <a href="{{ url_for('backup_catalog.index', cluster_id=filters.cluster_id, q=filters.q or None, type=filters.type or None, status=filters.status or None, from=filters.from_raw or None, to=filters.to_raw or None, page=(page if page > 1 else None), detail=d.parent_task_id) }}" data-detail-link="{{ d.parent_task_id }}">
+            <a href="{{ url_for('backup_catalog.index', cluster_id=filters.cluster_id, q=filters.q or None, type=filters.type or None, status=filters.status or None, from=filters.from_raw or None, to=filters.to_raw or None, page=(page if page > 1 else None), per_page=per_page_param, detail=d.parent_task_id) }}" data-detail-link="{{ d.parent_task_id }}">
               <code>{{ d.parent_backup_id or ('Task #' ~ d.parent_task_id) }}</code>
             </a>
           {% elif d.parent_backup_id %}
@@ -148,7 +156,7 @@
           {% for child in d.child_backups %}
             <li>
               <a
-                href="{{ url_for('backup_catalog.index', cluster_id=filters.cluster_id, q=filters.q or None, type=filters.type or None, status=filters.status or None, from=filters.from_raw or None, to=filters.to_raw or None, page=(page if page > 1 else None), detail=child.id) }}"
+                href="{{ url_for('backup_catalog.index', cluster_id=filters.cluster_id, q=filters.q or None, type=filters.type or None, status=filters.status or None, from=filters.from_raw or None, to=filters.to_raw or None, page=(page if page > 1 else None), per_page=per_page_param, detail=child.id) }}"
                 data-detail-link="{{ child.id }}"
               >
                 <code>{{ child.source_backup_id or ('Task #' ~ child.id) }}</code>

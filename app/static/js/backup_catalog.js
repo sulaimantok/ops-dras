@@ -25,6 +25,8 @@
   let debounceTimer = null;
   let stopped = false;
   let lastPayload = null;
+  let lastTriggerEl = null;
+  let lastDetailTaskId = null;
 
   function makeStatusPill(label, tone) {
     const span = document.createElement("span");
@@ -49,6 +51,11 @@
   }
 
   function applyLiveEntryToRow(taskId, entry) {
+    const row = document.querySelector(`.catalog-row[data-task-id="${CSS.escape(taskId)}"]`);
+    if (row && (row.dataset.deletionState || "").trim() !== "") {
+      // Never let live Cinder status override a recorded deletion marker.
+      return;
+    }
     const statusSlot = document.querySelector(`[data-status-slot="${CSS.escape(taskId)}"]`);
     if (statusSlot) {
       statusSlot.replaceChildren(makeStatusPill(entry.live_label || entry.live_status, statusToneFor(entry.live_status)));
@@ -62,13 +69,21 @@
     if (sizeSlot) {
       sizeSlot.textContent = typeof entry.size_gib === "number" ? `${entry.size_gib} GiB` : "—";
     }
-    const row = document.querySelector(`.catalog-row[data-task-id="${CSS.escape(taskId)}"]`);
     if (row) {
       row.dataset.liveStatus = entry.live_status || "";
     }
   }
 
   function applyLiveEntryToDetail(taskId, entry) {
+    const panel = document.getElementById("catalog-detail-panel");
+    if (
+      panel &&
+      String(panel.dataset.detailTaskId) === String(taskId) &&
+      (panel.dataset.deletionState || "").trim() !== ""
+    ) {
+      // Never let live Cinder status override a recorded deletion marker.
+      return;
+    }
     const liveSlot = document.querySelector(`[data-detail-live-slot="${CSS.escape(taskId)}"]`);
     if (liveSlot) {
       liveSlot.replaceChildren(makeStatusPill(entry.live_label || entry.live_status, statusToneFor(entry.live_status)));
@@ -85,6 +100,43 @@
       } else {
         checkedSlot.textContent = `${entry.live_label || entry.live_status}${checkedNote}`;
       }
+    }
+  }
+
+  function revertToRecordedStatus() {
+    lastPayload = null;
+    document.querySelectorAll(".catalog-row[data-task-id]").forEach((row) => {
+      const taskId = row.dataset.taskId;
+      if ((row.dataset.deletionState || "").trim() !== "") return;
+      const recordedLabel = row.dataset.recordedLabel || "Recorded";
+      const recordedTone = row.dataset.recordedTone || "muted";
+      const statusSlot = document.querySelector(`[data-status-slot="${CSS.escape(taskId)}"]`);
+      if (statusSlot) {
+        statusSlot.replaceChildren(makeStatusPill(recordedLabel, recordedTone));
+        statusSlot.title = "Showing database-recorded status";
+      }
+      const sizeSlot = document.querySelector(`[data-size-slot="${CSS.escape(taskId)}"]`);
+      if (sizeSlot) sizeSlot.textContent = "—";
+      row.dataset.liveStatus = "";
+    });
+    const panel = document.getElementById("catalog-detail-panel");
+    if (panel && (panel.dataset.deletionState || "").trim() === "") {
+      const taskId = panel.dataset.detailTaskId;
+      const recordedLabel = panel.dataset.recordedLabel || "Recorded (DB)";
+      const recordedTone = panel.dataset.recordedTone || "muted";
+      const liveSlot = document.querySelector(`[data-detail-live-slot="${CSS.escape(taskId)}"]`);
+      if (liveSlot) liveSlot.replaceChildren(makeStatusPill(recordedLabel, recordedTone));
+      const sizeSlot = document.querySelector(`[data-detail-size-slot="${CSS.escape(taskId)}"]`);
+      if (sizeSlot) sizeSlot.textContent = "—";
+      const checkedSlot = document.querySelector(`[data-detail-checked-slot="${CSS.escape(taskId)}"]`);
+      if (checkedSlot) checkedSlot.textContent = "Database-recorded status (live check unavailable)";
+    }
+    if (liveDot) {
+      liveDot.classList.remove("is-loading", "is-ok");
+      liveDot.classList.add("is-warn");
+    }
+    if (liveText) {
+      liveText.textContent = "Showing database-recorded status";
     }
   }
 
@@ -195,7 +247,8 @@
     if (activeController) {
       activeController.abort();
     }
-    activeController = new AbortController();
+    const reqController = new AbortController();
+    activeController = reqController;
 
     if (refreshBtn) {
       refreshBtn.disabled = true;
@@ -210,33 +263,41 @@
       const qs = new URLSearchParams({ ids });
       if (fresh) qs.set("fresh", "1");
       const resp = await fetch(`/api/backups/live-status?${qs.toString()}`, {
-        signal: activeController.signal,
+        signal: reqController.signal,
         headers: { Accept: "application/json" },
         cache: "no-store",
       });
+      if (activeController !== reqController) return;
 
       if (resp.status === 401) {
         stopped = true;
-        renderInlineError("Your session has expired. Live status updates paused.", true);
+        revertToRecordedStatus();
+        renderInlineError("Your session has expired. Showing database-recorded status; live updates paused.", true);
         if (liveText) liveText.textContent = "Session expired — live updates paused";
         return;
       }
       if (!resp.ok) {
-        renderInlineError(`Could not refresh live Cinder status (HTTP ${resp.status}). Showing database-recorded status.`, false);
+        revertToRecordedStatus();
+        const extra = resp.status === 429 ? " Live checks are busy; try again shortly." : "";
+        renderInlineError(`Could not refresh live Cinder status (HTTP ${resp.status}). Showing database-recorded status.${extra}`, false);
         return;
       }
       const payload = await resp.json();
+      if (activeController !== reqController) return;
       applyLivePayload(payload);
     } catch (err) {
       if (err && err.name === "AbortError") return;
+      revertToRecordedStatus();
       renderInlineError("Could not reach the live status service. Showing database-recorded status.", false);
     } finally {
-      if (refreshBtn && ids) {
-        refreshBtn.disabled = false;
-        refreshBtn.textContent = "Refresh status";
+      if (activeController === reqController) {
+        activeController = null;
+        if (refreshBtn && ids) {
+          refreshBtn.disabled = false;
+          refreshBtn.textContent = "Refresh status";
+        }
+        scheduleRefresh();
       }
-      activeController = null;
-      scheduleRefresh();
     }
   }
 
@@ -263,25 +324,30 @@
     statusEl.classList.toggle("is-ok", !isError);
   }
 
-  async function loadDetail(href, taskId) {
+  async function loadDetail(href, taskId, triggerEl) {
     if (!detailHost || !layoutEl) {
       window.location.href = href;
       return;
     }
     if (detailController) detailController.abort();
-    detailController = new AbortController();
+    const reqController = new AbortController();
+    detailController = reqController;
+    lastTriggerEl = triggerEl || lastTriggerEl;
+    lastDetailTaskId = String(taskId);
 
     try {
       const resp = await fetch(href, {
-        signal: detailController.signal,
+        signal: reqController.signal,
         headers: { Accept: "text/html" },
         cache: "no-store",
       });
+      if (detailController !== reqController) return;
       if (!resp.ok) {
         window.location.href = href;
         return;
       }
       const html = await resp.text();
+      if (detailController !== reqController) return;
       const doc = new DOMParser().parseFromString(html, "text/html");
       const incoming = doc.getElementById("catalog-detail-host");
       if (!incoming) {
@@ -300,25 +366,47 @@
         applyLiveEntryToDetail(String(taskId), lastPayload.statuses[String(taskId)]);
       }
       const panel = document.getElementById("catalog-detail-panel");
-      if (panel && window.innerWidth <= 1220) {
-        panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      if (panel) {
+        const heading = panel.querySelector("#catalog-detail-title") || panel.querySelector("[data-catalog-close]");
+        if (window.innerWidth <= 1220) {
+          panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+        if (heading && typeof heading.focus === "function") {
+          heading.focus({ preventScroll: window.innerWidth > 1220 });
+        }
       }
     } catch (err) {
       if (err && err.name === "AbortError") return;
       window.location.href = href;
     } finally {
-      detailController = null;
+      if (detailController === reqController) {
+        detailController = null;
+      }
     }
   }
 
-  function closeDetail(href) {
+  function closeDetail(href, restoreFocus) {
+    if (detailController) {
+      detailController.abort();
+      detailController = null;
+    }
     if (!detailHost || !layoutEl) return;
+    const prevTaskId = lastDetailTaskId;
     detailHost.replaceChildren();
     layoutEl.classList.remove("has-detail");
     document.querySelectorAll(".catalog-row.is-selected").forEach((r) => r.classList.remove("is-selected"));
     if (window.history && typeof window.history.replaceState === "function" && href) {
       window.history.replaceState(null, "", href);
     }
+    if (restoreFocus) {
+      const target =
+        (lastTriggerEl && lastTriggerEl.isConnected ? lastTriggerEl : null) ||
+        (prevTaskId ? document.querySelector(`.catalog-row[data-task-id="${CSS.escape(prevTaskId)}"] a.btn[data-detail-link]`) : null);
+      if (target && typeof target.focus === "function") {
+        target.focus({ preventScroll: true });
+      }
+    }
+    lastDetailTaskId = null;
   }
 
   if (refreshBtn) {
@@ -343,11 +431,21 @@
     }
   });
 
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    const panel = document.getElementById("catalog-detail-panel");
+    if (!panel && !detailController) return;
+    const closeLink = panel ? panel.querySelector("[data-catalog-close]") : null;
+    const fallbackHref = closeLink ? closeLink.getAttribute("href") : window.location.pathname;
+    event.preventDefault();
+    closeDetail(fallbackHref, true);
+  });
+
   document.addEventListener("click", (event) => {
     const closeLink = event.target.closest("[data-catalog-close]");
     if (closeLink) {
       event.preventDefault();
-      closeDetail(closeLink.getAttribute("href"));
+      closeDetail(closeLink.getAttribute("href"), true);
       return;
     }
 
@@ -357,7 +455,7 @@
       const taskId = detailLink.dataset.detailLink;
       if (href && taskId) {
         event.preventDefault();
-        loadDetail(href, taskId);
+        loadDetail(href, taskId, detailLink);
       }
       return;
     }

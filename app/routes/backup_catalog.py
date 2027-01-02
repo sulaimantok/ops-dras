@@ -17,24 +17,55 @@ bp = Blueprint("backup_catalog", __name__)
 logger = logging.getLogger(__name__)
 
 _LEGACY_TASK_TABS = frozenset({"overview", "attention", "in_progress", "finished"})
-_LEGACY_TASK_STATUSES = frozenset({"queued", "running", "cancelled"})
+_LEGACY_TASK_STATUSES = frozenset({"queued", "running"})
 _VALID_TYPES = frozenset({"full", "incremental"})
 _VALID_STATUSES = frozenset({"available", "creating", "failed", "unverified", "not_checked", "cancelled"})
+_MAX_PG_INT32 = 2_147_483_647
 
 DEFAULT_PER_PAGE = 20
 MAX_PER_PAGE = 100
 LIVE_STATUS_CACHE_TTL = 15.0
 LIVE_STATUS_CACHE_MAX_ENTRIES = 2048
 LIVE_STATUS_MAX_WORKERS = 4
+FRESH_REFRESH_COOLDOWN = 3.0
+LIVE_STATUS_MAX_CONCURRENT_BATCHES = 4
 
 _cache_lock = threading.Lock()
 _live_status_cache = {}
+_cluster_last_fresh = {}
+_live_check_semaphore = threading.BoundedSemaphore(value=LIVE_STATUS_MAX_CONCURRENT_BATCHES)
 
 
 def clear_live_status_cache():
-    """Clear the process-local live-status TTL cache (used by tests and diagnostics)."""
+    """Clear the process-local live-status TTL cache and fresh cooldown state."""
     with _cache_lock:
         _live_status_cache.clear()
+        _cluster_last_fresh.clear()
+
+
+def _allow_fresh_for_cluster(cluster_id, now_mono):
+    with _cache_lock:
+        if len(_cluster_last_fresh) > LIVE_STATUS_CACHE_MAX_ENTRIES:
+            cutoff = now_mono - FRESH_REFRESH_COOLDOWN
+            stale = [cid for cid, ts in _cluster_last_fresh.items() if ts <= cutoff]
+            for cid in stale:
+                _cluster_last_fresh.pop(cid, None)
+        last = _cluster_last_fresh.get(cluster_id)
+        if last is not None and (now_mono - last) < FRESH_REFRESH_COOLDOWN:
+            return False
+        _cluster_last_fresh[cluster_id] = now_mono
+        return True
+
+
+def _parse_pg_int(raw):
+    text = (raw or "").strip() if isinstance(raw, str) else ""
+    if not text:
+        return None
+    try:
+        num = int(text)
+    except ValueError:
+        return None
+    return num if 1 <= num <= _MAX_PG_INT32 else None
 
 
 def _cache_get(key, now_mono):
@@ -75,15 +106,7 @@ def _parse_iso_date(raw):
 
 
 def _parse_catalog_filters():
-    cluster_id_raw = (request.args.get("cluster_id") or "").strip()
-    cluster_id = None
-    if cluster_id_raw:
-        try:
-            parsed_id = int(cluster_id_raw)
-            if parsed_id > 0:
-                cluster_id = parsed_id
-        except ValueError:
-            cluster_id = None
+    cluster_id = _parse_pg_int(request.args.get("cluster_id"))
 
     search = (request.args.get("q") or "").strip()
     raw_type = (request.args.get("type") or "").strip().lower()
@@ -102,13 +125,11 @@ def _parse_catalog_filters():
         date_order_invalid = True
         warnings.append("From date must be on or before To date.")
 
-    page = max(1, request.args.get("page", 1, type=int) or 1)
-    per_page = request.args.get("per_page", DEFAULT_PER_PAGE, type=int) or DEFAULT_PER_PAGE
+    page = _parse_pg_int(request.args.get("page")) or 1
+    per_page = _parse_pg_int(request.args.get("per_page")) or DEFAULT_PER_PAGE
     per_page = max(1, min(MAX_PER_PAGE, per_page))
 
-    detail_id = request.args.get("detail", type=int)
-    if detail_id is not None and detail_id <= 0:
-        detail_id = None
+    detail_id = _parse_pg_int(request.args.get("detail"))
 
     return {
         "cluster_id": cluster_id,
@@ -200,7 +221,7 @@ def index():
         target = url_for("backups.list_backups")
         return redirect(f"{target}?{qs}" if qs else target, code=302)
 
-    clusters = db.list_clusters()
+    clusters = db.list_cluster_summaries()
     filters = _parse_catalog_filters()
     items, total, page, pages = _query_catalog(filters)
 
@@ -219,6 +240,16 @@ def index():
         and item.get("source_cluster_id")
         and not item.get("retention_state")
     ]
+    if (
+        detail_item
+        and detail_item.get("status") == "succeeded"
+        and detail_item.get("source_backup_id")
+        and detail_item.get("source_cluster_id")
+        and not detail_item.get("retention_state")
+        and str(detail_item["id"]) not in live_task_ids
+        and len(live_task_ids) < MAX_PER_PAGE
+    ):
+        live_task_ids.append(str(detail_item["id"]))
 
     current_user = get_current_user()
     role = current_user["role"] if current_user else None
@@ -282,10 +313,11 @@ def _check_cluster_backups(cluster, rows, recovery_timeout, fresh):
     now_mono = time.monotonic()
     checked_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+    use_fresh = fresh and _allow_fresh_for_cluster(cluster_id, now_mono)
     pending = []
     for row in rows:
         backup_id = row["source_backup_id"]
-        if not fresh:
+        if not use_fresh:
             cached = _cache_get((cluster_id, backup_id), now_mono)
             if cached is not None:
                 cached["task_id"] = row["id"]
@@ -330,7 +362,7 @@ def _check_cluster_backups(cluster, rows, recovery_timeout, fresh):
             backup = client.get_backup(backup_id)
             responded = True
         except OpenStackError as exc:
-            if exc.http_status == 404:
+            if exc.code == "cinder_http" and exc.http_status == 404:
                 responded = True
                 entry = {
                     "task_id": task_id,
@@ -402,14 +434,8 @@ def live_status():
     raw_ids = request.args.get("ids", "")
     parsed_ids = []
     for part in raw_ids.split(","):
-        text = part.strip()
-        if not text:
-            continue
-        try:
-            num = int(text)
-        except ValueError:
-            continue
-        if num > 0:
+        num = _parse_pg_int(part)
+        if num is not None:
             parsed_ids.append(num)
         if len(parsed_ids) >= MAX_PER_PAGE:
             break
@@ -425,108 +451,141 @@ def live_status():
             "cluster_errors": [],
         })
 
-    fresh = request.args.get("fresh", "").strip().lower() in {"1", "true", "yes"}
-    rows = db.list_backup_catalog_by_ids(parsed_ids)
-    clusters = {c["id"]: c for c in db.list_clusters()}
-    recovery_timeout = max(0.1, float(current_app.config.get("RECOVERY_CHECK_TIMEOUT", 5)))
+    if not _live_check_semaphore.acquire(timeout=0.5):
+        return jsonify({
+            "error": "live_status_busy",
+            "message": "Live status checks are busy. Showing database-recorded status; try again shortly.",
+        }), 429
 
-    grouped = {}
-    statuses = {}
-    missing_cluster_errors = {}
+    try:
+        fresh = request.args.get("fresh", "").strip().lower() in {"1", "true", "yes"}
+        rows = db.list_backup_catalog_by_ids(parsed_ids)
+        clusters, decrypt_errors = db.list_clusters_tolerant()
+        recovery_timeout = max(0.1, float(current_app.config.get("RECOVERY_CHECK_TIMEOUT", 5)))
 
-    for row in rows:
-        task_id = row["id"]
-        backup_id = row.get("source_backup_id")
-        cluster_id = row.get("source_cluster_id")
-        if row.get("status") != "succeeded" or not backup_id:
-            continue
-        cluster = clusters.get(cluster_id)
-        if not cluster:
-            cname = row.get("source_cluster_name") or "Removed cluster"
-            statuses[str(task_id)] = {
-                "task_id": task_id,
-                "backup_id": backup_id,
-                "cluster_id": cluster_id,
-                "cluster_name": cname,
-                "live_status": "not_checked",
-                "live_label": "Not checked",
-                "size_gib": None,
-                "has_dependent_backups": None,
-                "checked_at_utc": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "cached": False,
-                "note": "Source cluster configuration is unavailable.",
-            }
-            key = cluster_id if cluster_id is not None else "missing"
-            err = missing_cluster_errors.setdefault(key, {
-                "cluster_id": cluster_id,
-                "cluster_name": cname,
-                "error": f"{cname} configuration is unavailable.",
-                "count": 0,
-            })
-            err["count"] += 1
-            continue
-        grouped.setdefault(cluster_id, []).append(row)
+        grouped = {}
+        statuses = {}
+        missing_cluster_errors = {}
 
-    total_clusters = len(grouped) + len(missing_cluster_errors)
-    responded_clusters = 0
-    cluster_errors = list(missing_cluster_errors.values())
+        for row in rows:
+            task_id = row["id"]
+            backup_id = row.get("source_backup_id")
+            cluster_id = row.get("source_cluster_id")
+            if row.get("status") != "succeeded" or not backup_id:
+                continue
+            if cluster_id in decrypt_errors:
+                cname = row.get("source_cluster_name") or f"Cluster #{cluster_id}"
+                err_msg = decrypt_errors[cluster_id]
+                statuses[str(task_id)] = {
+                    "task_id": task_id,
+                    "backup_id": backup_id,
+                    "cluster_id": cluster_id,
+                    "cluster_name": cname,
+                    "live_status": "not_checked",
+                    "live_label": "Not checked",
+                    "size_gib": None,
+                    "has_dependent_backups": None,
+                    "checked_at_utc": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "cached": False,
+                    "note": f"Not checked: {err_msg}",
+                }
+                err = missing_cluster_errors.setdefault(cluster_id, {
+                    "cluster_id": cluster_id,
+                    "cluster_name": cname,
+                    "error": err_msg,
+                    "count": 0,
+                })
+                err["count"] += 1
+                continue
+            cluster = clusters.get(cluster_id)
+            if not cluster:
+                cname = row.get("source_cluster_name") or "Removed cluster"
+                statuses[str(task_id)] = {
+                    "task_id": task_id,
+                    "backup_id": backup_id,
+                    "cluster_id": cluster_id,
+                    "cluster_name": cname,
+                    "live_status": "not_checked",
+                    "live_label": "Not checked",
+                    "size_gib": None,
+                    "has_dependent_backups": None,
+                    "checked_at_utc": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "cached": False,
+                    "note": "Source cluster configuration is unavailable.",
+                }
+                key = cluster_id if cluster_id is not None else "missing"
+                err = missing_cluster_errors.setdefault(key, {
+                    "cluster_id": cluster_id,
+                    "cluster_name": cname,
+                    "error": f"{cname} configuration is unavailable.",
+                    "count": 0,
+                })
+                err["count"] += 1
+                continue
+            grouped.setdefault(cluster_id, []).append(row)
 
-    if grouped:
-        max_workers = min(len(grouped), LIVE_STATUS_MAX_WORKERS)
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = {
-                executor.submit(
-                    _check_cluster_backups,
-                    clusters[cid],
-                    c_rows,
-                    recovery_timeout,
-                    fresh,
-                ): cid
-                for cid, c_rows in grouped.items()
-            }
-            for future in as_completed(futures):
-                cid = futures[future]
-                try:
-                    c_results, c_error, c_responded = future.result()
-                except Exception:  # noqa: BLE001
-                    logger.warning("Unexpected error checking live status for cluster %s", cid, exc_info=True)
-                    cname = clusters[cid]["name"]
-                    c_rows = grouped[cid]
-                    c_responded = False
-                    c_error = {
-                        "cluster_id": cid,
-                        "cluster_name": cname,
-                        "error": f"Could not check {cname}.",
-                        "count": len(c_rows),
-                    }
-                    c_results = {
-                        str(r["id"]): {
-                            "task_id": r["id"],
-                            "backup_id": r["source_backup_id"],
+        total_clusters = len(grouped) + len(missing_cluster_errors)
+        responded_clusters = 0
+        cluster_errors = list(missing_cluster_errors.values())
+
+        if grouped:
+            max_workers = min(len(grouped), LIVE_STATUS_MAX_WORKERS)
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                futures = {
+                    executor.submit(
+                        _check_cluster_backups,
+                        clusters[cid],
+                        c_rows,
+                        recovery_timeout,
+                        fresh,
+                    ): cid
+                    for cid, c_rows in grouped.items()
+                }
+                for future in as_completed(futures):
+                    cid = futures[future]
+                    try:
+                        c_results, c_error, c_responded = future.result()
+                    except Exception:  # noqa: BLE001
+                        logger.warning("Unexpected error checking live status for cluster %s", cid, exc_info=True)
+                        cname = clusters[cid]["name"]
+                        c_rows = grouped[cid]
+                        c_responded = False
+                        c_error = {
                             "cluster_id": cid,
                             "cluster_name": cname,
-                            "live_status": "not_checked",
-                            "live_label": "Not checked",
-                            "size_gib": None,
-                            "has_dependent_backups": None,
-                            "checked_at_utc": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                            "cached": False,
-                            "note": f"Not checked: Could not check {cname}.",
+                            "error": f"Could not check {cname}.",
+                            "count": len(c_rows),
                         }
-                        for r in c_rows
-                    }
-                statuses.update(c_results)
-                if c_error is not None:
-                    cluster_errors.append(c_error)
-                if c_responded and c_error is None:
-                    responded_clusters += 1
+                        c_results = {
+                            str(r["id"]): {
+                                "task_id": r["id"],
+                                "backup_id": r["source_backup_id"],
+                                "cluster_id": cid,
+                                "cluster_name": cname,
+                                "live_status": "not_checked",
+                                "live_label": "Not checked",
+                                "size_gib": None,
+                                "has_dependent_backups": None,
+                                "checked_at_utc": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                "cached": False,
+                                "note": f"Not checked: Could not check {cname}.",
+                            }
+                            for r in c_rows
+                        }
+                    statuses.update(c_results)
+                    if c_error is not None:
+                        cluster_errors.append(c_error)
+                    if c_responded and c_error is None:
+                        responded_clusters += 1
 
-    cluster_errors.sort(key=lambda e: (e.get("cluster_name") or "").lower())
-    return jsonify({
-        "statuses": statuses,
-        "freshness_utc": now_utc.strftime("%H:%M UTC"),
-        "freshness_iso": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "responded_clusters": responded_clusters,
-        "total_clusters": total_clusters,
-        "cluster_errors": cluster_errors,
-    })
+        cluster_errors.sort(key=lambda e: (e.get("cluster_name") or "").lower())
+        return jsonify({
+            "statuses": statuses,
+            "freshness_utc": now_utc.strftime("%H:%M UTC"),
+            "freshness_iso": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "responded_clusters": responded_clusters,
+            "total_clusters": total_clusters,
+            "cluster_errors": cluster_errors,
+        })
+    finally:
+        _live_check_semaphore.release()

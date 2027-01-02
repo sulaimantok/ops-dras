@@ -483,6 +483,32 @@ def list_clusters():
         return [_decrypt_cluster(row) for row in rows]
 
 
+def list_cluster_summaries():
+    """Return cluster metadata (id, name, region) without decrypting stored secrets."""
+    with db_cursor() as conn:
+        rows = conn.execute(
+            select(clusters.c.id, clusters.c.name, clusters.c.region).order_by(clusters.c.name.asc())
+        ).mappings()
+        return [dict(row) for row in rows]
+
+
+def list_clusters_tolerant():
+    """Return (decrypted_by_id, decrypt_errors_by_id) so one bad secret never crashes callers."""
+    decrypted = {}
+    errors = {}
+    with db_cursor() as conn:
+        rows = conn.execute(select(clusters).order_by(clusters.c.name.asc())).mappings().all()
+    for row in rows:
+        cid = row["id"]
+        cname = row["name"]
+        try:
+            decrypted[cid] = _decrypt_cluster(row)
+        except Exception:  # noqa: BLE001
+            logger.warning("Failed to decrypt credentials for cluster %s (id=%s)", cname, cid)
+            errors[cid] = f"{cname} credentials could not be decrypted. Check CLUSTER_CREDENTIALS_KEY or update the cluster."
+    return decrypted, errors
+
+
 def get_cluster(cluster_id):
     with db_cursor() as conn:
         row = conn.execute(select(clusters).where(clusters.c.id == cluster_id)).mappings().first()
@@ -1044,23 +1070,35 @@ def _enrich_catalog_row(row):
 def _backup_catalog_base_select():
     source = clusters.alias("source_cluster")
     child = tasks.alias("child_inc")
+    child_rd = retention_deletions.alias("child_rd")
     parent = tasks.alias("parent_bk")
     active_restore = tasks.alias("active_restore")
     rd = retention_deletions.alias("rd")
     sched = backup_schedules.alias("sched")
     rp = retention_policies.alias("rp")
 
+    child_active_clause = and_(
+        child.c.task_type == "backup",
+        child.c.source_cluster_id == tasks.c.source_cluster_id,
+        child.c.parent_backup_id == tasks.c.source_backup_id,
+        tasks.c.source_backup_id.is_not(None),
+        tasks.c.source_backup_id != "",
+        or_(
+            child.c.status.in_(["queued", "running", "succeeded"]),
+            and_(child.c.status == "failed", child.c.stage == "unverified"),
+        ),
+        ~exists(
+            select(1).where(
+                child_rd.c.cluster_id == child.c.source_cluster_id,
+                child_rd.c.backup_id == child.c.source_backup_id,
+                child_rd.c.deleted_at.is_not(None),
+            )
+        ),
+    )
     child_count_subq = (
         select(func.count())
         .select_from(child)
-        .where(
-            child.c.task_type == "backup",
-            child.c.source_cluster_id == tasks.c.source_cluster_id,
-            child.c.parent_backup_id == tasks.c.source_backup_id,
-            tasks.c.source_backup_id.is_not(None),
-            tasks.c.source_backup_id != "",
-            child.c.status != "cancelled",
-        )
+        .where(child_active_clause)
         .correlate(tasks)
         .scalar_subquery()
     )
@@ -1176,10 +1214,14 @@ def list_backup_catalog(
         return [_enrich_catalog_row(row) for row in rows]
 
 
+_MAX_PG_INT32 = 2_147_483_647
+
+
 def get_backup_catalog_detail(task_id):
-    if isinstance(task_id, bool) or not isinstance(task_id, int) or task_id <= 0:
+    if isinstance(task_id, bool) or not isinstance(task_id, int) or not (1 <= task_id <= _MAX_PG_INT32):
         return None
     ts_expr = func.coalesce(tasks.c.finished_at, tasks.c.updated_at, tasks.c.created_at)
+    child_rd = retention_deletions.alias("child_rd")
     with db_cursor() as conn:
         row = conn.execute(
             _backup_catalog_base_select()
@@ -1206,7 +1248,17 @@ def get_backup_catalog_detail(task_id):
                     tasks.c.task_type == "backup",
                     tasks.c.source_cluster_id == item["source_cluster_id"],
                     tasks.c.parent_backup_id == item["source_backup_id"],
-                    tasks.c.status != "cancelled",
+                    or_(
+                        tasks.c.status.in_(["queued", "running", "succeeded"]),
+                        and_(tasks.c.status == "failed", tasks.c.stage == "unverified"),
+                    ),
+                    ~exists(
+                        select(1).where(
+                            child_rd.c.cluster_id == tasks.c.source_cluster_id,
+                            child_rd.c.backup_id == tasks.c.source_backup_id,
+                            child_rd.c.deleted_at.is_not(None),
+                        )
+                    ),
                 )
                 .order_by(ts_expr.asc(), tasks.c.id.asc())
             ).mappings()
@@ -1244,7 +1296,7 @@ def list_backup_catalog_by_ids(task_ids):
     unique_ids = []
     seen = set()
     for raw in task_ids:
-        if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
+        if isinstance(raw, bool) or not isinstance(raw, int) or not (1 <= raw <= _MAX_PG_INT32):
             continue
         if raw not in seen:
             seen.add(raw)

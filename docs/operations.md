@@ -278,7 +278,7 @@ database session releases the lock.
 
 ## Task monitoring
 
-The Tasks page (`/backups`) separates operation monitoring into four URL-backed
+The Tasks page (`/tasks`) separates operation monitoring into four URL-backed
 tabs (`Overview`, `Needs attention`, `In progress`, and `Finished`) with
 database-backed counts that work without JavaScript. Legacy query parameters
 (`status`, `type`, `q`) continue to route to the matching view.
@@ -303,7 +303,7 @@ database-backed counts that work without JavaScript. Legacy query parameters
 - **Finished** presents a compact table with volume search, type/result filters,
   pagination, elapsed duration (`Took`), and empty search feedback (`No matching
   tasks.`).
-- Live refresh polls `GET /backups/fragment` every 4 seconds and replaces only
+- Live refresh polls `GET /tasks/fragment` every 4 seconds and replaces only
   changed server-rendered task regions while preserving filter inputs, open
   `<details>`, and active keyboard focus. Polling pauses when the browser tab
   is hidden, refreshes immediately on return, shows an alert with the last

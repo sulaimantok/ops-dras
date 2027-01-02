@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from app import db
-from app.db.schema import backup_schedules, retention_policies
+from app.db.schema import backup_schedules, clusters as clusters_table, retention_deletions, retention_policies
 from app.routes.backup_catalog import clear_live_status_cache
 from app.services.openstack import OpenStackError
 from tests.conftest import csrf_token, set_task_fields
@@ -338,11 +338,17 @@ def test_live_status_parallel_partial_failure_cache_and_fresh(mock_os, app, clie
     assert d2["statuses"][str(t_east)]["cached"] is True
     assert call_counts["east-prod"] == 1
 
-    # ?fresh=1 bypasses cache
+    # ?fresh=1 bypasses cache once, then 3s cooldown prevents Keystone/Cinder hammering
     resp3 = client.get(f"/api/backups/live-status?ids={t_east}&fresh=1")
     assert resp3.status_code == 200
     d3 = resp3.get_json()
     assert d3["statuses"][str(t_east)]["cached"] is False
+    assert call_counts["east-prod"] == 2
+
+    resp4 = client.get(f"/api/backups/live-status?ids={t_east}&fresh=1")
+    assert resp4.status_code == 200
+    d4 = resp4.get_json()
+    assert d4["statuses"][str(t_east)]["cached"] is True
     assert call_counts["east-prod"] == 2
 
 
@@ -487,3 +493,208 @@ def test_pr34_followup_409_conflict_and_scoped_413(app, client):
     assert resp_non_avatar.status_code == 413
     assert b"photo" not in resp_non_avatar.data.lower()
     assert b"Request body is too large" in resp_non_avatar.data
+
+
+def test_cancelled_status_filter_stays_on_catalog_and_preserves_filters(app, client):
+    _login(client)
+    with app.app_context():
+        east = _create_cluster("east-prod")
+        west = _create_cluster("west-dr")
+        _create_backup(east, "cancelled-full", backup_id=None, status="cancelled", stage="cancelled", is_incremental=False)
+        _create_backup(west, "cancelled-other", backup_id=None, status="cancelled", stage="cancelled", is_incremental=False)
+        _create_backup(east, "cancelled-inc", backup_id=None, status="cancelled", stage="cancelled", backup_mode="incremental", is_incremental=True)
+
+    resp = client.get(f"/backups?status=cancelled&cluster_id={east}&type=full", follow_redirects=False)
+    assert resp.status_code == 200
+    html = resp.data.decode()
+    assert "cancelled-full" in html
+    assert "cancelled-other" not in html
+    assert "cancelled-inc" not in html
+    assert "1 matching backup" in html
+
+
+@patch("app.routes.backup_catalog.OpenStackClient")
+def test_keystone_404_short_circuits_as_not_checked_vs_cinder_404(mock_os, app, client):
+    _login(client)
+    with app.app_context():
+        ks_cluster = _create_cluster("keystone-bad")
+        cinder_cluster = _create_cluster("cinder-ok")
+        t_ks_1 = _create_backup(ks_cluster, "ks-vol-1", backup_id="bkp-ks-1", status="succeeded")
+        t_ks_2 = _create_backup(ks_cluster, "ks-vol-2", backup_id="bkp-ks-2", status="succeeded")
+        t_cinder_missing = _create_backup(cinder_cluster, "missing-vol", backup_id="bkp-gone", status="succeeded")
+
+    calls = {"keystone-bad": 0, "cinder-ok": 0}
+
+    class FakeClient:
+        def __init__(self, cluster, **_kwargs):
+            self.cluster = cluster
+
+        def get_backup(self, _bid):
+            name = self.cluster["name"]
+            calls[name] += 1
+            if name == "keystone-bad":
+                raise OpenStackError("Keystone endpoint not found", code="keystone_auth", http_status=404)
+            raise OpenStackError("Backup not found", code="cinder_http", http_status=404)
+
+    mock_os.side_effect = FakeClient
+    resp = client.get(f"/api/backups/live-status?ids={t_ks_1},{t_ks_2},{t_cinder_missing}")
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert calls["keystone-bad"] == 1
+    assert data["statuses"][str(t_ks_1)]["live_status"] == "not_checked"
+    assert data["statuses"][str(t_ks_2)]["live_status"] == "not_checked"
+    assert data["statuses"][str(t_cinder_missing)]["live_status"] == "not_found"
+    assert data["responded_clusters"] == 1
+    assert data["total_clusters"] == 2
+    assert any(e["cluster_name"] == "keystone-bad" for e in data["cluster_errors"])
+
+    # Second call must NOT serve a cached false not_found for keystone-bad
+    resp2 = client.get(f"/api/backups/live-status?ids={t_ks_1},{t_cinder_missing}")
+    data2 = resp2.get_json()
+    assert data2["statuses"][str(t_ks_1)]["live_status"] == "not_checked"
+    assert data2["statuses"][str(t_ks_1)]["cached"] is False
+    assert data2["statuses"][str(t_cinder_missing)]["live_status"] == "not_found"
+    assert data2["statuses"][str(t_cinder_missing)]["cached"] is True
+
+
+@patch("app.routes.backup_catalog.OpenStackClient")
+def test_undecryptable_cluster_isolated_and_oversized_ids_safe(mock_os, app, client):
+    _login(client)
+    with app.app_context():
+        bad_cid = _create_cluster("broken-secret")
+        ok_cid = _create_cluster("healthy-prod")
+        t_bad = _create_backup(bad_cid, "bad-vol", backup_id="bkp-bad", status="succeeded")
+        t_ok = _create_backup(ok_cid, "ok-vol", backup_id="bkp-ok", status="succeeded")
+        with db.db_cursor() as conn:
+            conn.execute(
+                clusters_table.update()
+                .where(clusters_table.c.id == bad_cid)
+                .values(password="enc:v1:corrupted-not-valid-fernet")
+            )
+
+    class FakeOk:
+        def __init__(self, _cluster, **_kwargs):
+            pass
+
+        def get_backup(self, bid):
+            return {"id": bid, "status": "available", "size": 40, "has_dependent_backups": False}
+
+    mock_os.side_effect = FakeOk
+
+    # /backups page never 500s even with corrupt cluster secret or oversized 64-bit IDs
+    page_resp = client.get("/backups?cluster_id=9999999999999&detail=9999999999999&page=9999999999999&per_page=9999999999999")
+    assert page_resp.status_code == 200
+    assert "healthy-prod" in page_resp.data.decode()
+
+    api_big = client.get("/api/backups/live-status?ids=9999999999999")
+    assert api_big.status_code == 200
+    assert api_big.get_json()["statuses"] == {}
+
+    # /api/backups/live-status isolates corrupt cluster as not_checked while healthy returns available
+    live = client.get(f"/api/backups/live-status?ids={t_bad},{t_ok}")
+    assert live.status_code == 200
+    ld = live.get_json()
+    assert ld["statuses"][str(t_bad)]["live_status"] == "not_checked"
+    assert ld["statuses"][str(t_ok)]["live_status"] == "available"
+    assert ld["responded_clusters"] == 1
+    assert ld["total_clusters"] == 2
+    assert any(e["cluster_name"] == "broken-secret" for e in ld["cluster_errors"])
+
+
+def test_child_counts_exclude_failed_cancelled_deleted_and_created_column_uses_created_at(app, client):
+    _login(client)
+    with app.app_context():
+        east = _create_cluster("east-prod")
+        parent_id = _create_backup(
+            east, "chain-db", backup_id="bkp-p1", is_incremental=False,
+            created_at=datetime(2026, 12, 1, 1, 0),
+            finished_at=datetime(2026, 12, 2, 9, 0),
+        )
+        _create_backup(east, "chain-db", backup_id="bkp-c-ok", is_incremental=True, parent_backup_id="bkp-p1", status="succeeded")
+        _create_backup(east, "chain-db", backup_id=None, is_incremental=True, parent_backup_id="bkp-p1", status="failed", stage="failed")
+        _create_backup(east, "chain-db", backup_id=None, is_incremental=True, parent_backup_id="bkp-p1", status="cancelled", stage="cancelled")
+        del_child = _create_backup(east, "chain-db", backup_id="bkp-c-del", is_incremental=True, parent_backup_id="bkp-p1", status="succeeded")
+        with db.db_cursor() as conn:
+            conn.execute(
+                retention_deletions.insert().values(
+                    cluster_id=east,
+                    backup_id="bkp-c-del",
+                    task_id=del_child,
+                    requested_at=datetime(2026, 12, 3, 0, 0),
+                    attempted_at=datetime(2026, 12, 3, 0, 1),
+                    deleted_at=datetime(2026, 12, 3, 0, 2),
+                )
+            )
+        detail = db.get_backup_catalog_detail(parent_id)
+        assert detail["child_count"] == 1
+        assert [c["source_backup_id"] for c in detail["child_backups"]] == ["bkp-c-ok"]
+
+        # Unverified backup task copy in /tasks must mention Cinder backup, not restored destination volume
+        _create_backup(east, "unk-bk-vol", backup_id=None, status="failed", stage="unverified", message="Lost response")
+
+    # Created (UTC) column displays created_at, not finished_at (year-independent via format_utc)
+    from app.formatting import format_utc
+    expected_created = format_utc(datetime(2026, 12, 1, 1, 0))
+    expected_finished = format_utc(datetime(2026, 12, 2, 9, 0))
+    cat_html = client.get("/backups?per_page=2&page=1").data.decode()
+    assert "per_page=2" in cat_html
+    assert 'name="per_page" value="2"' in cat_html
+    parent_row_only = client.get("/backups?q=bkp-p1").data.decode()
+    assert expected_created in parent_row_only
+    assert expected_finished not in parent_row_only
+    assert "1 dependent" in parent_row_only
+
+    # Off-page detail task still gets included in data-live-ids
+    offpage_html = client.get(f"/backups?per_page=1&page=1&detail={parent_id}").data.decode()
+    assert 'data-live-ids="' in offpage_html
+    live_attr = offpage_html.split('data-live-ids="', 1)[1].split('"', 1)[0]
+    assert str(parent_id) in live_attr.split(",")
+
+    # Unverified backup copy on /tasks
+    for tab in ("attention", "overview"):
+        t_html = client.get(f"/tasks?tab={tab}").data.decode()
+        assert "Check the backup in Cinder on" in t_html
+        assert "restored destination volume" not in t_html
+
+
+def test_backup_catalog_postgres_parity(pg_app):
+    with pg_app.app_context():
+        east = _create_cluster("pg-east")
+        west = _create_cluster("pg-west")
+        parent_id = _create_backup(
+            east, "inv_db%01", vol_id="vol-pg-1", backup_id="bkp-pg-p1",
+            is_incremental=False, finished_at=datetime(2026, 12, 20, 10, 0),
+        )
+        _create_backup(
+            east, "inv_db%01", vol_id="vol-pg-1", backup_id="bkp-pg-c1",
+            is_incremental=True, parent_backup_id="bkp-pg-p1",
+            finished_at=datetime(2026, 12, 21, 10, 0),
+        )
+        _create_backup(
+            east, "inv_db%01", vol_id="vol-pg-1", backup_id=None,
+            is_incremental=True, parent_backup_id="bkp-pg-p1",
+            status="failed", stage="failed",
+        )
+        del_id = _create_backup(
+            west, "old-west", vol_id="vol-pg-2", backup_id="bkp-pg-del",
+            is_incremental=False, finished_at=datetime(2026, 12, 19, 10, 0),
+        )
+        with db.db_cursor() as conn:
+            conn.execute(
+                retention_deletions.insert().values(
+                    cluster_id=west,
+                    backup_id="bkp-pg-del",
+                    task_id=del_id,
+                    requested_at=datetime(2026, 12, 22, 0, 0),
+                    deleted_at=datetime(2026, 12, 22, 0, 5),
+                )
+            )
+
+        assert db.count_backup_catalog() == 4
+        assert db.count_backup_catalog(search="inv_db%01") == 3
+        assert db.count_backup_catalog(search="invXdb%01") == 0
+        assert db.count_backup_catalog(date_from="0001-01-01", date_to="9999-12-31") == 4
+        assert db.count_backup_catalog(task_status="available") == 2
+        assert db.get_backup_catalog_detail(parent_id)["child_count"] == 1
+        assert db.get_backup_catalog_detail(9999999999999) is None
+        assert db.list_backup_catalog_by_ids([9999999999999, parent_id])[0]["id"] == parent_id

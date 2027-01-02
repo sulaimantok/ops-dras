@@ -145,7 +145,7 @@ def test_restore_submission_from_protection_is_never_replayed(pg_app, failure):
         "username": "admin", "password": "test-password", "csrf_token": csrf_token(client),
     })
     url = f"/backups/{source_task_id}/restore"
-    form = {"dest_cluster_id": cluster, "target_mode": "new", "csrf_token": csrf_token(client, "/backups")}
+    form = {"dest_cluster_id": cluster, "target_mode": "new", "csrf_token": csrf_token(client, "/tasks")}
     assert client.post(url, data=form).status_code == 302
 
     api = Mock()
@@ -213,7 +213,7 @@ def test_overwrite_retry_keeps_target_and_audits_only_the_consumed_confirmation(
         "username": "admin", "password": "test-password", "csrf_token": csrf_token(client),
     })
     url = f"/backups/{source_id}/restore"
-    form = {"dest_cluster_id": cluster, "csrf_token": csrf_token(client, "/backups")}
+    form = {"dest_cluster_id": cluster, "csrf_token": csrf_token(client, "/tasks")}
     overwrite = {
         **form, "target_mode": "existing", "dest_volume_id": "target-volume",
         "confirm_overwrite_volume_id": "target-volume",
