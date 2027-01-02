@@ -134,11 +134,12 @@ You need Docker with Compose. This runs the published image on
    `SECRET_KEY` (minimum 32 characters) and, on initial bootstrap when no admin
    account exists, `DEFAULT_ADMIN_PASSWORD` (minimum 12 characters). `init_env.sh`
    generates valid values for a fresh install without `.env`. For an existing
-   installation, see [Prepare for upgrade](docs/deployment.md#prepare-for-upgrade)
-   before editing `.env`.
+   installation, check that `.env` sets `OPS_DRAS_IMAGE_TAG` to your current
+   version before downloading a newer Compose file. Without it, `up -d` upgrades
+   to the new default and migrates the database. Follow
+   [Prepare for upgrade](docs/deployment.md#prepare-for-upgrade) first.
 
-2. Start PostgreSQL, the web app, `worker`, and (when using an image that
-   includes it) `policy-worker`:
+2. Start PostgreSQL, the web app, and `worker`:
 
    ```bash
    docker compose -f docker-compose.quickstart.yml up -d

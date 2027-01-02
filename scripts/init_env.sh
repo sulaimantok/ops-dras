@@ -101,6 +101,9 @@ printf '%s\n' \
   '' \
   '# Optional: host path to a PEM CA bundle for docker-compose.ca.yml' \
   '# OPENSTACK_CA_BUNDLE_HOST_PATH=/absolute/path/to/openstack-ca-bundle.crt' \
+  '' \
+  '# Behind a reverse proxy, set the exact proxy peer IP(s). See docs/deployment.md.' \
+  '# TRUSTED_PROXIES=' \
   >&3
 exec 3>&-
 chmod 600 "$target"

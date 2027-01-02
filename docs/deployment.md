@@ -191,8 +191,16 @@ docker compose exec -T postgres psql -v ON_ERROR_STOP=1 --single-transaction -U 
 
 Then set
 `DATABASE_URL=postgresql+psycopg://ops_dras:<POSTGRES_PASSWORD>@postgres:5432/ops_dras_restore`
-in `.env`, return to `v0.3.0`, and run `up -d` with your normal `-f` and
-`--profile` options. Keep the old database until the restored one is verified.
+in `.env` (percent-encode reserved characters in a custom password). For
+quick-start, also set `OPS_DRAS_IMAGE_TAG=0.3.0` and run `up -d`. For source,
+check out `v0.3.0` and run `up -d --build`. Use your normal `-f` and `--profile`
+options. Do not start `v0.4.0` on the restored database, because it migrates the
+schema on startup. Keep the old database until the restored one is verified.
+
+`scripts/backup_postgres.sh` and the `pg_dump` commands above still target
+`ops_dras`. While the app uses `ops_dras_restore`, run the script with
+`POSTGRES_DB=ops_dras_restore` in its environment and use that name in the
+`pg_dump` commands.
 
 **Roll back to v0.3.0.** Changing the image tag alone is not enough: `v0.3.0`
 cannot start on a `v0.4.0` database. Stop the writers, then run the downgrade

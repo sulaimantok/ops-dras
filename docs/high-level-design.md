@@ -4,12 +4,12 @@
 
 Open-source backup, disaster recovery, and workload migration orchestration.
 
-This page separates the available `v0.3.0` baseline, the `v0.4.0` changes
-merged on `main` through `e55b943` (not yet released), and the planned `v0.5.0`
-VM recovery target (not yet released). Broader migration capabilities are not
-yet available. See the [roadmap](ROADMAP.md) for release scope.
+This page separates the `v0.3.0` baseline, the changes released in `v0.4.0`,
+and the planned `v0.5.0` VM recovery target (not yet released). Broader
+migration capabilities are not yet available. See the [roadmap](ROADMAP.md) for
+release scope.
 
-| | Available in `v0.3.0` | Merged on `main` for `v0.4.0` | Planned for `v0.5.0` |
+| | Available in `v0.3.0` | Added in `v0.4.0` | Planned for `v0.5.0` |
 | --- | --- | --- | --- |
 | Navigation & account | Fixed sidebar, login/logout | Collapsible desktop sidebar and Account Center | Same |
 | Backup | Cinder volumes, manual and scheduled (UTC cron, retention) | Cross-cluster Backup Catalog with async live status; manual Delete Backup UI modal and fail-closed backend | Whole boot-from-volume VM recovery |
@@ -96,7 +96,7 @@ The dedicated policy diagram below shows the `v0.3.0` implementation.
   task ID, operation, resource name, and UTC timestamp. An interrupted send can
   be delivered again after its lease expires.
 
-### Manual delete backup (v0.4.0, merged on main)
+### Manual delete backup (v0.4.0)
 
 - Keystone authentication and all Cinder requests enforce
   `allow_redirects=False` and reject HTTP `3xx` redirects so credentials,
