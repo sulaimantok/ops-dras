@@ -375,6 +375,10 @@ Ephemeral disks, moving floating IPs, switching production traffic, and automati
 failover are not included. Backups of attached volumes do not pause applications.
 
 See [Two Parallel Post-v0.6.0 Tracks](ROADMAP.md#two-parallel-post-v060-tracks-proposed-not-locked)
-for planned platform order (OpenStack, Proxmox VE & PBS, Linux Agent,
-Harvester HCI, Apache CloudStack; excluding VMware) and the separate migration
-track.
+for planned backup and native DR platform order (OpenStack, Proxmox VE & PBS,
+Linux Agent, Harvester HCI, Apache CloudStack; excluding native VMware
+Support), the separate migration track including planned one-way **VMware
+Exit** (VMware source-only, after the Ceph RBD `v0.6.x` foundation), and
+unversioned phased full-platform targets for **MicroCloud**, **LXD**
+(standalone/cluster), and **Incus** (separate VM and system container scopes;
+not currently supported).
