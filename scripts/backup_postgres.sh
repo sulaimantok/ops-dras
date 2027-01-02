@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+if [ -z "${BASH_VERSION:-}" ]; then
+  exec bash "$0" "$@"
+fi
 set -euo pipefail
 
 project_dir=${1:-/home/ubuntu/ops-dras}
@@ -55,8 +58,30 @@ if (( decompressed_bytes == 0 )); then
   exit 1
 fi
 
-mv -- "$tmp_file" "$target"
-tmp_file=""
+if [[ -e "$target" || -L "$target" ]]; then
+  echo "error: backup target already exists: $target; existing backups were not overwritten or pruned" >&2
+  exit 1
+fi
 
-find "$backup_dir" -type f -name 'ops-dras-*.sql.gz' -mtime "+$retention_days" -delete
+if ln_err=$(LC_ALL=C ln -- "$tmp_file" "$target" 2>&1); then
+  rm -f -- "$tmp_file"
+  tmp_file=""
+elif [[ -e "$target" || -L "$target" || "$ln_err" == *"File exists"* ]]; then
+  echo "error: backup target already exists: $target; existing backups were not overwritten or pruned" >&2
+  exit 1
+elif [[ "$ln_err" == *"not supported"* || "$ln_err" == *"Operation not permitted"* || "$ln_err" == *"Function not implemented"* ]]; then
+  mv -- "$tmp_file" "$target"
+  tmp_file=""
+else
+  echo "error: failed to finalize backup at $target: $ln_err; existing backups were not pruned" >&2
+  exit 1
+fi
+
+if ! find -H "$backup_dir" -maxdepth 1 -type f \
+  -name 'ops-dras-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9].sql.gz' \
+  -mtime "+$retention_days" -delete; then
+  echo "warning: backup saved and verified at $target, but pruning old backups failed" >&2
+  exit 1
+fi
+
 echo "$target"
