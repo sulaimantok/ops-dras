@@ -36,6 +36,7 @@
   const REFRESH_INTERVAL_MS = 30000;
   const DEBOUNCE_MS = 280;
   const LIVE_STATUS_CAP = 100;
+  const UNKNOWN_OUTCOME_HOLD_MS = 30000;
   const RECOGNIZED_ERROR_STATUSES = new Set([400, 403, 409, 503]);
 
   const DELETE_REASON_COPY = {
@@ -89,7 +90,8 @@
   let activeDeleteHardBlocked = false;
   let activeDeleteSubmitting = false;
   const inFlightDeletes = new Map(); // deleteKey -> requestToken
-  const clientOutcomeMap = new Map(); // deleteKey -> { tone, title, detail, status, outcomeEpoch, taskId }
+  const clientOutcomeMap = new Map(); // deleteKey -> { tone, title, detail, status, outcomeEpoch, taskId, holdUntil }
+  const bannerMessages = new Map(); // bannerKey -> { tone, message, detailText, keepOnOtherUpdates }
 
   // Separate tracking of page row IDs and currently open detail panel ID
   const pageIds = liveBar
@@ -174,33 +176,70 @@
     return "wait";
   }
 
-  function showActionBanner(tone, message, detailText, shouldFocus) {
+  function renderActionBanner(shouldFocus) {
     if (!actionBannerHost) return;
-    actionBannerHost.replaceChildren();
-    actionBannerHost.className = `catalog-action-banner is-${tone}`;
-    actionBannerHost.setAttribute("role", tone === "ok" ? "status" : "alert");
-    actionBannerHost.setAttribute("aria-live", tone === "ok" ? "polite" : "assertive");
-    const p = document.createElement("p");
-    const strong = document.createElement("strong");
-    strong.textContent = message;
-    p.appendChild(strong);
-    if (detailText) {
-      p.appendChild(document.createTextNode(` ${detailText}`));
-    }
-    const dismiss = document.createElement("button");
-    dismiss.type = "button";
-    dismiss.className = "btn btn-secondary btn-xs";
-    dismiss.textContent = "Dismiss";
-    dismiss.addEventListener("click", () => {
+    if (bannerMessages.size === 0) {
       actionBannerHost.hidden = true;
       actionBannerHost.replaceChildren();
+      return;
+    }
+
+    let overallTone = "ok";
+    bannerMessages.forEach((entry) => {
+      if (entry.tone === "warn") {
+        overallTone = "warn";
+      } else if (entry.tone === "blocked" && overallTone !== "warn") {
+        overallTone = "blocked";
+      }
     });
-    actionBannerHost.appendChild(p);
-    actionBannerHost.appendChild(dismiss);
+
+    actionBannerHost.replaceChildren();
+    actionBannerHost.className = `catalog-action-banner is-${overallTone}`;
+    actionBannerHost.setAttribute("role", overallTone === "ok" ? "status" : "alert");
+    actionBannerHost.setAttribute("aria-live", overallTone === "ok" ? "polite" : "assertive");
+
+    bannerMessages.forEach((entry, key) => {
+      const row = document.createElement("div");
+      row.className = "catalog-action-banner-row";
+      row.setAttribute("data-banner-key", key);
+      const p = document.createElement("p");
+      const strong = document.createElement("strong");
+      strong.textContent = entry.message;
+      p.appendChild(strong);
+      if (entry.detailText) {
+        p.appendChild(document.createTextNode(` ${entry.detailText}`));
+      }
+      const dismiss = document.createElement("button");
+      dismiss.type = "button";
+      dismiss.className = "btn btn-secondary btn-xs";
+      dismiss.textContent = "Dismiss";
+      dismiss.addEventListener("click", () => {
+        bannerMessages.delete(key);
+        renderActionBanner(false);
+      });
+      row.appendChild(p);
+      row.appendChild(dismiss);
+      actionBannerHost.appendChild(row);
+    });
+
     actionBannerHost.hidden = false;
     if (shouldFocus) {
       focusElementSafe(actionBannerHost);
     }
+  }
+
+  function showActionBanner(tone, message, detailText, shouldFocus, key) {
+    if (!actionBannerHost) return;
+    const bannerKey = key || "__general__";
+    const keepOnOtherUpdates = tone === "warn";
+    // Preserve active uncertain warning banners for other backups.
+    bannerMessages.forEach((existing, existingKey) => {
+      if (existingKey !== bannerKey && !existing.keepOnOtherUpdates) {
+        bannerMessages.delete(existingKey);
+      }
+    });
+    bannerMessages.set(bannerKey, { tone, message, detailText, keepOnOtherUpdates });
+    renderActionBanner(shouldFocus);
   }
 
   function setDetailRestoreLinkVisible(panel, taskId, visible) {
@@ -406,6 +445,7 @@
     if (activeController) {
       activeController.abort();
       activeController = null;
+      syncRefreshButtonState();
     }
     return mutationEpoch;
   }
@@ -523,15 +563,24 @@
   }
 
   function reconcileClientOutcomes(statuses, reqPollEpoch) {
+    const nowMs = Date.now();
     clientOutcomeMap.forEach((outcome, key) => {
       if (reqPollEpoch < outcome.outcomeEpoch) return;
       const entry = statuses[String(outcome.taskId)];
       if (!entry) return;
-      const authoritative = hasExplicitDeletionMarker(entry) || entry.live_status !== "not_checked";
-      if (!authoritative) return;
-      if (outcome.status === "deleted" && !hasExplicitDeletionMarker(entry)) {
+      if (hasExplicitDeletionMarker(entry)) {
+        // Server recorded a deletion marker; transition immediately to the marker state.
+        clientOutcomeMap.delete(key);
+        return;
+      }
+      if (entry.live_status === "not_checked") return;
+      if (outcome.status === "deleted") {
         // Keep deleted protection until server explicitly reports a different final state on a later epoch.
         if (reqPollEpoch <= outcome.outcomeEpoch) return;
+      }
+      if (outcome.status === "unknown" && nowMs < (outcome.holdUntil || 0)) {
+        // Hold network/5xx/unknown warnings briefly so an immediate available poll does not erase them.
+        return;
       }
       clientOutcomeMap.delete(key);
     });
@@ -625,6 +674,7 @@
   function syncRefreshButtonState() {
     if (!refreshBtn) return;
     if (!activeController) {
+      refreshBtn.textContent = "Refresh status";
       refreshBtn.disabled = !getLiveIds();
     }
   }
@@ -639,7 +689,19 @@
   async function fetchLiveStatus(fresh) {
     if (stopped || !liveBar) return;
     const ids = getLiveIds();
-    if (!ids) return;
+    if (!ids) {
+      if (refreshBtn) {
+        refreshBtn.textContent = "Refresh status";
+        refreshBtn.disabled = true;
+      }
+      if (liveDot) {
+        liveDot.classList.remove("is-loading", "is-ok", "is-warn");
+      }
+      if (liveText) {
+        liveText.textContent = "Showing database-recorded status";
+      }
+      return;
+    }
     if (document.hidden && !fresh) return;
 
     if (activeController) {
@@ -865,17 +927,25 @@
       });
     }
 
-    // 3. Dependent incremental backups (including local child tasks without a backup ID)
+    // 3. Dependent incremental backups (including local child tasks without a backup ID
+    //    and non-deleted failed/cancelled child rows that still have a backup ID)
     const childIds = Array.isArray(meta.child_ids) ? meta.child_ids.filter(Boolean) : [];
     const idlessChildren = Array.isArray(meta.idless_child_tasks) ? meta.idless_child_tasks : [];
+    const blockingChildren = Array.isArray(meta.blocking_child_tasks) ? meta.blocking_child_tasks : [];
     const childCount = Math.max(Number(meta.child_count) || 0, childIds.length);
     const liveHasDeps = liveEntry ? liveEntry.has_dependent_backups : null;
-    if (childCount > 0 || idlessChildren.length > 0 || liveHasDeps === true) {
+    if (childCount > 0 || idlessChildren.length > 0 || blockingChildren.length > 0 || liveHasDeps === true) {
       const parts = [];
       if (childIds.length) {
         parts.push(`Dependent incrementals: ${childIds.join(", ")}. Delete child backups first.`);
       } else if (childCount > 0) {
         parts.push(`${childCount} dependent incremental task${childCount === 1 ? "" : "s"} recorded. Delete child backups first.`);
+      }
+      if (blockingChildren.length > 0) {
+        const bList = blockingChildren
+          .map((t) => `${t.backup_id} (task #${t.id}, ${t.status || "unknown"})`)
+          .join(", ");
+        parts.push(`Non-deleted failed or cancelled child backups still exist: ${bList}. Resolve them before deleting this parent.`);
       }
       if (idlessChildren.length > 0) {
         const taskList = idlessChildren
@@ -894,9 +964,11 @@
       hardReasons.push(
         childIds.length
           ? `Delete dependent incremental backups first: ${childIds.join(", ")}.`
-          : idlessChildren.length > 0
-            ? `Resolve local child backup task${idlessChildren.length === 1 ? "" : "s"} first (use Remove from history in Tasks if failed).`
-            : "Dependent incremental backups exist."
+          : blockingChildren.length > 0
+            ? `Resolve non-deleted child backup${blockingChildren.length === 1 ? "" : "s"} first: ${blockingChildren.map((t) => t.backup_id).join(", ")}.`
+            : idlessChildren.length > 0
+              ? `Resolve local child backup task${idlessChildren.length === 1 ? "" : "s"} first (use Remove from history in Tasks if failed).`
+              : "Dependent incremental backups exist."
       );
     } else if (liveHasDeps === null) {
       guards.push({
@@ -1204,6 +1276,7 @@
       status: "unknown",
       outcomeEpoch,
       taskId: reqMeta.task_id,
+      holdUntil: Date.now() + UNKNOWN_OUTCOME_HOLD_MS,
     });
 
     if (ownsDialog()) {
@@ -1224,14 +1297,16 @@
         "warn",
         "Result unknown:",
         `${reqMeta.volume_name} (${reqMeta.backup_id}) could not be confirmed. Check OpenStack Cinder before retrying.`,
-        false
+        false,
+        reqKey
       );
     } else {
       showActionBanner(
         "warn",
         "Result unknown:",
         `${reqMeta.volume_name} (${reqMeta.backup_id}) could not be confirmed. Check OpenStack Cinder before retrying.`,
-        !isDialogOpen()
+        !isDialogOpen(),
+        reqKey
       );
     }
     fetchLiveStatus(true);
@@ -1313,7 +1388,7 @@
           activeDeleteHardBlocked = true;
           focusElementSafe(deleteTitle || deleteBanner);
         } else {
-          showActionBanner("blocked", "Session expired:", `${msg} (${reqMeta.volume_name})`, !isDialogOpen());
+          showActionBanner("blocked", "Session expired:", `${msg} (${reqMeta.volume_name})`, !isDialogOpen(), reqKey);
         }
         return;
       }
@@ -1369,20 +1444,23 @@
             "ok",
             "Deleted manually:",
             `${reqMeta.volume_name} (${reqMeta.backup_id}) was confirmed missing in OpenStack Cinder.`,
-            false
+            false,
+            reqKey
           );
         } else {
           showActionBanner(
             "ok",
             "Deleted manually:",
             `${reqMeta.volume_name} (${reqMeta.backup_id}) was confirmed missing in OpenStack Cinder.`,
-            !isDialogOpen()
+            !isDialogOpen(),
+            reqKey
           );
         }
+        fetchLiveStatus(true);
         return;
       }
 
-      // HTTP 202 unverified / pending (NEVER treated as success!)
+      // HTTP 202 unverified / pending: keep in amber warning state until verified.
       if (resp.status === 202) {
         const entry = {
           task_id: reqMeta.task_id,
@@ -1425,14 +1503,16 @@
             "warn",
             "Result unknown / Deletion pending:",
             `${reqMeta.volume_name} (${reqMeta.backup_id}) is unverified in OpenStack Cinder. Do not assume deleted until verified.`,
-            false
+            false,
+            reqKey
           );
         } else {
           showActionBanner(
             "warn",
             "Result unknown / Deletion pending:",
             `${reqMeta.volume_name} (${reqMeta.backup_id}) is unverified in OpenStack Cinder. Do not assume deleted until verified.`,
-            !isDialogOpen()
+            !isDialogOpen(),
+            reqKey
           );
         }
         fetchLiveStatus(true);
@@ -1465,6 +1545,7 @@
         });
 
         if (ownsDialog()) {
+          activeDeleteHardBlocked = false;
           setDeleteBanner("blocked", titleText, friendly);
           if (deleteTitle) deleteTitle.textContent = "Delete Backup Blocked";
           setDialogResultControls(false, false, true);
@@ -1482,7 +1563,8 @@
             "blocked",
             titleText,
             `${reqMeta.volume_name} (${reqMeta.backup_id}): ${friendly}`,
-            !isDialogOpen()
+            !isDialogOpen(),
+            reqKey
           );
         }
         if (resp.status === 409) {

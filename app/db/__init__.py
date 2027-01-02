@@ -1356,11 +1356,25 @@ def get_backup_catalog_detail(task_id):
         )
 
         # Match app/services/backup_deletion.py: any local child task referencing this parent
-        # without a source_backup_id (including failed/cancelled) still blocks manual deletion.
+        # without a confirmed deleted marker (including failed/cancelled tasks with or without
+        # a source_backup_id) still blocks manual deletion.
         idless_child_tasks = []
+        blocking_child_tasks = []
         if item.get("source_backup_id") and item.get("source_cluster_id"):
             parent_norm = canonical_uuid or item["source_backup_id"].strip().lower()
-            idless_rows = conn.execute(
+            confirmed_rows = conn.execute(
+                select(retention_deletions.c.backup_id)
+                .where(
+                    retention_deletions.c.cluster_id == item["source_cluster_id"],
+                    retention_deletions.c.deleted_at.is_not(None),
+                )
+            ).scalars().all()
+            confirmed_norms = {
+                (_canonical_backup_uuid(mid) or (mid or "").strip().lower())
+                for mid in confirmed_rows
+                if mid
+            }
+            all_child_rows = conn.execute(
                 select(
                     tasks.c.id,
                     tasks.c.parent_backup_id,
@@ -1373,22 +1387,37 @@ def get_backup_catalog_detail(task_id):
                     tasks.c.source_cluster_id == item["source_cluster_id"],
                     tasks.c.parent_backup_id.is_not(None),
                     tasks.c.parent_backup_id != "",
-                    or_(
-                        tasks.c.source_backup_id.is_(None),
-                        tasks.c.source_backup_id == "",
-                    ),
                 )
                 .order_by(tasks.c.id.asc())
             ).mappings().all()
-            for crow in idless_rows:
+            for crow in all_child_rows:
                 cp = _canonical_backup_uuid(crow["parent_backup_id"]) or (crow["parent_backup_id"] or "").strip().lower()
-                if cp == parent_norm:
+                if cp != parent_norm:
+                    continue
+                raw_cid = crow["source_backup_id"]
+                child_norm = (
+                    (_canonical_backup_uuid(raw_cid) or raw_cid.strip().lower())
+                    if isinstance(raw_cid, str) and raw_cid.strip()
+                    else ""
+                )
+                if not child_norm:
                     idless_child_tasks.append({
                         "id": crow["id"],
                         "status": crow["status"],
                         "stage": crow["stage"],
                     })
+                elif child_norm not in confirmed_norms and (
+                    crow["status"] not in ("queued", "running", "succeeded")
+                    and not (crow["status"] == "failed" and crow["stage"] == "unverified")
+                ):
+                    blocking_child_tasks.append({
+                        "id": crow["id"],
+                        "backup_id": child_norm,
+                        "status": crow["status"],
+                        "stage": crow["stage"],
+                    })
         item["idless_child_tasks"] = idless_child_tasks
+        item["blocking_child_tasks"] = blocking_child_tasks
 
         is_last_copy = False
         if (

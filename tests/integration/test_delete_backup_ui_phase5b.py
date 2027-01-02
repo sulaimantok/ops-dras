@@ -619,6 +619,11 @@ def test_other_cluster_pending_deletion_and_idless_child_tasks(app, client):
             status="failed", stage="failed", backup_mode="incremental",
             is_incremental=True, parent_backup_id=UUID_PARENT,
         )
+        t_failed_with_id = _create_backup(
+            east, "parent-vol", vol_id="vol-p", backup_id=UUID_CHILD,
+            status="failed", stage="failed", backup_mode="incremental",
+            is_incremental=True, parent_backup_id=UUID_PARENT,
+        )
 
         # Unconfirmed marker on another backup in the same cluster blocks t_elig
         with db.db_cursor() as conn:
@@ -638,14 +643,39 @@ def test_other_cluster_pending_deletion_and_idless_child_tasks(app, client):
             ).values(deleted_at=datetime(2027, 1, 2, 5, 2)))
         assert db.get_backup_catalog_detail(t_elig)["other_cluster_pending_deletion"] is False
 
-        # Idless failed child task is exposed in idless_child_tasks without inflating Phase 5A child_count
+        # Idless and failed-with-ID child tasks are exposed without inflating Phase 5A child_count
         parent_detail = db.get_backup_catalog_detail(t_parent)
         assert parent_detail["child_count"] == 0
         assert parent_detail["idless_child_tasks"] == [{"id": t_idless_fail, "status": "failed", "stage": "failed"}]
+        assert parent_detail["blocking_child_tasks"] == [{
+            "id": t_failed_with_id,
+            "backup_id": UUID_CHILD,
+            "status": "failed",
+            "stage": "failed",
+        }]
+
+        # Marking the failed-with-ID child as confirmed deleted clears it from blocking_child_tasks
+        with db.db_cursor() as conn:
+            conn.execute(retention_deletions.insert().values(
+                cluster_id=east, backup_id=UUID_CHILD, task_id=t_failed_with_id,
+                origin="manual", actor="admin",
+                requested_at=datetime(2027, 1, 2, 5, 3),
+                attempted_at=datetime(2027, 1, 2, 5, 3),
+                deleted_at=datetime(2027, 1, 2, 5, 4),
+            ))
+        assert db.get_backup_catalog_detail(t_parent)["blocking_child_tasks"] == []
+        with db.db_cursor() as conn:
+            conn.execute(retention_deletions.delete().where(retention_deletions.c.task_id == t_failed_with_id))
 
     parent_html = client.get(f"/backups?detail={t_parent}").data.decode()
     meta = _extract_delete_meta(parent_html)
     assert meta["idless_child_tasks"] == [{"id": t_idless_fail, "status": "failed", "stage": "failed"}]
+    assert meta["blocking_child_tasks"] == [{
+        "id": t_failed_with_id,
+        "backup_id": UUID_CHILD,
+        "status": "failed",
+        "stage": "failed",
+    }]
 
 
 def test_backup_catalog_js_delete_safety_behaviors():
@@ -963,13 +993,14 @@ async function pressEscape() {
   await pressEscape();
 
   // Helper to isolate document & element listeners cleanly per scenario
-  function runIsolated(fn) {
+  function runIsolated(fn, opts = {}) {
     const localListeners = {};
     const localForm = makeEl("form", "delete-backup-form");
     const localInput = makeEl("input", "delete-confirm-input");
     const localSubmit = makeEl("button", "delete-confirm-submit");
     const localDialog = makeEl("dialog", "catalog-delete-dialog");
-    const localLiveBar = makeEl("div", "catalog-live-bar", { dataset: { pageIds: "1,2", panelId: "1" } });
+    const localLiveBar = makeEl("div", "catalog-live-bar", { dataset: { pageIds: opts.pageIds !== undefined ? opts.pageIds : "1,2", panelId: opts.panelId !== undefined ? opts.panelId : "1" } });
+    const localRefresh = makeEl("button", "catalog-refresh-btn");
     const localById = {
       ...byId,
       "delete-backup-form": localForm,
@@ -977,21 +1008,29 @@ async function pressEscape() {
       "delete-confirm-submit": localSubmit,
       "catalog-delete-dialog": localDialog,
       "catalog-live-bar": localLiveBar,
+      "catalog-refresh-btn": localRefresh,
     };
     const localDoc = {
       ...doc,
       addEventListener(type, fn) { (localListeners[type] = localListeners[type] || []).push(fn); },
       dispatch(type, ev) { for (const f of localListeners[type] || []) f(ev); },
       getElementById(id) { return localById[id] || null; },
+      importNode(n) { return n; },
     };
+    const localDateNow = opts.nowFn || Date.now;
     const localWin = {
-      setTimeout: () => 1, clearTimeout() {},
+      setTimeout: opts.setTimeoutFn || (() => 1), clearTimeout() {},
       history: { replaceState() {} },
       location: { href: "http://127.0.0.1/backups?detail=1" },
       innerWidth: 1440,
       document: localDoc,
     };
-    const localCtx = { ...ctx, document: localDoc, window: localWin };
+    const localCtx = {
+      ...ctx,
+      document: localDoc,
+      window: localWin,
+      Date: class FakeDate extends Date { static now() { return localDateNow(); } },
+    };
     // Reset visual fixtures
     actionBanner.textContent = ""; actionBanner.hidden = true;
     deleteBanner.textContent = ""; deleteBanner.className = "";
@@ -1002,15 +1041,16 @@ async function pressEscape() {
     detailPanel.dataset.deletionState = "";
     detailPanel.dataset.liveEligible = "1";
     restoreLink = makeEl("a");
+    restoreLink.textContent = "Restore backup";
     restoreLink.remove = function() { restoreLink = null; this.removed = true; };
     switchDetail(metaA);
     vm.runInNewContext(code, localCtx);
     return fn({
       doc: localDoc, form: localForm, input: localInput, submit: localSubmit,
-      dialog: localDialog, liveBar: localLiveBar,
+      dialog: localDialog, liveBar: localLiveBar, refreshBtn: localRefresh,
       open: () => localDoc.dispatch("click", { target: { closest: (s) => (s === "[data-delete-open]" ? openDeleteBtn : null) }, preventDefault() {} }),
       esc: () => localDoc.dispatch("keydown", { key: "Escape", defaultPrevented: false, preventDefault() {} }),
-      refresh: () => refreshBtn.dispatch("click"),
+      refresh: () => localRefresh.dispatch("click"),
     });
   }
 
@@ -1085,28 +1125,175 @@ async function pressEscape() {
     h.esc();
   });
 
-  // Test 5: Blocker #5 — Stale in-flight poll completing after 200 delete must NOT revert A to Available
-  await runIsolated(async (h) => {
+  // Test 5: Blocker #5 + Finding #1 — Genuine stale in-flight poll race, post-200 polling resume,
+  //         and fresh detail reopen keeping Deleted manually (never reverting to stale lastPayload)
+  {
     const stalePoll = deferred();
     let pollIdx = 0;
+    const pollUrls = [];
     fetchImpl = (url) => {
       if (url.includes("/delete")) return Promise.resolve(mkResp(200, { status: "deleted", reason: "verified_absent" }));
-      pollIdx++;
-      if (pollIdx === 1) return stalePoll.promise;
-      return Promise.resolve(mkResp(200, { statuses: {}, total_clusters: 0, responded_clusters: 0, cluster_errors: [] }));
+      if (url.includes("/api/backups/live-status")) {
+        pollIdx++;
+        pollUrls.push(url);
+        if (pollIdx === 1) return stalePoll.promise;
+        return Promise.resolve(mkResp(200, {
+          statuses: {
+            "1": { task_id: 1, live_status: "deleted", live_label: "Deleted manually", deletion_status: "deleted", deletion_origin: "manual" },
+            "2": { task_id: 2, live_status: "available", live_label: "Available", deletion_status: null, deletion_origin: null, size_gib: 32 },
+          },
+          total_clusters: 1, responded_clusters: 1, cluster_errors: [],
+        }));
+      }
+      // Detail HTML reload returns fresh server HTML stub
+      return Promise.resolve({
+        status: 200, ok: true, redirected: false,
+        headers: { get: () => "text/html" },
+        text: async () => "<div>detail</div>",
+      });
     };
-    await flush();
-    h.open();
-    h.input.value = UUID_A; h.input.dispatch("input");
-    h.form.dispatch("submit");
-    await flush(); await flush();
-    assert.ok(statusSlotA.textContent.includes("Deleted manually"));
-    // Resolve stale poll started BEFORE delete with Available
-    stalePoll.resolve(mkResp(200, { statuses: { "1": { task_id: 1, live_status: "available", live_label: "Available", deletion_status: null, deletion_origin: null, size_gib: 64 } }, total_clusters: 1, responded_clusters: 1, cluster_errors: [] }));
-    await flush(); await flush();
-    assert.ok(statusSlotA.textContent.includes("Deleted manually"), "stale poll must NOT revert A to Available");
-    h.esc();
-  });
+    await runIsolated(async (h) => {
+      // Initial poll MUST already be in flight before delete submits
+      assert.strictEqual(pollIdx, 1, "initial poll must be started before delete");
+      assert.strictEqual(h.refreshBtn.textContent, "Checking…", "initial poll sets Checking...");
+      h.open();
+      h.input.value = UUID_A; h.input.dispatch("input");
+      h.form.dispatch("submit");
+      await flush(); await flush();
+      assert.ok(statusSlotA.textContent.includes("Deleted manually"));
+      // Post-200 delete MUST trigger follow-up live poll for remaining ID 2 and reset Checking...
+      assert.ok(pollIdx >= 2, "200 delete must resume polling for remaining backups");
+      assert.ok(pollUrls[pollUrls.length - 1].includes("ids=2"), "follow-up poll must include remaining backup 2");
+      assert.strictEqual(h.refreshBtn.textContent, "Refresh status", "refresh button must reset from Checking...");
+      // Resolve stale poll started BEFORE delete with Available -> must NOT revert A
+      stalePoll.resolve(mkResp(200, {
+        statuses: { "1": { task_id: 1, live_status: "available", live_label: "Available", deletion_status: null, deletion_origin: null, size_gib: 64 } },
+        total_clusters: 1, responded_clusters: 1, cluster_errors: [],
+      }));
+      await flush(); await flush();
+      assert.ok(statusSlotA.textContent.includes("Deleted manually"), "stale poll must NOT revert A to Available");
+      assert.strictEqual(restoreLink, null, "deleted backup must not regain Restore link");
+      // Reopen detail via AJAX loadDetail with stale HTML stub (Recorded (DB), liveEligible="1")
+      // -> must issue a fresh live status check (not stamp stale Available) and keep Deleted manually
+      const pollsBeforeReopen = pollIdx;
+      detailLiveSlot.textContent = "Recorded (DB)";
+      detailPanel.dataset.liveEligible = "1";
+      const linkA = makeEl("a", "", { dataset: { detailLink: "1" }, href: "/backups?detail=1" });
+      h.doc.dispatch("click", { target: { closest: (s) => (s === "a[data-detail-link]" ? linkA : null) }, preventDefault() {} });
+      await flush(); await flush(); await flush(); await flush(); await flush();
+      assert.ok(pollIdx > pollsBeforeReopen, "reopening detail must trigger a fresh live status check");
+      assert.ok(detailLiveSlot.textContent.includes("Deleted manually"), "reopened detail must keep Deleted manually");
+      assert.strictEqual(restoreLink, null, "reopened detail must not show Restore link");
+      h.esc();
+    });
+  }
+
+  // Test 5b: Single-row 200 delete resets Checking... cleanly when zero live IDs remain
+  {
+    const singlePoll = deferred();
+    fetchImpl = (url) => {
+      if (url.includes("/delete")) return Promise.resolve(mkResp(200, { status: "deleted", reason: "verified_absent" }));
+      return singlePoll.promise;
+    };
+    await runIsolated(async (h) => {
+      assert.strictEqual(h.refreshBtn.textContent, "Checking…");
+      h.open();
+      h.input.value = UUID_A; h.input.dispatch("input");
+      h.form.dispatch("submit");
+      await flush(); await flush();
+      assert.strictEqual(h.refreshBtn.textContent, "Refresh status", "single-row 200 delete must clear Checking...");
+      assert.strictEqual(h.refreshBtn.disabled, true, "refresh button disabled when zero live IDs remain");
+      h.esc();
+    }, { pageIds: "1", panelId: "1" });
+  }
+
+  // Test 8: Findings #3, #4, #5, #6 —
+  //  - #3: B's 200 banner does NOT overwrite A's active Result unknown warning
+  //  - #4: reopening in-flight A then receiving 409 resets activeDeleteHardBlocked = false
+  //  - #5: blocking_child_tasks blocks modal guard checklist
+  //  - #6: network Result unknown held for 30s despite immediate available poll, clears after 30s
+  {
+    let fakeNow = 1000000;
+    const d409 = deferred();
+    const dB200 = deferred();
+    let pollResp = { statuses: { "1": { task_id: 1, live_status: "available", live_label: "Available", deletion_status: null, deletion_origin: null, size_gib: 64 } }, total_clusters: 1, responded_clusters: 1, cluster_errors: [] };
+    fetchImpl = (url) => {
+      if (url.includes(UUID_A)) return d409.promise;
+      if (url.includes(UUID_B)) return dB200.promise;
+      return Promise.resolve(mkResp(200, pollResp));
+    };
+    await runIsolated(async (h) => {
+      await flush();
+      // #4: Submit A, Escape, reopen A while in flight, resolve A with 409 -> retyping UUID enables submit
+      h.open();
+      h.input.value = UUID_A; h.input.dispatch("input");
+      h.form.dispatch("submit");
+      await flush();
+      h.esc();
+      h.open();
+      assert.strictEqual(deleteTitle.textContent, "Deletion Already in Progress");
+      d409.resolve(mkResp(409, { status: "blocked", reason: "cluster_busy" }));
+      await flush(); await flush();
+      assert.strictEqual(deleteTitle.textContent, "Delete Backup Blocked");
+      h.input.value = UUID_A; h.input.dispatch("input");
+      assert.strictEqual(h.submit.disabled, false, "409 after reopening in-flight A must reset hard-block flag");
+      h.esc();
+
+      // #3 & #6: Trigger network error for A (uncertain warning), confirm immediate available poll holds it for 30s,
+      //          then B resolves 200 -> A's uncertain warning MUST remain visible in actionBanner!
+      fetchImpl = (url) => {
+        if (url.includes(UUID_A)) return Promise.reject(new Error("ECONNRESET"));
+        if (url.includes(UUID_B)) return dB200.promise;
+        return Promise.resolve(mkResp(200, pollResp));
+      };
+      h.open();
+      h.input.value = UUID_A; h.input.dispatch("input");
+      h.form.dispatch("submit");
+      await flush(); await flush();
+      h.esc();
+      assert.ok(actionBanner.textContent.includes(UUID_A) && actionBanner.textContent.includes("Result unknown"));
+
+      // Immediate available poll at t+1s MUST keep Result unknown warning in clientOutcomeMap
+      fakeNow += 1000;
+      h.refresh();
+      await flush(); await flush();
+      h.open();
+      assert.strictEqual(deleteTitle.textContent, "Deletion Result Unknown", "must hold Result unknown for 30s on available poll");
+      h.esc();
+
+      // B resolves 200 -> A's uncertain warning banner stays visible alongside B
+      switchDetail(metaB);
+      h.open();
+      h.input.value = UUID_B; h.input.dispatch("input");
+      h.form.dispatch("submit");
+      dB200.resolve(mkResp(200, { status: "deleted", reason: "verified_absent" }));
+      await flush(); await flush();
+      assert.ok(actionBanner.textContent.includes(UUID_A) && actionBanner.textContent.includes("Result unknown"), "B banner must NOT overwrite A uncertain warning");
+      assert.ok(actionBanner.textContent.includes(UUID_B) && actionBanner.textContent.includes("Deleted manually"), "B result must also appear in banner");
+      assert.ok(actionBanner.className.includes("is-warn"), "banner stays amber while an uncertain warning is active");
+      h.esc();
+
+      // After 30s hold elapses, available poll clears Result unknown outcome
+      switchDetail(metaA);
+      fakeNow += 31000;
+      h.refresh();
+      await flush(); await flush();
+      h.open();
+      assert.strictEqual(deleteTitle.textContent, "Delete Backup in OpenStack Cinder", "after 30s hold, available poll clears Result unknown");
+      h.esc();
+
+      // #5: blocking_child_tasks blocks the modal checklist
+      switchDetail({
+        ...metaA,
+        task_id: 99,
+        blocking_child_tasks: [{ id: 77, backup_id: "33333333-3333-4333-8333-333333333333", status: "failed", stage: "failed" }],
+      });
+      h.open();
+      assert.strictEqual(deleteTitle.textContent, "Delete Backup Blocked", "non-deleted failed child with backup_id must block parent");
+      assert.ok(deleteGuardList.textContent.includes("33333333-3333-4333-8333-333333333333"));
+      h.esc();
+    }, { nowFn: () => fakeNow });
+  }
 
   // Test 6b: 202 never treated as success & withdrawal restores Restore link
   await runIsolated(async (h) => {
