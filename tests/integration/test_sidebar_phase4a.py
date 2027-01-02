@@ -41,7 +41,7 @@ def test_sidebar_collapse_toggle_and_per_user_storage_key(app, client):
     assert 'role="tooltip" hidden' in html
 
     # Footer initials avatar + accessible logout trigger.
-    assert '<span class="sidebar-avatar" aria-hidden="true">AD</span>' in html
+    assert '<span class="sidebar-avatar avatar-tone-cobalt" aria-hidden="true">AD</span>' in html
     assert 'data-tooltip="admin · Admin"' in html
     assert 'class="sidebar-logout" href="/logout" aria-label="Log out" data-tooltip="Log out"' in html
     assert '<span class="sidebar-logout-label">Log out</span>' in html
@@ -53,7 +53,7 @@ def test_sidebar_collapse_toggle_and_per_user_storage_key(app, client):
     assert f'data-sidebar-user="{op_id}"' in op_html
     assert f'"opsdras.prefs.v1.{op_id}.sidebar_collapsed"' in op_html
     assert f'"opsdras.prefs.v1.{admin_user["id"]}.sidebar_collapsed"' not in op_html
-    assert '<span class="sidebar-avatar" aria-hidden="true">OP</span>' in op_html
+    assert '<span class="sidebar-avatar avatar-tone-cobalt" aria-hidden="true">OP</span>' in op_html
     assert 'data-tooltip="op_sidebar · Operator"' in op_html
 
 

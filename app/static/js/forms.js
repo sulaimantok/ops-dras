@@ -132,6 +132,10 @@ document.addEventListener("submit", (event) => {
 
   document.addEventListener("keydown", (event) => {
     if (!mobileQuery.matches || !isOpen()) return;
+    const acctMenu = document.getElementById("account-menu");
+    if (event.key === "Escape" && acctMenu && !acctMenu.hidden) {
+      return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       setOpen(false, true);
@@ -165,35 +169,61 @@ document.addEventListener("submit", (event) => {
   }
 })();
 
-// Desktop collapsible sidebar rail (248px <-> 72px) with per-user localStorage
-// persistence, floating fixed-position tooltips, and mobile drawer coexistence.
+// Desktop collapsible sidebar rail (248px <-> 72px) with per-user localStorage +
+// DB preference sync, in-memory fallback when storage is blocked, hoverable
+// WCAG 1.4.13 tooltips, and mobile drawer coexistence.
 (function () {
   const sidebar = document.getElementById("sidebar-nav");
   const collapseBtn = document.getElementById("sidebar-collapse-btn");
   const tooltip = document.getElementById("rail-tooltip");
-  const sidebarUser = sidebar ? sidebar.querySelector(".sidebar-user") : null;
   if (!sidebar || !collapseBtn) return;
 
   const desktopQuery = window.matchMedia("(min-width: 1080px)");
   const userId = (sidebar.dataset.sidebarUser || "").trim();
+  const dbDefault = sidebar.dataset.sidebarDefault === "1";
   const storageKey = userId ? `opsdras.prefs.v1.${userId}.sidebar_collapsed` : null;
   let activeTooltipEl = null;
+  let hideTimer = null;
+  let storageReadable = true;
+  let inMemoryCollapsed = dbDefault;
 
   function loadCollapsed() {
-    if (!storageKey) return false;
+    if (!storageKey) return inMemoryCollapsed;
     try {
-      return window.localStorage.getItem(storageKey) === "1";
+      const stored = window.localStorage.getItem(storageKey);
+      storageReadable = true;
+      if (stored === "1" || stored === "0") {
+        inMemoryCollapsed = stored === "1";
+        return inMemoryCollapsed;
+      }
+      return inMemoryCollapsed;
     } catch (_err) {
-      return false;
+      storageReadable = false;
+      return inMemoryCollapsed;
     }
   }
 
   function saveCollapsed(value) {
-    if (!storageKey) return;
-    try {
-      window.localStorage.setItem(storageKey, value ? "1" : "0");
-    } catch (_err) {
-      // Ignore storage quota/privacy mode failures; state still toggles in memory.
+    inMemoryCollapsed = value;
+    if (storageKey) {
+      try {
+        window.localStorage.setItem(storageKey, value ? "1" : "0");
+        storageReadable = true;
+      } catch (_err) {
+        storageReadable = false;
+      }
+    }
+    const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+    if (userId && csrfMeta && csrfMeta.content && typeof window.fetch === "function") {
+      window.fetch("/account/preferences", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrfMeta.content,
+        },
+        credentials: "same-origin",
+        body: JSON.stringify({ sidebar_collapsed: Boolean(value) }),
+      }).catch(() => {});
     }
   }
 
@@ -201,9 +231,19 @@ document.addEventListener("submit", (event) => {
     return document.documentElement.classList.contains("sidebar-collapsed");
   }
 
+  function cancelHideTooltip() {
+    if (hideTimer !== null) {
+      window.clearTimeout(hideTimer);
+      hideTimer = null;
+    }
+  }
+
   function hideTooltip() {
+    cancelHideTooltip();
     if (activeTooltipEl) {
-      activeTooltipEl.removeAttribute("aria-describedby");
+      if (activeTooltipEl.getAttribute("aria-describedby") === "rail-tooltip") {
+        activeTooltipEl.removeAttribute("aria-describedby");
+      }
       activeTooltipEl = null;
     }
     if (tooltip) {
@@ -212,19 +252,17 @@ document.addEventListener("submit", (event) => {
     }
   }
 
+  function scheduleHideTooltip() {
+    cancelHideTooltip();
+    hideTimer = window.setTimeout(hideTooltip, 160);
+  }
+
   function syncCollapseUi() {
     const collapsed = isCollapsed();
     const label = collapsed ? "Expand sidebar" : "Collapse sidebar";
     collapseBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
     collapseBtn.setAttribute("aria-label", label);
     collapseBtn.setAttribute("data-tooltip", label);
-    if (sidebarUser) {
-      if (desktopQuery.matches && collapsed) {
-        sidebarUser.setAttribute("tabindex", "0");
-      } else {
-        sidebarUser.removeAttribute("tabindex");
-      }
-    }
     if (!desktopQuery.matches || !collapsed) {
       hideTooltip();
     }
@@ -232,17 +270,21 @@ document.addEventListener("submit", (event) => {
 
   function showTooltip(el) {
     if (!tooltip || !desktopQuery.matches || !isCollapsed()) return;
+    const acctMenu = document.getElementById("account-menu");
+    if (acctMenu && !acctMenu.hidden) return;
     const baseText = el.getAttribute("data-tooltip");
     if (!baseText) return;
 
+    cancelHideTooltip();
     tooltip.replaceChildren();
     const badgeEl = el.querySelector(".nav-count");
     let count = 0;
     if (badgeEl) {
-      const raw =
+      const raw = badgeEl.dataset.count || (
         badgeEl.firstChild && badgeEl.firstChild.nodeValue
           ? badgeEl.firstChild.nodeValue.trim()
-          : badgeEl.textContent.trim();
+          : badgeEl.textContent.trim()
+      );
       const parsed = Number.parseInt(raw, 10);
       if (!Number.isNaN(parsed) && parsed > 0) count = parsed;
     }
@@ -260,19 +302,25 @@ document.addEventListener("submit", (event) => {
 
     const rect = el.getBoundingClientRect();
     const sidebarRect = sidebar.getBoundingClientRect();
-    const left = Math.round(Math.max(rect.right + 10, sidebarRect.right + 8));
+    const left = Math.round(Math.max(rect.right + 6, sidebarRect.right + 4));
     const centerY = rect.top + rect.height / 2;
-    const clampedTop = Math.round(Math.max(20, Math.min(window.innerHeight - 20, centerY)));
+    const clampedTop = Math.round(Math.max(24, Math.min(window.innerHeight - 24, centerY)));
 
     tooltip.style.left = `${left}px`;
     tooltip.style.top = `${clampedTop}px`;
     tooltip.hidden = false;
 
     if (activeTooltipEl && activeTooltipEl !== el) {
-      activeTooltipEl.removeAttribute("aria-describedby");
+      if (activeTooltipEl.getAttribute("aria-describedby") === "rail-tooltip") {
+        activeTooltipEl.removeAttribute("aria-describedby");
+      }
     }
-    activeTooltipEl = el;
-    el.setAttribute("aria-describedby", "rail-tooltip");
+    if (activeTooltipEl !== el) {
+      activeTooltipEl = el;
+      if (!el.getAttribute("aria-describedby")) {
+        el.setAttribute("aria-describedby", "rail-tooltip");
+      }
+    }
   }
 
   function setCollapsed(collapsed) {
@@ -285,14 +333,19 @@ document.addEventListener("submit", (event) => {
 
   function handleViewportChange() {
     if (desktopQuery.matches) {
-      document.documentElement.classList.toggle("sidebar-collapsed", loadCollapsed());
+      const target = storageReadable ? loadCollapsed() : inMemoryCollapsed;
+      document.documentElement.classList.toggle("sidebar-collapsed", target);
     }
     syncCollapseUi();
   }
 
-  // Sync initial aria state with any pre-paint class set in <head>, then enable transitions.
-  if (desktopQuery.matches && storageKey && !isCollapsed() && loadCollapsed()) {
-    document.documentElement.classList.add("sidebar-collapsed");
+  // Sync initial state with pre-paint class set in <head>, then enable transitions.
+  if (desktopQuery.matches) {
+    const initial = loadCollapsed();
+    inMemoryCollapsed = isCollapsed() || initial;
+    if (inMemoryCollapsed && !isCollapsed()) {
+      document.documentElement.classList.add("sidebar-collapsed");
+    }
   }
   syncCollapseUi();
   window.requestAnimationFrame(() => {
@@ -315,11 +368,19 @@ document.addEventListener("submit", (event) => {
   sidebar.addEventListener("mouseout", (event) => {
     const target = event.target instanceof Element ? event.target.closest("[data-tooltip]") : null;
     if (!target) return;
-    const related = event.relatedTarget instanceof Element ? event.relatedTarget.closest("[data-tooltip]") : null;
-    if (related !== target) {
-      hideTooltip();
+    const related = event.relatedTarget instanceof Element ? event.relatedTarget : null;
+    if (related && (related.closest("[data-tooltip]") === target || (tooltip && tooltip.contains(related)))) {
+      return;
     }
+    scheduleHideTooltip();
   });
+
+  if (tooltip) {
+    tooltip.addEventListener("pointerenter", cancelHideTooltip);
+    tooltip.addEventListener("mouseenter", cancelHideTooltip);
+    tooltip.addEventListener("pointerleave", scheduleHideTooltip);
+    tooltip.addEventListener("mouseleave", scheduleHideTooltip);
+  }
 
   sidebar.addEventListener("focusin", (event) => {
     const target = event.target instanceof Element ? event.target.closest("[data-tooltip]") : null;
@@ -336,7 +397,7 @@ document.addEventListener("submit", (event) => {
   });
 
   sidebar.addEventListener("focusout", () => {
-    hideTooltip();
+    scheduleHideTooltip();
   });
 
   document.addEventListener("keydown", (event) => {
@@ -348,12 +409,153 @@ document.addEventListener("submit", (event) => {
   sidebar.addEventListener("scroll", hideTooltip, { passive: true });
   window.addEventListener("scroll", hideTooltip, { passive: true });
   window.addEventListener("resize", hideTooltip, { passive: true });
+  window.addEventListener("blur", hideTooltip);
 
   if (typeof desktopQuery.addEventListener === "function") {
     desktopQuery.addEventListener("change", handleViewportChange);
   } else if (typeof desktopQuery.addListener === "function") {
     desktopQuery.addListener(handleViewportChange);
   }
+})();
+
+// Shared accessible account dropdown menu controlled by topbar and sidebar triggers.
+(function () {
+  const menu = document.getElementById("account-menu");
+  const topTrigger = document.getElementById("account-trigger");
+  const sideTrigger = document.getElementById("sidebar-account-trigger");
+  const tooltip = document.getElementById("rail-tooltip");
+  const triggers = [topTrigger, sideTrigger].filter(Boolean);
+  if (!menu || triggers.length === 0) return;
+
+  let activeTrigger = null;
+
+  function getMenuItems() {
+    return Array.from(menu.querySelectorAll('[role="menuitem"]'));
+  }
+
+  function positionMenu(trigger) {
+    const rect = trigger.getBoundingClientRect();
+    const menuWidth = Math.min(248, window.innerWidth - 16);
+    menu.style.width = `${menuWidth}px`;
+    menu.style.visibility = "hidden";
+    menu.hidden = false;
+    const menuHeight = menu.offsetHeight;
+    menu.style.visibility = "";
+
+    let left;
+    let top;
+    if (trigger === sideTrigger) {
+      const collapsed = document.documentElement.classList.contains("sidebar-collapsed") && window.innerWidth >= 1080;
+      if (collapsed) {
+        left = Math.min(rect.right + 10, window.innerWidth - menuWidth - 8);
+        top = Math.max(8, Math.min(window.innerHeight - menuHeight - 8, rect.bottom - menuHeight));
+      } else {
+        left = Math.max(8, Math.min(rect.left, window.innerWidth - menuWidth - 8));
+        top = Math.max(8, rect.top - menuHeight - 8);
+      }
+    } else {
+      left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
+      top = Math.min(rect.bottom + 6, Math.max(8, window.innerHeight - menuHeight - 8));
+    }
+
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+  }
+
+  function closeMenu(returnFocus) {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    const prev = activeTrigger;
+    activeTrigger = null;
+    triggers.forEach((btn) => btn.setAttribute("aria-expanded", "false"));
+    if (returnFocus && prev) {
+      prev.focus();
+    }
+  }
+
+  function openMenu(trigger, focusFirst) {
+    if (tooltip) {
+      tooltip.hidden = true;
+      tooltip.replaceChildren();
+    }
+    if (activeTrigger && activeTrigger !== trigger) {
+      activeTrigger.setAttribute("aria-expanded", "false");
+    }
+    activeTrigger = trigger;
+    menu.setAttribute("aria-labelledby", trigger.id);
+    triggers.forEach((btn) => btn.setAttribute("aria-expanded", btn === trigger ? "true" : "false"));
+    positionMenu(trigger);
+    if (focusFirst) {
+      const items = getMenuItems();
+      if (items[0]) items[0].focus();
+    }
+  }
+
+  triggers.forEach((trigger) => {
+    trigger.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!menu.hidden && activeTrigger === trigger) {
+        closeMenu(false);
+      } else {
+        openMenu(trigger, false);
+      }
+    });
+    trigger.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        openMenu(trigger, true);
+        const items = getMenuItems();
+        if (event.key === "ArrowUp" && items.length > 0) {
+          items[items.length - 1].focus();
+        }
+      }
+    });
+  });
+
+  menu.addEventListener("keydown", (event) => {
+    const items = getMenuItems();
+    if (items.length === 0) return;
+    const idx = items.indexOf(document.activeElement);
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeMenu(true);
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      items[(idx + 1) % items.length].focus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      items[(idx - 1 + items.length) % items.length].focus();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      items[0].focus();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      items[items.length - 1].focus();
+    } else if (event.key === "Tab") {
+      closeMenu(false);
+    }
+  });
+
+  document.addEventListener("click", (event) => {
+    if (menu.hidden) return;
+    const target = event.target instanceof Node ? event.target : null;
+    if (target && (menu.contains(target) || triggers.some((btn) => btn.contains(target)))) {
+      return;
+    }
+    closeMenu(false);
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !menu.hidden && !menu.contains(document.activeElement)) {
+      event.preventDefault();
+      closeMenu(true);
+    }
+  });
+
+  window.addEventListener("resize", () => closeMenu(false), { passive: true });
+  window.addEventListener("scroll", () => {
+    if (!menu.hidden && activeTrigger) positionMenu(activeTrigger);
+  }, { passive: true });
 })();
 
 // Restore controls when returning via browser history (bfcache).

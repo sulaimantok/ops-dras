@@ -12,9 +12,11 @@ def token():
 
 
 def protect():
-    """Reject unsafe form requests that do not carry the current token."""
+    """Reject unsafe requests missing a matching form field or X-CSRF-Token header."""
     if request.method in {"GET", "HEAD", "OPTIONS", "TRACE"}:
         return
-    supplied = request.form.get("csrf_token", "")
-    if not hmac.compare_digest(supplied, token()):
+    supplied = request.headers.get("X-CSRF-Token")
+    if not supplied:
+        supplied = request.form.get("csrf_token", "")
+    if not isinstance(supplied, str) or not supplied.isascii() or not hmac.compare_digest(supplied, token()):
         abort(400, "Invalid or missing CSRF token")

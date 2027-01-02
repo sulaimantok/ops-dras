@@ -9,15 +9,28 @@
   document.documentElement.classList.add('js');
   {% if current_user and current_user.id is defined and current_user.id is not none %}
   try {
-    if (window.innerWidth > 1079 && window.localStorage.getItem({{ ('opsdras.prefs.v1.' ~ (current_user.id|int) ~ '.sidebar_collapsed')|tojson }}) === '1') {
+    if (window.innerWidth > 1079) {
+      var __sdKey = {{ ('opsdras.prefs.v1.' ~ (current_user.id|int) ~ '.sidebar_collapsed')|tojson }};
+      var __sdDb = {{ ('1' if (current_user.preferences|default({})).get('sidebar_collapsed') else '0')|tojson }};
+      var __sdVal = window.localStorage.getItem(__sdKey);
+      if (__sdVal === '1' || (__sdVal === null && __sdDb === '1')) {
+        document.documentElement.classList.add('sidebar-collapsed', 'sidebar-init');
+      }
+    }
+  } catch (e) {
+    if (window.innerWidth > 1079 && {{ (true if (current_user.preferences|default({})).get('sidebar_collapsed') else false)|tojson }}) {
       document.documentElement.classList.add('sidebar-collapsed', 'sidebar-init');
     }
-  } catch (e) {}
+  }
   {% endif %}
   </script>
+  {% if current_user and current_user.id is defined and current_user.id is not none %}
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  {% endif %}
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
-<body class="{{ 'has-shell' if current_user else 'auth-page' }}">
+{% set body_density = (current_user.preferences|default({})).get('table_density', 'comfortable') if current_user else 'comfortable' %}
+<body class="{{ 'has-shell' if current_user else 'auth-page' }}"{% if current_user %} data-density="{{ body_density }}"{% endif %}>
   <a href="#main" class="skip-link">Skip to content</a>
   {% set has_shell = current_user is not none %}
   {% if has_shell %}
@@ -38,17 +51,62 @@
     {% set nav_group = 'System' %}{% set nav_label = 'Clusters' %}
   {% elif ep.startswith('admin.') %}
     {% set nav_group = 'System' %}{% set nav_label = 'Administration' %}
+  {% elif ep.startswith('account.') %}
+    {% set nav_group = 'Account' %}{% set nav_label = 'Account Center' %}
   {% else %}
     {% set nav_group = 'Console' %}{% set nav_label = 'ops-dras' %}
   {% endif %}
   {% set role_label = (current_user.role or 'viewer')|title %}
   {% set uname = current_user.username or 'user' %}
-  {% set user_initials = (uname[:2])|upper %}
+  {% set display_label = current_user.display_name|default(none) or uname %}
+  {% set user_initials = current_user.initials|default((uname[:2])|upper) %}
+  {% set user_avatar_tone = current_user.avatar_tone|default('cobalt') %}
   {% set sidebar_uid = (current_user.id|int) if (current_user.id is defined and current_user.id is not none) else '' %}
+  {% set has_user_avatar = current_user.has_avatar|default(false) and sidebar_uid != '' %}
+  {% if has_user_avatar %}
+    {% set av_ts = current_user.avatar_updated_at|default(none) %}
+    {% set user_avatar_url = url_for('account.get_avatar', user_id=sidebar_uid, v=av_ts.timestamp()|int) if av_ts else url_for('account.get_avatar', user_id=sidebar_uid) %}
+  {% else %}
+    {% set user_avatar_url = none %}
+  {% endif %}
+  {% set db_sidebar_collapsed = '1' if (current_user.preferences|default({})).get('sidebar_collapsed') else '0' %}
   <div class="app-shell">
     <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
     <div class="rail-tooltip" id="rail-tooltip" role="tooltip" hidden></div>
-    <aside class="sidebar" id="sidebar-nav" aria-label="Primary navigation" data-sidebar-user="{{ sidebar_uid }}">
+    <div class="account-menu" id="account-menu" role="menu" aria-labelledby="account-trigger" hidden>
+      <div class="account-menu-head">
+        <span class="avatar avatar-md avatar-tone-{{ user_avatar_tone }}" aria-hidden="true">{%- if user_avatar_url %}<img src="{{ user_avatar_url }}" alt="" width="36" height="36">{% else %}{{ user_initials }}{% endif -%}</span>
+        <div class="account-menu-id">
+          <strong>{{ display_label }}</strong>
+          <span class="muted small">@{{ uname }} &middot; {{ role_label }}</span>
+        </div>
+      </div>
+      <div class="account-menu-items">
+        <a class="account-menu-item" role="menuitem" href="{{ url_for('account.index', tab='profile') }}">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>
+          <span>Profile</span>
+        </a>
+        <a class="account-menu-item" role="menuitem" href="{{ url_for('account.index', tab='photo') }}">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h4l2-2h4l2 2h4v12H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+          <span>Photo</span>
+        </a>
+        <a class="account-menu-item" role="menuitem" href="{{ url_for('account.index', tab='password') }}">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+          <span>Change Password</span>
+        </a>
+        <a class="account-menu-item" role="menuitem" href="{{ url_for('account.index', tab='preferences') }}">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 12h4M12 12h8M4 17h12M20 17h0"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="17" r="2"/></svg>
+          <span>Preferences</span>
+        </a>
+      </div>
+      <div class="account-menu-foot">
+        <a class="account-menu-item is-danger" role="menuitem" href="{{ url_for('auth.logout') }}">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>
+          <span>Log out</span>
+        </a>
+      </div>
+    </div>
+    <aside class="sidebar" id="sidebar-nav" aria-label="Primary navigation" data-sidebar-user="{{ sidebar_uid }}" data-sidebar-default="{{ db_sidebar_collapsed }}">
       <div class="sidebar-head">
         <a href="{{ url_for('dashboard.index') }}" class="brand" data-tooltip="ops-dras">
           <svg class="brand-mark" aria-hidden="true" viewBox="0 0 24 24" fill="none">
@@ -121,7 +179,8 @@
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3L2 21H22zM12 9v5M12 17v.2"/></svg>
                 <span class="nav-item-label">Tasks</span>
                 {% if attention_count and attention_count > 0 %}
-                  <span class="nav-count">{{ attention_count }}<span class="sr-only"> task{% if attention_count != 1 %}s{% endif %} needing attention</span></span>
+                  {% set badge_label = '99+' if attention_count > 99 else attention_count %}
+                  <span class="nav-count" data-count="{{ attention_count }}">{{ badge_label }}<span class="sr-only">{% if attention_count > 99 %} ({{ attention_count }} total){% endif %} task{% if attention_count != 1 %}s{% endif %} needing attention</span></span>
                 {% endif %}
               </a>
             </li>
@@ -150,13 +209,13 @@
       </nav>
 
       <div class="sidebar-foot">
-        <div class="sidebar-user" data-tooltip="{{ uname }} · {{ role_label }}" aria-label="{{ uname }}, {{ role_label }}">
-          <span class="sidebar-avatar" aria-hidden="true">{{ user_initials }}</span>
+        <button type="button" class="sidebar-user" id="sidebar-account-trigger" aria-expanded="false" aria-haspopup="menu" aria-controls="account-menu" data-tooltip="{{ display_label }} · {{ role_label }}" aria-label="{{ display_label }}, {{ role_label }}, open account menu">
+          <span class="sidebar-avatar avatar-tone-{{ user_avatar_tone }}" aria-hidden="true">{%- if user_avatar_url %}<img src="{{ user_avatar_url }}" alt="" width="32" height="32">{% else %}{{ user_initials }}{% endif -%}</span>
           <span class="sidebar-user-meta">
-            <strong>{{ uname }}</strong>
+            <strong>{{ display_label }}</strong>
             <span class="sidebar-role">{{ role_label }}</span>
           </span>
-        </div>
+        </button>
         <a class="sidebar-logout" href="{{ url_for('auth.logout') }}" aria-label="Log out" data-tooltip="Log out">
           <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>
           <span class="sidebar-logout-label">Log out</span>
@@ -187,7 +246,14 @@
           </nav>
         </div>
         <div class="topbar-right">
-          <span class="topbar-meta">{{ current_user.username }} &middot; {{ (current_user.role or 'viewer')|title }}</span>
+          <div class="account-menu-wrap">
+            <button type="button" class="account-trigger" id="account-trigger" aria-expanded="false" aria-haspopup="menu" aria-controls="account-menu">
+              <span class="avatar avatar-sm avatar-tone-{{ user_avatar_tone }}" aria-hidden="true">{%- if user_avatar_url %}<img src="{{ user_avatar_url }}" alt="" width="28" height="28">{% else %}{{ user_initials }}{% endif -%}</span>
+              <span class="account-trigger-name">{{ display_label }}</span>
+              <span class="account-role-pill">{{ role_label }}</span>
+              <svg class="ico ico-sm account-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+          </div>
         </div>
       </header>
   {% else %}

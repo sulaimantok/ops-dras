@@ -57,6 +57,7 @@ def create_app(config_object=Config):
     app.context_processor(_template_context)
 
     from app.routes.auth import bp as auth_bp
+    from app.routes.account import bp as account_bp
     from app.routes.volumes import bp as volumes_bp
     from app.routes.backups import bp as backups_bp
     from app.routes.clusters import bp as clusters_bp
@@ -68,6 +69,7 @@ def create_app(config_object=Config):
     from app.routes.topology import bp as topology_bp
 
     app.register_blueprint(auth_bp)
+    app.register_blueprint(account_bp)
     app.register_blueprint(volumes_bp)
     app.register_blueprint(backups_bp)
     app.register_blueprint(clusters_bp)
