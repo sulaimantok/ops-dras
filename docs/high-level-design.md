@@ -4,26 +4,31 @@
 
 Open-source backup, disaster recovery, and workload migration orchestration.
 
-This page separates the `v0.3.0` baseline, the changes released in `v0.4.0`,
-and the planned `v0.5.0` VM recovery target (not yet released). Broader
-migration capabilities are not yet available. See the [roadmap](ROADMAP.md) for
-release scope.
+This page separates the **released `v0.4.0` baseline** (Python 3.12, Flask, Jinja2
+SSR, Gunicorn, SQLAlchemy, Alembic, PostgreSQL 16), the **approved Hybrid target
+architecture** (`v0.5.0` UI/API foundation, pooling, and four findings), and the
+**`v0.6.0` VM recovery and DR drill workflow** (including boot drill timeout).
+Broader migration capabilities and multi-provider support are not yet available.
+See the [roadmap](ROADMAP.md) for release scope and track ordering.
 
-| | Available in `v0.3.0` | Added in `v0.4.0` | Planned for `v0.5.0` |
+| | Available in `v0.3.0` | Released in `v0.4.0` (Flask/Jinja2 actual) | Active targets: `v0.5.0` (Hybrid UI/API) and `v0.6.0` (VM recovery & DR drill) |
 | --- | --- | --- | --- |
-| Navigation & account | Fixed sidebar, login/logout | Collapsible desktop sidebar and Account Center | Same |
-| Backup | Cinder volumes, manual and scheduled (UTC cron, retention) | Cross-cluster Backup Catalog with async live status; manual Delete Backup UI modal and fail-closed backend | Whole boot-from-volume VM recovery |
-| Recovery | One volume at a time, to the same cluster or another one | Same volume restore flows separated from `/tasks` | A whole boot-from-volume VM with its root and data disks, ports, and security groups |
-| Proof of recovery | Cinder reports the restored volume and the backup as available | Same | A boot drill on an isolated network, with recorded durations |
-| Failure reporting | Tasks page plus redacted webhook, Slack, or email alerts | Same | Boot drill pass/fail and timing report |
-| Security & TLS | Permanent private CA mount (`docker-compose.ca.yml`) and Caddy/Nginx HTTPS templates | Same, plus `TRUSTED_PROXIES` rate-limit hardening and HTTP `3xx` redirect rejection on Keystone and Cinder requests | Same |
+| UI & navigation | Fixed sidebar, login/logout | Collapsible desktop sidebar and Account Center (Jinja2 SSR + vanilla JS) | `v0.5.0`: gradual React + TypeScript + Vite static UI (Tailwind CSS, shadcn/ui) served by Flask, no Node runtime container; neutral login and menu consistency |
+| API & control plane | Server-rendered routes and minimal JSON endpoints | Same, plus `/backups` async live status endpoint | `v0.5.0`: Flask REST `/api/v1` with OpenAPI, HTTP connection pooling, and all-cluster parallel inventory |
+| Backup | Cinder volumes, manual and scheduled (UTC cron, retention) | Cross-cluster Backup Catalog with async live status; manual Delete Backup UI modal and fail-closed backend | `v0.6.0`: whole boot-from-volume VM recovery |
+| Recovery | One volume at a time, to the same cluster or another one | Same volume restore flows separated from `/tasks` | `v0.6.0`: a whole boot-from-volume VM with its root and data disks, ports, and security groups |
+| Proof of recovery | Cinder reports the restored volume and the backup as available | Same | `v0.6.0`: an approved boot drill on an isolated network, with boot drill timeout and recorded durations |
+| Failure reporting | Tasks page plus redacted webhook, Slack, or email alerts | Same | `v0.5.0`: explicit `pending` vs `unknown` separation; `v0.6.0`: boot drill pass/fail, timeout, and timing report |
+| Data plane | Cinder moves volume data directly | Same | `ops-dras` orchestrates and validates while keeping Cinder Backup for backup/restore; post-`v0.6.0` replication/migration follows native-first order (provider API, native storage, mature OSS tools; Rust transfer engine optional for measured gaps only) |
+| Security & TLS | Permanent private CA mount (`docker-compose.ca.yml`) and Caddy/Nginx HTTPS templates | Same, plus `TRUSTED_PROXIES` rate-limit hardening and HTTP `3xx` redirect rejection on Keystone and Cinder requests | Same, plus consistent client-IP audit logging, non-root container user, and OpenAPI schema validation |
 
-## Components today
+## Components today (v0.4.0 released baseline)
 
 <img src="diagrams/architecture.svg" alt="Architecture: the operator's browser talks to the web app over HTTP. The web app, worker, and policy worker share PostgreSQL. The web app reads inventory and runs checks against OpenStack, the worker runs backups and restores through Keystone and Cinder, and the policy worker handles UTC schedules, checks retention against Cinder, and sends redacted webhook, Slack, or email failure alerts.">
 
-- The **web app** checks access, reads inventory, and saves tasks and policies.
-- **PostgreSQL** keeps users, encrypted cluster settings, the task queue,
+- The **web app** (Flask, Jinja2 SSR, Gunicorn) checks access, reads inventory,
+  and saves tasks and policies.
+- **PostgreSQL 16** keeps users, encrypted cluster settings, the task queue,
   backup policies, and the audit log.
 - **Worker** runs backup and restore tasks concurrently and saves each stage, so
   an accepted restore goes back to being monitored after a restart.
@@ -38,7 +43,7 @@ release scope.
 
 Restoring to another cluster transfers the backup record, not the data. Both
 Cinder services must use the same or a compatible backup backend. This also
-applies to the planned VM recovery.
+applies to the planned `v0.6.0` VM recovery.
 
 [Operations and Protection](operations.md#backup-and-restore-details) has the
 detailed backup and restore flows.
@@ -53,12 +58,132 @@ results are scoped to the current session. Incident Monitoring keeps the
 verification checklist in the current browser and shows the latest persisted
 task state.
 
+## Target Hybrid architecture (approved direction)
+
+<img src="diagrams/roadmap-architecture.svg" alt="Target Hybrid architecture: solid boxes show the released v0.4.0 baseline (Operator browser, Flask web app, PostgreSQL 16, Worker and Policy Worker, Keystone and Cinder, and failure alerts). Dashed elements show planned Hybrid and OpenStack work: Flask REST v1 with OpenAPI and gradually introduced static React/TypeScript/Vite UI in v0.5.0, PostgreSQL storage for VM DR and task state, Nova plus Neutron for VM recovery in v0.6.0, and an optional post-v0.6.0 Rust transfer engine or guest agent only if native-first options leave a measured gap.">
+
+The owner has approved the **Hybrid architecture** as the target direction, with
+**`v0.5.0`** covering the UI/API foundation, HTTP connection pooling, and four
+findings, and **`v0.6.0`** as the single active target for OpenStack VM Recovery
+and timed DR boot drills (including boot drill timeout). Post-`v0.6.0` version
+numbers and dates are not locked.
+
+- **Frontend (gradual, starting `v0.5.0`):** React, TypeScript, and Vite with
+  Tailwind CSS and shadcn/ui. Static bundles are produced during multi-stage
+  container builds and served by Flask so Docker Compose requires **no Node.js
+  runtime container**. No third-party CDNs are required at runtime, keeping
+  air-gapped and private-CA deployments self-contained.
+- **Control plane & API (Python, starting `v0.5.0`):** Flask REST `/api/v1` with
+  an OpenAPI specification for predictable request/response schemas and typed
+  frontend clients, plus bounded HTTP connection pooling. Python workers handle
+  authentication, audit logging, provider API orchestration, scheduling,
+  retention, and failure notifications.
+- **Database & queue:** PostgreSQL 16 with SQLAlchemy and Alembic migrations.
+  Task queueing stays on PostgreSQL (`pg_try_advisory_lock`,
+  `FOR UPDATE SKIP LOCKED`, and `claim_token` fencing), keeping Docker Compose
+  limited to core services (`postgres`, `ops-dras`, `worker`, `policy-worker`)
+  without Redis or Celery.
+
+### Native-first method selection: orchestration, backup, replication, and optional Rust
+
+**`ops-dras` orchestrates and validates** workflows; it does not replace native
+storage or provider data movers unnecessarily. When choosing a data-movement
+method, follow this order strictly:
+
+1. **Official provider APIs** (for example OpenStack Cinder Backup, Nova, and Neutron APIs).
+2. **Native storage capabilities** (for example Ceph RBD Mirror when both Ceph clusters are compatible, PBS remote sync, or Longhorn snapshots/backups).
+3. **Mature open-source tools** (for example `rbd export-diff`/`import-diff` for planned Ceph migrations).
+4. **Custom Rust + Tokio transfer engine (optional, not required):** considered only for measured requirements that remain unmet by layers 1 through 3.
+
+Keep **backup** and **replication** distinct:
+- **Backup** creates point-in-time, retained recovery points independent of live replica state. `ops-dras` keeps **Cinder Backup** for OpenStack volume backup and restore.
+- **Replication** maintains asynchronous copies closer to live state for cross-site DR or cutover. **RBD Mirror** is a candidate for asynchronous Ceph-to-Ceph replication when both clusters are compatible, and **`export-diff`/`import-diff`** is an option for planned migration cutovers. Neither integration is available in `v0.4.0`.
+
+| Layer | Technology | Role | Status |
+| --- | --- | --- | --- |
+| **Backup & restore (`v0.4.0`)** | OpenStack Cinder Backup API (official API) | Cinder moves volume data directly to/from its backup storage. Cross-cluster restore transfers only metadata records (`export_record -> import_record -> restore`). Data never passes through `ops-dras`. | Released in `v0.4.0` |
+| **Orchestration & validation** | Python 3.12 (Flask REST `/api/v1` + workers) | Authenticates, enforces RBAC/CSRF, records audits, aggregates inventory, evaluates schedules/retention, sends redacted alerts, validates mappings/quotas, and coordinates multi-stage tasks (`backup`, `restore`, `v0.6.0` VM recovery, DR drills). | Released (`v0.4.0`); extended in `v0.5.0` and `v0.6.0` |
+| **Replication & planned migration candidates** | Native storage (RBD Mirror) or mature OSS (`export-diff`/`import-diff`) | Async Ceph-to-Ceph replication (RBD Mirror when compatible) or planned migration delta copy (`export-diff`/`import-diff`), orchestrated and validated by `ops-dras`. | Planned post-`v0.6.0`, **not yet available** |
+| **Custom transfer engine (optional)** | Rust + Tokio (isolated worker) | Considered only for measured cross-site disk movement gaps left unmet by official APIs, native storage, and mature OSS tools. Not required for the core platform. | Optional candidate post-`v0.6.0`, not locked |
+
+A separate optional use of Rust + Tokio is a static in-guest agent binary
+(`ops-dras-agent`) on the post-`v0.6.0` Backup track (planned, not yet
+available). The HTTP control plane and orchestration remain Python.
+
+### Architecture contracts
+
+1. **API and task boundaries:**
+   - Synchronous `/api/v1` endpoints serve inventory reads, validation checks,
+     and configuration changes with bounded timeouts and HTTP connection
+     pooling. All-cluster inventory endpoints fan out in parallel and return
+     per-cluster status so one unreachable cluster does not block the rest.
+   - Mutating and long-running operations (backups, restores, manual deletions,
+     VM recovery, DR drills) persist a task or intent record in PostgreSQL and
+     return immediately with a tracking ID (for example HTTP `202`), leaving
+     execution to background workers.
+2. **Authorization:**
+   - Existing server-side session cookies, RBAC (`admin`, `operator`, `viewer`),
+     CSRF verification (form field or `X-CSRF-Token`, rejecting duplicate
+     headers), and `session_version` revocation remain authoritative across both
+     Jinja routes and `/api/v1`.
+   - Protected JSON endpoints verify authentication (`401`) before checking
+     CSRF. Destructive actions re-verify `session_version` and live database
+     role under a row lock.
+   - Client IP resolution uses `TRUSTED_PROXIES` right-to-left peeling for both
+     rate limiting and audit logs. Provider requests enforce
+     `allow_redirects=False` and reject HTTP `3xx` responses.
+3. **Progress and state clarity:**
+   - Workers persist stage names, UTC timestamps, and resource identifiers in
+     PostgreSQL; UI views poll `/api/v1` (or existing HTML fragments during
+     transition) with visibility pause and session-expiry handling.
+   - UI and API strictly distinguish **`pending`** (queued or actively running,
+     with a live lease or ongoing reconciliation) from **`unknown` /
+     `unverified`** (outcome ambiguous after timeout, redirect, or interruption;
+     requires operator check before retry).
+   - Multi-cluster views report partial failure explicitly per cluster and offer
+     per-cluster retry.
+4. **Retry and idempotency:**
+   - Task creation uses unique `idempotency_key` values to prevent duplicate
+     submissions.
+   - Workers commit write-ahead intent and deterministic tags/markers before
+     mutating provider calls, and persist destination resource IDs after each
+     stage so restarts resume or reconcile without creating duplicates.
+   - Safe read calls may retry transiently within bounded limits; ambiguous
+     mutating calls never auto-retry and transition to `unverified` or remain
+     pending reconciliation.
+   - Worker writes are fenced with `claim_token`. Any future Rust worker using
+     PostgreSQL session advisory locks must enforce deterministic lock release
+     on drop/error and connection-pool hygiene (`after_release` unlock plus at
+     least two connections per active worker if writes use a separate
+     connection).
+5. **Rollback:**
+   - Route and UI changes roll back cleanly by reverting a feature flag or PR
+     while keeping legacy endpoints alive during transition.
+   - Database migrations stay additive and ship with tested Alembic
+     `downgrade()` paths; production upgrades follow `pg_dump` backup and writer
+     stop rules.
+   - Optional new workers (such as a future transfer worker) run behind Docker
+     Compose profiles (`--profile ...`) so disabling them does not disturb core
+     services.
+   - VM recovery and DR drill cleanup deletes only resources tagged as created
+     by that run and reports leftovers without modifying source resources.
+6. **Jinja transition (strangler fig):**
+   - Existing Jinja2 SSR templates and routes remain functional while `/api/v1`
+     and React/TypeScript/Vite static assets roll out page by page.
+   - High-state operational views (inventory across all clusters, backup
+     catalog, VM recovery wizard, DR drill monitor) move first; shared session
+     cookies, CSRF tokens, and navigation consistency (`248px`/`72px` sidebar)
+     keep both UI layers coherent.
+   - Legacy Jinja templates are retired only after functional, authorization,
+     and accessibility parity tests pass. No big-bang UI rewrite is planned.
+
 ## Target workflow
 
-Dashed steps in this overview describe the target from the published baseline.
-The dedicated policy diagram below shows the `v0.3.0` implementation.
+Dashed steps in this overview show planned OpenStack VM recovery and DR drill
+work for `v0.6.0`. Protection schedules, retention, and failure alerts are
+already shipped in `v0.3.0` and `v0.4.0`.
 
-<img src="diagrams/workflow-target.svg" alt="Target workflow. In v0.3.0, a schedule starts volume backups, retention prunes them by age or count, and failures send an alert by webhook, Slack, or email. In v0.5.0, the operator picks a recovery point with root and data disks and maps the flavor, network, port, and security group. ops-dras validates quota, mappings, and backup storage, and stops before creating anything if there is an issue. It then restores the root disk and the data disks, prepares security groups and ports, creates the VM from the root volume, and attaches the data disks. The rebuilt VM is SHUTOFF with no floating IP. A boot drill runs only if the operator approves it and sets a time limit: the VM boots on an isolated network, ops-dras reports the boot result and duration, and then cleans up only the drill resources. Backing up volumes is the only step that works today.">
+<img src="diagrams/workflow-target.svg" alt="Target workflow. Solid boxes in v0.3.0+ (released) show schedules, volume backups, retention, and redacted failure alerts. Dashed boxes show planned v0.6.0 OpenStack VM recovery and boot drill: the operator picks a recovery point with root and data disks, maps flavor, network, port, and security group, validates quota, mappings, and backup storage, restores root and data disks, prepares security groups and ports, creates the VM, and leaves it SHUTOFF with no floating IP. An optional boot drill runs only after operator approval with a time limit (boot drill timeout), reports boot result and duration, and cleans up drill resources only.">
 
 ### Protect (v0.3.0)
 
@@ -96,7 +221,7 @@ The dedicated policy diagram below shows the `v0.3.0` implementation.
   task ID, operation, resource name, and UTC timestamp. An interrupted send can
   be delivered again after its lease expires.
 
-### Manual delete backup (v0.4.0)
+### Manual delete backup (v0.4.0, released)
 
 - Keystone authentication and all Cinder requests enforce
   `allow_redirects=False` and reject HTTP `3xx` redirects so credentials,
@@ -161,7 +286,7 @@ The dedicated policy diagram below shows the `v0.3.0` implementation.
   (`POST /tasks/<task_id>/delete`, with legacy alias
   `POST /backups/<task_id>/delete`) remains a local database operation.
 
-### Rebuild the VM (v0.5.0, not yet released)
+### Rebuild the VM (v0.6.0, active target, not yet released)
 
 1. **Pick** a recovery point that covers the root disk and every data disk. Each
    disk shows its backup time, because the disks may not be from the same moment.
@@ -184,21 +309,23 @@ ops-dras saves each destination resource ID. After a restart it continues with
 the same resources. If it cannot tell whether a request succeeded, it stops and
 asks the operator to check instead of creating a second VM.
 
-### Boot drill (v0.5.0, not yet released)
+### Boot drill (v0.6.0, active target, not yet released)
 
 - A drill is separate from recovery and needs its own approval.
 - The VM boots only on an isolated network. Production traffic does not change.
-- The operator sets a time limit. When it is reached, the VM is stopped and the
-  report says the drill did not finish.
+- The operator sets a **boot drill timeout**. When it is reached, the VM is
+  stopped (`os-stop` to `SHUTOFF`) and the report says the drill did not finish.
 - The report lists the time to rebuild the VM and the time to boot separately. A
   service check that was not run is shown as not tested.
 - Cleanup removes only resources created by the drill and lists anything left
   behind.
 
-## Outside the v0.5.0 scope
+## Outside the v0.6.0 scope
 
 Ephemeral disks, moving floating IPs, switching production traffic, and automatic
 failover are not included. Backups of attached volumes do not pause applications.
 
-See [Post-v0.5.0 public roadmap](ROADMAP.md#post-v050-public-roadmap) for
-planned tracks beyond `v0.5.0`.
+See [Two Parallel Post-v0.6.0 Tracks](ROADMAP.md#two-parallel-post-v060-tracks-proposed-not-locked)
+for planned platform order (OpenStack, Proxmox VE & PBS, Linux Agent,
+Harvester HCI, Apache CloudStack; excluding VMware) and the separate migration
+track.
