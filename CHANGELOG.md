@@ -5,6 +5,24 @@ All notable changes to ops-dras will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.4.0](https://github.com/sulaimantok/ops-dras/compare/v0.3.0...v0.4.0) (2027-01-02)
+
+
+### Features
+
+* add Account Center, avatar upload, session_version invalidation, and sidebar polish ([#34](https://github.com/sulaimantok/ops-dras/issues/34)) ([7946f9d](https://github.com/sulaimantok/ops-dras/commit/7946f9dc0648ee3bc8834dd63eca37018fdb86d1))
+* add collapsible desktop sidebar with tooltips and per-user preference ([#32](https://github.com/sulaimantok/ops-dras/issues/32)) ([9d25851](https://github.com/sulaimantok/ops-dras/commit/9d25851b652b9bf4c1046e4a6725b0c99a8cb649))
+* add cross-cluster backup catalog, /tasks split, and async live status ([#35](https://github.com/sulaimantok/ops-dras/issues/35)) ([3658356](https://github.com/sulaimantok/ops-dras/commit/3658356f97f6d51fb0c1ee035f542143bc53bd3e))
+* add fail-closed manual backup deletion backend (Phase 5B) ([#37](https://github.com/sulaimantok/ops-dras/issues/37)) ([db161f1](https://github.com/sulaimantok/ops-dras/commit/db161f1d9404cfff80c6a25e5c4b9fc6e6e16fea))
+* add manual Delete Backup modal and resolve PR [#35](https://github.com/sulaimantok/ops-dras/issues/35) follow-ups ([#38](https://github.com/sulaimantok/ops-dras/issues/38)) ([3c92c5a](https://github.com/sulaimantok/ops-dras/commit/3c92c5ad1b8f2187eb96beb6461fb56137581314))
+
+
+### Bug Fixes
+
+* **ops:** fail backup_postgres.sh on pg_dump failure before pruning ([#41](https://github.com/sulaimantok/ops-dras/issues/41)) ([50539e9](https://github.com/sulaimantok/ops-dras/commit/50539e9ad006bd24575f2c9dc15383e010908ff9))
+* **security:** reject HTTP 3xx redirects on Keystone and Cinder requests ([#39](https://github.com/sulaimantok/ops-dras/issues/39)) ([e55b943](https://github.com/sulaimantok/ops-dras/commit/e55b943f2e741f52ff25eda21e609ad5163cad2c))
+* **security:** validate X-Forwarded-For via TRUSTED_PROXIES for login and account rate limits ([#36](https://github.com/sulaimantok/ops-dras/issues/36)) ([162a44b](https://github.com/sulaimantok/ops-dras/commit/162a44b90eb154059f62bcae2624bf327644273a))
+
 ## [0.3.0](https://github.com/sulaimantok/ops-dras/compare/v0.2.4...v0.3.0) (2027-01-01)
 
 
