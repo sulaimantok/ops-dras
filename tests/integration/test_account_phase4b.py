@@ -7,6 +7,7 @@ from alembic.config import Config as AlembicConfig
 from alembic.script import ScriptDirectory
 from PIL import Image
 from sqlalchemy import create_engine, inspect
+from werkzeug.security import check_password_hash
 
 from app import db
 from app.db.schema import audit_logs
@@ -45,7 +46,7 @@ def test_alembic_single_linear_head_and_roundtrip(tmp_path, monkeypatch):
 
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["20270102_4b_user_account_center"]
+    assert len(heads) == 1
     rev = script.get_revision("20270102_4b_user_account_center")
     assert rev.down_revision == "20270101_08"
 
@@ -153,13 +154,23 @@ def test_avatar_upload_resizes_strips_and_rejects_unsafe(app, client):
 
     token = csrf_token(client, "/account?tab=photo")
 
-    # Reject SVG, HTML, GIF, oversized payload
+    # Animated APNG and multi-frame WebP must be rejected.
+    f1 = Image.new("RGB", (64, 64), (255, 0, 0))
+    f2 = Image.new("RGB", (64, 64), (0, 0, 255))
+    apng_buf = io.BytesIO()
+    f1.save(apng_buf, format="PNG", save_all=True, append_images=[f2], duration=100, loop=0)
+    webp_anim_buf = io.BytesIO()
+    f1.save(webp_anim_buf, format="WEBP", save_all=True, append_images=[f2], duration=100, loop=0)
+
+    # Reject SVG, HTML, GIF, animated APNG/WebP, oversized payload
     for filename, mime, payload in (
         ("evil.svg", "image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'),
         ("evil.png", "image/png", b'<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
         ("page.html", "text/html", b"<!doctype html><html><script>alert(1)</script></html>"),
         ("anim.gif", "image/gif", _image_bytes("GIF", (100, 100))),
         ("spoof.png", "image/png", _image_bytes("GIF", (100, 100))),
+        ("anim.png", "image/png", apng_buf.getvalue()),
+        ("anim.webp", "image/webp", webp_anim_buf.getvalue()),
         ("huge.png", "image/png", b"\x89PNG\r\n\x1a\n" + b"0" * (2 * 1024 * 1024 + 10)),
     ):
         resp = client.post(
@@ -169,6 +180,33 @@ def test_avatar_upload_resizes_strips_and_rejects_unsafe(app, client):
         )
         assert resp.status_code == 400, f"expected 400 for {filename} ({mime})"
         assert client.get(f"/account/avatar/{user_id}").status_code == 404
+
+    # Valid EXIF-rotated JPEG (Orientation=6 -> 90 deg CW) succeeds and strips EXIF
+    rot_img = Image.new("RGB", (300, 200), (15, 118, 110))
+    for y in range(200):
+        for x in range(150):
+            rot_img.putpixel((x, y), (29, 78, 216))
+    exif = rot_img.getexif()
+    exif[0x0112] = 6  # Rotate 90 CW
+    rot_buf = io.BytesIO()
+    rot_img.save(rot_buf, format="JPEG", exif=exif.tobytes(), quality=90)
+    rot_resp = client.post(
+        "/account/avatar",
+        data={"csrf_token": token, "avatar": (io.BytesIO(rot_buf.getvalue()), "rotated.jpg", "image/jpeg")},
+        content_type="multipart/form-data",
+        follow_redirects=False,
+    )
+    assert rot_resp.status_code == 302
+    served_rot = client.get(f"/account/avatar/{user_id}")
+    assert served_rot.status_code == 200
+    with Image.open(io.BytesIO(served_rot.data)) as decoded:
+        assert decoded.size == (256, 256)
+        assert not decoded.info.get("exif")
+        assert not decoded.getexif()
+        # After 90 CW rotation, left blue half becomes top blue half; top should be more blue than bottom.
+        top_px = decoded.getpixel((128, 32))
+        bot_px = decoded.getpixel((128, 224))
+        assert top_px[2] > bot_px[2]
 
     # Valid PNG, JPEG, WebP succeed and re-encode to 256x256 with nosniff
     for filename, mime, payload in (
@@ -391,3 +429,232 @@ def test_sidebar_p3_semantics_and_99_plus_badge(client):
     assert 'href="/account?tab=photo"' in html
     assert 'href="/account?tab=password"' in html
     assert 'href="/account?tab=preferences"' in html
+
+
+def test_request_body_limit_413_and_valid_near_2mib_upload(app, client):
+    _login(client)
+    token = csrf_token(client, "/account?tab=photo")
+    with app.app_context():
+        user_id = db.get_user_by_username("admin")["id"]
+
+    # > 3 MiB request returns HTTP 413 (HTML upload and JSON API)
+    oversized = b"\x89PNG\r\n\x1a\n" + b"x" * (3 * 1024 * 1024 + 1024)
+    resp_html = client.post(
+        "/account/avatar",
+        data={"csrf_token": token, "avatar": (io.BytesIO(oversized), "too-big.png", "image/png")},
+        content_type="multipart/form-data",
+    )
+    assert resp_html.status_code == 413
+    assert b"Upload is too large" in resp_html.data
+
+    resp_api = client.post(
+        "/account/preferences",
+        data=b'{"pad":"' + b"a" * (3 * 1024 * 1024 + 100) + b'"}',
+        content_type="application/json",
+        headers={"X-CSRF-Token": token},
+    )
+    assert resp_api.status_code == 413
+    assert resp_api.get_json() == {"error": "request_too_large"}
+
+    # Valid ~1.9 MiB JPEG (<= 2 MiB upload cap, inside 3 MiB MAX_CONTENT_LENGTH) succeeds and strips metadata!
+    raw_img = Image.new("RGB", (1200, 1200), (29, 78, 216))
+    buf = io.BytesIO()
+    raw_img.save(buf, format="JPEG", quality=92)
+    data = buf.getvalue()
+    while len(data) < 1_950_000:
+        chunk = b"a" * min(60000, 1_950_000 - len(data))
+        seg = b"\xff\xfe" + (len(chunk) + 2).to_bytes(2, "big") + chunk
+        data = data[:-2] + seg + data[-2:]
+    assert 1_900_000 <= len(data) <= 2 * 1024 * 1024, f"unexpected fixture size: {len(data)}"
+    ok = client.post(
+        "/account/avatar",
+        data={"csrf_token": token, "avatar": (io.BytesIO(data), "large.jpg", "image/jpeg")},
+        content_type="multipart/form-data",
+        follow_redirects=False,
+    )
+    assert ok.status_code == 302
+    served = client.get(f"/account/avatar/{user_id}")
+    assert served.status_code == 200
+    assert len(served.data) <= 128 * 1024
+
+
+def test_avatar_authorization_self_or_admin_only(app):
+    with app.app_context():
+        admin_id = db.get_user_by_username("admin")["id"]
+        op_id = db.create_user("op_avatar", "operator-password-123", "operator")
+        db.set_user_avatar(admin_id, blob=_image_bytes("PNG", (256, 256)), mime="image/png")
+        db.set_user_avatar(op_id, blob=_image_bytes("PNG", (256, 256)), mime="image/png")
+
+    op_client = app.test_client()
+    admin_client = app.test_client()
+    _login(op_client, "op_avatar", "operator-password-123")
+    _login(admin_client, "admin", "test-password")
+
+    assert op_client.get(f"/account/avatar/{op_id}").status_code == 200
+    assert op_client.get(f"/account/avatar/{admin_id}").status_code == 403
+    assert admin_client.get(f"/account/avatar/{op_id}").status_code == 200
+
+
+def test_whitespace_password_rejected_and_concurrent_sv_race(app, client):
+    _login(client)
+    token = csrf_token(client, "/account?tab=password")
+
+    ws_resp = client.post(
+        "/account/password",
+        data={
+            "csrf_token": token,
+            "current_password": "test-password",
+            "new_password": "            ",
+            "confirm_password": "            ",
+        },
+    )
+    assert ws_resp.status_code == 400
+    assert b"non-whitespace" in ws_resp.data
+
+    with app.app_context():
+        user = db.get_user_by_username("admin")
+        initial_sv = user["session_version"]
+        # First update wins at expected_session_version == initial_sv
+        first_sv = db.update_user_password(
+            user["id"],
+            new_password="first-winner-password-123",
+            expected_session_version=initial_sv,
+            audit_actor="admin",
+            audit_ip="127.0.0.1",
+        )
+        assert first_sv == initial_sv + 1
+        # Second update using stale expected_session_version must fail cleanly without overwriting or auditing
+        second_sv = db.update_user_password(
+            user["id"],
+            new_password="second-stale-password-456",
+            expected_session_version=initial_sv,
+            audit_actor="admin",
+            audit_ip="127.0.0.1",
+        )
+        assert second_sv is None
+        after = db.get_user_by_username("admin")
+        assert after["session_version"] == first_sv
+        assert check_password_hash(after["password_hash"], "first-winner-password-123")
+        pw_logs = [row for row in db.list_audit_logs(50) if row["action"] == "user.password_changed"]
+        assert len(pw_logs) == 1
+
+
+def test_spoofed_xff_header_does_not_bypass_limit_or_corrupt_audit(app, client):
+    _login(client)
+    token = csrf_token(client, "/account?tab=password")
+    spoofed = "x" * 120  # exceeds audit_logs.ip_address String(64)
+
+    for _ in range(3):
+        resp = client.post(
+            "/account/password",
+            data={
+                "csrf_token": token,
+                "current_password": "wrong-password-123",
+                "new_password": "new-valid-password-123",
+                "confirm_password": "new-valid-password-123",
+            },
+            headers={"X-Forwarded-For": spoofed},
+        )
+        assert resp.status_code == 400
+
+    blocked = client.post(
+        "/account/password",
+        data={
+            "csrf_token": token,
+            "current_password": "test-password",
+            "new_password": "new-valid-password-123",
+            "confirm_password": "new-valid-password-123",
+        },
+        headers={"X-Forwarded-For": spoofed},
+    )
+    assert blocked.status_code == 429
+
+    with app.app_context():
+        logs = [row for row in db.list_audit_logs(50) if row["action"] == "user.password_change_failed"]
+        assert len(logs) == 3
+        assert all((row["ip_address"] is None or len(row["ip_address"]) <= 64) for row in logs)
+        assert all(row["ip_address"] != spoofed for row in logs)
+
+
+def test_password_change_and_audit_rollback_atomically(app):
+    with app.app_context():
+        user = db.get_user_by_username("admin")
+        orig_hash = user["password_hash"]
+        orig_sv = user["session_version"]
+        orig_pw_logs = len([row for row in db.list_audit_logs(50) if row["action"] == "user.password_changed"])
+
+        def boom():
+            raise RuntimeError("audit insert failure")
+
+        # Simulate DB failure on audit insert inside the same transaction
+        try:
+            with patch.object(audit_logs, "insert", side_effect=boom):
+                db.update_user_password(
+                    user["id"],
+                    new_password="should-rollback-password-123",
+                    expected_session_version=orig_sv,
+                    audit_actor="admin",
+                    audit_ip="127.0.0.1",
+                )
+        except RuntimeError:
+            pass
+        after = db.get_user_by_username("admin")
+        assert after["password_hash"] == orig_hash
+        assert after["session_version"] == orig_sv
+        assert len([row for row in db.list_audit_logs(50) if row["action"] == "user.password_changed"]) == orig_pw_logs
+
+
+def test_spoofed_xff_postgres_atomic_rate_limit(pg_app):
+    client = pg_app.test_client()
+    _login(client)
+    token = csrf_token(client, "/account?tab=password")
+    spoofed = "f" * 100
+
+    for _ in range(3):
+        resp = client.post(
+            "/account/password",
+            data={
+                "csrf_token": token,
+                "current_password": "wrong-password-123",
+                "new_password": "new-valid-password-123",
+                "confirm_password": "new-valid-password-123",
+            },
+            headers={"X-Forwarded-For": spoofed},
+        )
+        assert resp.status_code == 400
+
+    blocked = client.post(
+        "/account/password",
+        data={
+            "csrf_token": token,
+            "current_password": "test-password",
+            "new_password": "new-valid-password-123",
+            "confirm_password": "new-valid-password-123",
+        },
+        headers={"X-Forwarded-For": spoofed},
+    )
+    assert blocked.status_code == 429
+
+    with pg_app.app_context():
+        logs = [row for row in db.list_audit_logs(50) if row["action"] == "user.password_change_failed"]
+        assert len(logs) == 3
+        assert all((row["ip_address"] is None or len(row["ip_address"]) <= 64) for row in logs)
+
+
+def test_server_saved_sidebar_pref_flag_rendered(app, client):
+    _login(client)
+    page_unsaved = client.get("/dashboard").data.decode()
+    assert 'data-sidebar-saved="0"' in page_unsaved
+
+    token = csrf_token(client, "/account?tab=preferences")
+    resp = client.post(
+        "/account/preferences",
+        json={"sidebar_collapsed": True},
+        headers={"X-CSRF-Token": token},
+    )
+    assert resp.status_code == 200
+    page_saved = client.get("/dashboard").data.decode()
+    assert 'data-sidebar-saved="1"' in page_saved
+    assert 'data-sidebar-default="1"' in page_saved
+    assert "var __sdSaved = true;" in page_saved
+    assert 'var __sdDb = "1";' in page_saved

@@ -180,14 +180,23 @@ document.addEventListener("submit", (event) => {
 
   const desktopQuery = window.matchMedia("(min-width: 1080px)");
   const userId = (sidebar.dataset.sidebarUser || "").trim();
-  const dbDefault = sidebar.dataset.sidebarDefault === "1";
+  let dbDefault = sidebar.dataset.sidebarDefault === "1";
+  let dbSaved = sidebar.dataset.sidebarSaved === "1";
   const storageKey = userId ? `opsdras.prefs.v1.${userId}.sidebar_collapsed` : null;
   let activeTooltipEl = null;
   let hideTimer = null;
   let storageReadable = true;
   let inMemoryCollapsed = dbDefault;
+  let hasToggled = false;
 
   function loadCollapsed() {
+    if (hasToggled) {
+      return inMemoryCollapsed;
+    }
+    if (dbSaved) {
+      inMemoryCollapsed = dbDefault;
+      return inMemoryCollapsed;
+    }
     if (!storageKey) return inMemoryCollapsed;
     try {
       const stored = window.localStorage.getItem(storageKey);
@@ -204,6 +213,7 @@ document.addEventListener("submit", (event) => {
   }
 
   function saveCollapsed(value) {
+    hasToggled = true;
     inMemoryCollapsed = value;
     if (storageKey) {
       try {
@@ -223,6 +233,13 @@ document.addEventListener("submit", (event) => {
         },
         credentials: "same-origin",
         body: JSON.stringify({ sidebar_collapsed: Boolean(value) }),
+      }).then((resp) => {
+        if (resp && resp.ok) {
+          dbSaved = true;
+          dbDefault = Boolean(value);
+          sidebar.dataset.sidebarSaved = "1";
+          sidebar.dataset.sidebarDefault = value ? "1" : "0";
+        }
       }).catch(() => {});
     }
   }

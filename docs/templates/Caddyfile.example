@@ -19,7 +19,7 @@ ops-dras.example.internal {
 	}
 
 	request_body {
-		max_size 1MB
+		max_size 3MB
 	}
 
 	# Single-hop only (direct client -> Caddy -> ops-dras): {remote_host}

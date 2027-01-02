@@ -8,17 +8,24 @@
   <script>
   document.documentElement.classList.add('js');
   {% if current_user and current_user.id is defined and current_user.id is not none %}
+  {% set _sd_saved = true if current_user.has_saved_sidebar_pref|default(false) else false %}
+  {% set _sd_db = '1' if (current_user.preferences|default({})).get('sidebar_collapsed') else '0' %}
   try {
     if (window.innerWidth > 1079) {
       var __sdKey = {{ ('opsdras.prefs.v1.' ~ (current_user.id|int) ~ '.sidebar_collapsed')|tojson }};
-      var __sdDb = {{ ('1' if (current_user.preferences|default({})).get('sidebar_collapsed') else '0')|tojson }};
-      var __sdVal = window.localStorage.getItem(__sdKey);
-      if (__sdVal === '1' || (__sdVal === null && __sdDb === '1')) {
+      var __sdSaved = {{ _sd_saved|tojson }};
+      var __sdDb = {{ _sd_db|tojson }};
+      if (__sdSaved) {
+        if (__sdDb === '1') {
+          document.documentElement.classList.add('sidebar-collapsed', 'sidebar-init');
+        }
+        try { window.localStorage.setItem(__sdKey, __sdDb); } catch (_se) {}
+      } else if (window.localStorage.getItem(__sdKey) === '1') {
         document.documentElement.classList.add('sidebar-collapsed', 'sidebar-init');
       }
     }
   } catch (e) {
-    if (window.innerWidth > 1079 && {{ (true if (current_user.preferences|default({})).get('sidebar_collapsed') else false)|tojson }}) {
+    if (window.innerWidth > 1079 && {{ (true if (_sd_saved and _sd_db == '1') else false)|tojson }}) {
       document.documentElement.classList.add('sidebar-collapsed', 'sidebar-init');
     }
   }
@@ -70,6 +77,7 @@
     {% set user_avatar_url = none %}
   {% endif %}
   {% set db_sidebar_collapsed = '1' if (current_user.preferences|default({})).get('sidebar_collapsed') else '0' %}
+  {% set db_sidebar_saved = '1' if current_user.has_saved_sidebar_pref|default(false) else '0' %}
   <div class="app-shell">
     <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
     <div class="rail-tooltip" id="rail-tooltip" role="tooltip" hidden></div>
@@ -106,7 +114,7 @@
         </a>
       </div>
     </div>
-    <aside class="sidebar" id="sidebar-nav" aria-label="Primary navigation" data-sidebar-user="{{ sidebar_uid }}" data-sidebar-default="{{ db_sidebar_collapsed }}">
+    <aside class="sidebar" id="sidebar-nav" aria-label="Primary navigation" data-sidebar-user="{{ sidebar_uid }}" data-sidebar-default="{{ db_sidebar_collapsed }}" data-sidebar-saved="{{ db_sidebar_saved }}">
       <div class="sidebar-head">
         <a href="{{ url_for('dashboard.index') }}" class="brand" data-tooltip="ops-dras">
           <svg class="brand-mark" aria-hidden="true" viewBox="0 0 24 24" fill="none">

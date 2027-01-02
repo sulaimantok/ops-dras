@@ -1,6 +1,6 @@
 import logging
 
-from flask import Flask, g, request
+from flask import Flask, flash, g, jsonify, request
 
 from config import Config, validate_secret_key
 from app import db as db_module
@@ -13,6 +13,8 @@ from app.version import __version__
 def create_app(config_object=Config):
     app = Flask(__name__)
     app.config.from_object(config_object)
+    if app.config.get("MAX_CONTENT_LENGTH") is None:
+        app.config["MAX_CONTENT_LENGTH"] = 3 * 1024 * 1024
 
     logging.basicConfig(level=logging.INFO)
 
@@ -23,6 +25,18 @@ def create_app(config_object=Config):
     db_module.init_db(app)
 
     app.before_request(csrf_protect)
+
+    @app.errorhandler(413)
+    def _handle_request_too_large(_err):
+        if request.path.startswith("/api/") or request.is_json or (
+            request.accept_mimetypes.best == "application/json"
+        ):
+            return jsonify({"error": "request_too_large"}), 413
+        flash("Upload is too large (maximum 2 MiB photo).", "error")
+        if request.path.startswith("/account/avatar") and get_current_user():
+            from app.routes.account import render_account
+            return render_account("photo", status=413)
+        return "Request body is too large (maximum 3 MiB).", 413
     app.jinja_env.filters["fmt_utc"] = format_utc
     app.jinja_env.filters["fmt_gib"] = format_gib
     app.jinja_env.filters["fmt_duration"] = format_duration

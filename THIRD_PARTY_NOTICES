@@ -64,6 +64,11 @@ Direct runtime packages (pinned in requirements.txt)
     Source: https://github.com/pallets-eco/croniter/tree/189e7a1c825a51d50754b4318624f4393d48f4c7
     PyPI:   https://pypi.org/project/croniter/8.0.1/
 
+12. pillow 13.0.0
+    License: MIT-CMU (full license and bundled codec notices in third_party_licenses/pillow-LICENSE.txt)
+    Source: https://github.com/python-pillow/Pillow/tree/13.0.0
+    PyPI:   https://pypi.org/project/pillow/13.0.0/
+
 Transitive runtime packages
 ---------------------------
 

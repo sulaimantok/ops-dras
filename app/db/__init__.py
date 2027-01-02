@@ -265,6 +265,16 @@ def user_initials(user):
     return "??"
 
 
+def has_saved_sidebar_preference(raw_json):
+    if not raw_json:
+        return False
+    try:
+        parsed = json.loads(raw_json)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(parsed, dict) and isinstance(parsed.get("sidebar_collapsed"), bool)
+
+
 def _row_to_user(row):
     data = dict(row)
     data["has_avatar"] = bool(data.get("has_avatar"))
@@ -273,6 +283,7 @@ def _row_to_user(row):
     data["avatar_color"] = color if color in AVATAR_COLORS else DEFAULT_AVATAR_COLOR
     data["avatar_tone"] = AVATAR_COLOR_SLUGS[data["avatar_color"]]
     data["preferences"] = parse_user_preferences(data.get("preferences_json"))
+    data["has_saved_sidebar_pref"] = has_saved_sidebar_preference(data.get("preferences_json"))
     data["initials"] = user_initials(data)
     return data
 
@@ -347,14 +358,26 @@ def clear_user_avatar(user_id):
         return result.rowcount == 1
 
 
-def update_user_password(user_id, *, new_password):
-    if not isinstance(new_password, str) or len(new_password) < 12:
-        raise ValueError("Password must be at least 12 characters")
+def update_user_password(
+    user_id,
+    *,
+    new_password,
+    expected_session_version=None,
+    audit_actor=None,
+    audit_ip=None,
+):
+    if not isinstance(new_password, str) or not new_password.strip() or len(new_password) < 12:
+        raise ValueError("Password must be at least 12 non-whitespace characters")
+    if new_password.strip().lower() in INSECURE_ADMIN_PASSWORDS:
+        raise ValueError("Password cannot use a common or example placeholder value")
     password_hash = generate_password_hash(new_password)
+    where_clauses = [users.c.id == user_id]
+    if expected_session_version is not None:
+        where_clauses.append(func.coalesce(users.c.session_version, 1) == int(expected_session_version))
     with db_cursor() as conn:
         result = conn.execute(
             update(users)
-            .where(users.c.id == user_id)
+            .where(*where_clauses)
             .values(
                 password_hash=password_hash,
                 session_version=func.coalesce(users.c.session_version, 1) + 1,
@@ -365,6 +388,15 @@ def update_user_password(user_id, *, new_password):
         new_sv = conn.execute(
             select(users.c.session_version).where(users.c.id == user_id)
         ).scalar_one()
+        if audit_actor is not None:
+            conn.execute(audit_logs.insert().values(
+                actor=audit_actor or "system",
+                action="user.password_changed",
+                resource_type="user",
+                resource_id=str(user_id),
+                details="session_version rotated",
+                ip_address=audit_ip,
+            ))
         return int(new_sv)
 
 

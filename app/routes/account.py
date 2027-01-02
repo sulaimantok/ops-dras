@@ -1,5 +1,6 @@
 """Account Center routes: profile, safe raster avatar blob, password change, preferences."""
 import io
+import ipaddress
 import warnings
 
 from flask import (
@@ -20,7 +21,7 @@ from werkzeug.security import check_password_hash
 
 from app import db
 from app.security.auth import get_current_user, login_required
-from config import MIN_ADMIN_PASSWORD_LENGTH
+from config import INSECURE_ADMIN_PASSWORDS, MIN_ADMIN_PASSWORD_LENGTH
 
 bp = Blueprint("account", __name__, url_prefix="/account")
 
@@ -45,7 +46,16 @@ AVATAR_COLOR_LABELS = {
 
 
 def _client_ip():
-    return request.headers.get("X-Forwarded-For", request.remote_addr or "").split(",")[0].strip()
+    """Return a validated IP from remote_addr only (never trust raw X-Forwarded-For)."""
+    raw = (request.remote_addr or "").strip()
+    if not raw:
+        return None
+    try:
+        addr = ipaddress.ip_address(raw)
+    except ValueError:
+        return None
+    text = str(addr)
+    return text if len(text) <= 64 else None
 
 
 def _avatar_url_for(user):
@@ -57,7 +67,7 @@ def _avatar_url_for(user):
     return url_for("account.get_avatar", user_id=user["id"])
 
 
-def _render_account(tab="profile", status=200):
+def render_account(tab="profile", status=200):
     user = get_current_user()
     active_tab = tab if tab in ACCOUNT_TABS else "profile"
     return (
@@ -76,6 +86,9 @@ def _render_account(tab="profile", status=200):
         ),
         status,
     )
+
+
+_render_account = render_account
 
 
 def _process_avatar_upload(file_storage):
@@ -100,7 +113,7 @@ def _process_avatar_upload(file_storage):
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(io.BytesIO(raw)) as img:
+            with Image.open(io.BytesIO(raw), formats=("PNG", "JPEG", "WEBP")) as img:
                 if img.format not in ALLOWED_AVATAR_FORMATS:
                     raise ValueError("Only PNG, JPEG, and WebP images are allowed.")
                 width, height = img.size
@@ -108,6 +121,8 @@ def _process_avatar_upload(file_storage):
                     raise ValueError("Image dimensions must be between 1 and 4096 pixels.")
                 if width * height > MAX_AVATAR_PIXELS:
                     raise ValueError("Image pixel dimensions exceed the safety limit.")
+                if getattr(img, "is_animated", False) or getattr(img, "n_frames", 1) > 1:
+                    raise ValueError("Animated or multi-frame images are not allowed.")
                 img.load()
                 oriented = ImageOps.exif_transpose(img)
                 has_alpha = oriented.mode in ("RGBA", "LA") or (
@@ -210,6 +225,9 @@ def delete_avatar():
 @bp.route("/avatar/<int:user_id>")
 @login_required
 def get_avatar(user_id):
+    current = get_current_user()
+    if user_id != current["id"] and current["role"] != "admin":
+        abort(403)
     record = db.get_user_avatar(user_id)
     if not record or not record.get("avatar_blob"):
         abort(404)
@@ -257,8 +275,12 @@ def change_password():
         flash("Current password is incorrect.", "error")
         return _render_account("password", status=400)
 
-    if len(new_password) < MIN_ADMIN_PASSWORD_LENGTH:
-        flash(f"New password must be at least {MIN_ADMIN_PASSWORD_LENGTH} characters.", "error")
+    if not new_password.strip() or len(new_password) < MIN_ADMIN_PASSWORD_LENGTH:
+        flash(f"New password must be at least {MIN_ADMIN_PASSWORD_LENGTH} non-whitespace characters.", "error")
+        return _render_account("password", status=400)
+
+    if new_password.strip().lower() in INSECURE_ADMIN_PASSWORDS:
+        flash("New password cannot use a common or example placeholder value.", "error")
         return _render_account("password", status=400)
 
     if new_password != confirm_password:
@@ -269,18 +291,22 @@ def change_password():
         flash("New password must be different from your current password.", "error")
         return _render_account("password", status=400)
 
-    new_sv = db.update_user_password(user["id"], new_password=new_password)
+    expected_sv = int(user["session_version"])
+    try:
+        new_sv = db.update_user_password(
+            user["id"],
+            new_password=new_password,
+            expected_session_version=expected_sv,
+            audit_actor=user["username"],
+            audit_ip=client_ip,
+        )
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return _render_account("password", status=400)
     if new_sv is None:
-        abort(404)
+        flash("Your password was changed in another session. Please try again.", "error")
+        return _render_account("password", status=409)
     session["sv"] = new_sv
-    db.create_audit_log(
-        user["username"],
-        "user.password_changed",
-        "user",
-        user["id"],
-        details="session_version rotated",
-        ip_address=client_ip,
-    )
     flash("Password updated. Other signed-in sessions have been signed out.", "success")
     return redirect(url_for("account.index", tab="password"))
 
