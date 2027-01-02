@@ -1054,6 +1054,32 @@ def _backup_catalog_filters(
     return query
 
 
+def _deletion_status_label(state, origin, *, detail=False):
+    is_manual = origin == "manual"
+    if state == "deleted":
+        return "Deleted manually" if is_manual else "Deleted by retention"
+    if state == "deleting":
+        return "Pending manual deletion" if is_manual else "Deletion attempted"
+    if state == "pending_delete":
+        if is_manual:
+            return "Pending manual deletion"
+        return "Pending retention delete" if detail else "Pending deletion"
+    return None
+
+
+def _canonical_backup_uuid(raw):
+    if not isinstance(raw, str):
+        return None
+    stripped = raw.strip()
+    if not stripped:
+        return None
+    try:
+        from uuid import UUID
+        return str(UUID(stripped))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
 def _enrich_catalog_row(row):
     item = _public_task(row)
     if item.get("is_incremental") is None:
@@ -1072,6 +1098,10 @@ def _enrich_catalog_row(row):
         item["retention_state"] = "pending_delete"
     else:
         item["retention_state"] = None
+    item["retention_origin"] = row.get("retention_origin") if item["retention_state"] else None
+    item["retention_actor"] = row.get("retention_actor") if item["retention_state"] else None
+    item["deletion_label"] = _deletion_status_label(item["retention_state"], item["retention_origin"], detail=False)
+    item["deletion_detail_label"] = _deletion_status_label(item["retention_state"], item["retention_origin"], detail=True)
     item["origin_label"] = (
         f"Policy: {item['schedule_name']}"
         if item.get("schedule_name")
@@ -1086,8 +1116,12 @@ def _enrich_catalog_row(row):
     stage = item.get("stage")
     if item["retention_state"] == "deleted":
         item["db_status"] = "deleted"
-        item["db_status_label"] = "Deleted by retention"
+        item["db_status_label"] = item["deletion_label"]
         item["db_status_tone"] = "muted"
+    elif item["retention_state"] in ("deleting", "pending_delete"):
+        item["db_status"] = item["retention_state"]
+        item["db_status_label"] = item["deletion_label"]
+        item["db_status_tone"] = "wait"
     elif status in ("queued", "running"):
         item["db_status"] = "creating"
         item["db_status_label"] = "Queued" if status == "queued" else "Creating"
@@ -1192,6 +1226,8 @@ def _backup_catalog_base_select():
             rd.c.requested_at.label("retention_requested_at"),
             rd.c.attempted_at.label("retention_attempted_at"),
             rd.c.deleted_at.label("retention_deleted_at"),
+            rd.c.origin.label("retention_origin"),
+            rd.c.actor.label("retention_actor"),
             child_count_subq.label("child_count"),
             parent_task_id_subq.label("parent_task_id"),
             has_active_restore_expr.label("has_active_restore"),
@@ -1312,29 +1348,161 @@ def get_backup_catalog_detail(task_id):
             children = [dict(c) for c in child_rows]
         item["child_backups"] = children
 
+        canonical_uuid = _canonical_backup_uuid(item.get("source_backup_id"))
+        item["canonical_backup_id"] = canonical_uuid
+        item["has_valid_uuid"] = canonical_uuid is not None
+        item["backup_is_verified"] = (
+            item.get("status") == "succeeded" and item.get("stage") != "unverified"
+        )
+
+        # Match app/services/backup_deletion.py: any local child task referencing this parent
+        # without a confirmed deleted marker (including failed/cancelled tasks with or without
+        # a source_backup_id) still blocks manual deletion.
+        idless_child_tasks = []
+        blocking_child_tasks = []
+        if item.get("source_backup_id") and item.get("source_cluster_id"):
+            parent_norm = canonical_uuid or item["source_backup_id"].strip().lower()
+            confirmed_rows = conn.execute(
+                select(retention_deletions.c.backup_id)
+                .where(
+                    retention_deletions.c.cluster_id == item["source_cluster_id"],
+                    retention_deletions.c.deleted_at.is_not(None),
+                )
+            ).scalars().all()
+            confirmed_norms = {
+                (_canonical_backup_uuid(mid) or (mid or "").strip().lower())
+                for mid in confirmed_rows
+                if mid
+            }
+            all_child_rows = conn.execute(
+                select(
+                    tasks.c.id,
+                    tasks.c.parent_backup_id,
+                    tasks.c.source_backup_id,
+                    tasks.c.status,
+                    tasks.c.stage,
+                )
+                .where(
+                    tasks.c.task_type == "backup",
+                    tasks.c.source_cluster_id == item["source_cluster_id"],
+                    tasks.c.parent_backup_id.is_not(None),
+                    tasks.c.parent_backup_id != "",
+                )
+                .order_by(tasks.c.id.asc())
+            ).mappings().all()
+            for crow in all_child_rows:
+                cp = _canonical_backup_uuid(crow["parent_backup_id"]) or (crow["parent_backup_id"] or "").strip().lower()
+                if cp != parent_norm:
+                    continue
+                raw_cid = crow["source_backup_id"]
+                child_norm = (
+                    (_canonical_backup_uuid(raw_cid) or raw_cid.strip().lower())
+                    if isinstance(raw_cid, str) and raw_cid.strip()
+                    else ""
+                )
+                if not child_norm:
+                    idless_child_tasks.append({
+                        "id": crow["id"],
+                        "status": crow["status"],
+                        "stage": crow["stage"],
+                    })
+                elif child_norm not in confirmed_norms and (
+                    crow["status"] not in ("queued", "running", "succeeded")
+                    and not (crow["status"] == "failed" and crow["stage"] == "unverified")
+                ):
+                    blocking_child_tasks.append({
+                        "id": crow["id"],
+                        "backup_id": child_norm,
+                        "status": crow["status"],
+                        "stage": crow["stage"],
+                    })
+        item["idless_child_tasks"] = idless_child_tasks
+        item["blocking_child_tasks"] = blocking_child_tasks
+
         is_last_copy = False
         if (
-            item.get("status") == "succeeded"
+            item["backup_is_verified"]
             and item.get("source_backup_id")
             and item.get("source_cluster_id")
             and item.get("volume_id")
-            and not item.get("retention_state")
         ):
-            surviving = conn.execute(
-                select(func.count())
-                .select_from(tasks)
+            target_norm = canonical_uuid or item["source_backup_id"].strip().lower()
+            marker_rows = conn.execute(
+                select(retention_deletions.c.backup_id)
+                .where(retention_deletions.c.cluster_id == item["source_cluster_id"])
+            ).scalars().all()
+            started_norms = {
+                (_canonical_backup_uuid(mid) or (mid or "").strip().lower())
+                for mid in marker_rows
+                if mid
+            }
+            sibling_rows = conn.execute(
+                select(tasks.c.source_backup_id)
                 .where(
                     tasks.c.task_type == "backup",
                     tasks.c.status == "succeeded",
+                    tasks.c.stage != "unverified",
                     tasks.c.source_cluster_id == item["source_cluster_id"],
                     tasks.c.volume_id == item["volume_id"],
                     tasks.c.source_backup_id.is_not(None),
                     tasks.c.source_backup_id != "",
-                    ~_retention_started(),
                 )
-            ).scalar_one()
-            is_last_copy = int(surviving) <= 1
+            ).scalars().all()
+            other_surviving = {
+                (_canonical_backup_uuid(bid) or bid.strip().lower())
+                for bid in sibling_rows
+                if bid
+            } - {target_norm} - started_norms
+            is_last_copy = len(other_surviving) == 0
         item["is_last_copy"] = is_last_copy
+
+        is_policy_protected = False
+        cluster_is_busy = False
+        other_cluster_pending_deletion = False
+        if item.get("source_cluster_id") is not None:
+            cid = item["source_cluster_id"]
+            volume_id = item.get("volume_id")
+            sched_clauses = []
+            if item.get("schedule_id") is not None:
+                sched_clauses.append(backup_schedules.c.id == item["schedule_id"])
+            if volume_id:
+                sched_clauses.append(and_(
+                    backup_schedules.c.cluster_id == cid,
+                    backup_schedules.c.volume_id == volume_id,
+                ))
+            if sched_clauses:
+                is_policy_protected = conn.scalar(
+                    select(backup_schedules.c.id).where(
+                        or_(*sched_clauses),
+                        or_(
+                            backup_schedules.c.enabled.is_(True),
+                            backup_schedules.c.retention_policy_id.is_not(None),
+                        ),
+                    ).limit(1)
+                ) is not None
+
+            cluster_is_busy = conn.scalar(
+                select(tasks.c.id).where(
+                    or_(tasks.c.source_cluster_id == cid, tasks.c.dest_cluster_id == cid),
+                    or_(tasks.c.status.in_(("queued", "running")), tasks.c.stage == "unverified"),
+                ).limit(1)
+            ) is not None
+
+            pending_rows = conn.execute(
+                select(retention_deletions.c.backup_id).where(
+                    retention_deletions.c.cluster_id == cid,
+                    retention_deletions.c.deleted_at.is_(None),
+                )
+            ).scalars().all()
+            target_norm = canonical_uuid or (item.get("source_backup_id") or "").strip().lower()
+            other_cluster_pending_deletion = any(
+                (_canonical_backup_uuid(mid) or (mid or "").strip().lower()) != target_norm
+                for mid in pending_rows
+            )
+
+        item["is_policy_protected"] = is_policy_protected
+        item["cluster_busy"] = cluster_is_busy
+        item["other_cluster_pending_deletion"] = other_cluster_pending_deletion
         return item
 
 
@@ -1366,6 +1534,7 @@ def list_backup_catalog_by_ids(task_ids):
                 rd.c.requested_at.label("deletion_requested_at"),
                 rd.c.attempted_at.label("deletion_attempted_at"),
                 rd.c.deleted_at.label("deletion_deleted_at"),
+                rd.c.origin.label("deletion_origin"),
             )
             .select_from(
                 tasks

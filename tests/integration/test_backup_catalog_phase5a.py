@@ -387,15 +387,18 @@ def test_backup_detail_nojs_chain_links_copy_id_and_remove_history(app, client):
             message="disk error",
         )
 
-    # Full backup detail shows dependent incremental, Copy ID, Restore link, NO Remove from history
+    # Full backup detail shows dependent incremental, Copy ID, Restore link, NO Remove from history action
     full_html = client.get(f"/backups?detail={full_id}").data.decode()
-    assert "bkp-parent-001" in full_html
-    assert "bkp-child-002" in full_html
-    assert f"detail={inc_id}" in full_html
-    assert "Copy ID" in full_html
-    assert "Restore backup" in full_html
-    assert "Remove from history" not in full_html
-    assert "Phase 5B" in full_html
+    full_panel = full_html.split('id="catalog-detail-panel"', 1)[1].split("</aside>", 1)[0]
+    assert "bkp-parent-001" in full_panel
+    assert "bkp-child-002" in full_panel
+    assert f"detail={inc_id}" in full_panel
+    assert "Copy ID" in full_panel
+    assert "Restore backup" in full_panel
+    assert "Remove from history" not in full_panel
+    assert "planned for Phase 5B" not in full_html
+    assert "OpenStack Cinder deletion" in full_panel
+    assert "Delete Backup" in full_panel
 
     # Incremental backup detail links back to parent full backup
     inc_html = client.get(f"/backups?detail={inc_id}").data.decode()
@@ -649,11 +652,16 @@ def test_child_counts_exclude_failed_cancelled_deleted_and_created_column_uses_c
     assert expected_finished not in parent_row_only
     assert "1 dependent" in parent_row_only
 
-    # Off-page detail task still gets included in data-live-ids
+    # Off-page detail task is tracked separately in data-panel-id (not data-page-ids)
+    # while remaining in data-live-ids for initial compatibility.
     offpage_html = client.get(f"/backups?per_page=1&page=1&detail={parent_id}").data.decode()
     assert 'data-live-ids="' in offpage_html
     live_attr = offpage_html.split('data-live-ids="', 1)[1].split('"', 1)[0]
     assert str(parent_id) in live_attr.split(",")
+    page_attr = offpage_html.split('data-page-ids="', 1)[1].split('"', 1)[0]
+    panel_attr = offpage_html.split('data-panel-id="', 1)[1].split('"', 1)[0]
+    assert str(parent_id) not in page_attr.split(",")
+    assert panel_attr == str(parent_id)
 
     # Unverified backup copy on /tasks
     for tab in ("attention", "overview"):
@@ -761,12 +769,24 @@ def test_backup_catalog_postgres_parity(pg_app):
             status="failed", stage="failed",
             created_at=datetime(2026, 12, 21, 11, 0),
         )
-        # Decoy volume proving '_' and '%' are escaped literally in PostgreSQL ILIKE
+        # Split decoy controls proving '_' and '%' escaping independently in PostgreSQL ILIKE
         decoy_id = _create_backup(
             east, "invXdbZ01", vol_id="vol-pg-decoy", backup_id="bkp-pg-decoy",
             is_incremental=False,
             created_at=datetime(2026, 12, 18, 9, 0),
             finished_at=datetime(2026, 12, 18, 9, 5),
+        )
+        decoy_underscore_id = _create_backup(
+            east, "invXdb%01", vol_id="vol-pg-decoy-u", backup_id="bkp-pg-decoy-u",
+            is_incremental=False,
+            created_at=datetime(2026, 12, 18, 9, 10),
+            finished_at=datetime(2026, 12, 18, 9, 15),
+        )
+        decoy_percent_id = _create_backup(
+            east, "inv_dbZ01", vol_id="vol-pg-decoy-p", backup_id="bkp-pg-decoy-p",
+            is_incremental=False,
+            created_at=datetime(2026, 12, 18, 9, 20),
+            finished_at=datetime(2026, 12, 18, 9, 25),
         )
         del_id = _create_backup(
             west, "old-west", vol_id="vol-pg-2", backup_id="bkp-pg-del",
@@ -812,17 +832,21 @@ def test_backup_catalog_postgres_parity(pg_app):
                 )
             )
 
-        assert db.count_backup_catalog() == 7
-        # Literal LIKE matching must NOT match invXdbZ01 decoy
+        assert db.count_backup_catalog() == 9
+        # Literal LIKE matching must NOT match any decoy ('_' and '%' escaped independently)
         assert db.count_backup_catalog(search="inv_db%01") == 3
+        assert db.count_backup_catalog(search="invXdb%01") == 1
+        assert db.count_backup_catalog(search="inv_dbZ01") == 1
         assert db.count_backup_catalog(search="invXdbZ01") == 1
-        assert db.count_backup_catalog(date_from="0001-01-01", date_to="9999-12-31") == 7
+        assert db.count_backup_catalog(date_from="0001-01-01", date_to="9999-12-31") == 9
         # Midnight-crossing created_at filter: matches 2026-12-01, NOT 2026-12-02
         assert [r["id"] for r in db.list_backup_catalog(date_from="2026-12-01", date_to="2026-12-01")] == [parent_id]
         assert db.count_backup_catalog(date_from="2026-12-02", date_to="2026-12-02") == 0
         # Surviving available excludes deleted, pending_delete, and deleting rows
-        assert db.count_backup_catalog(task_status="available") == 3
-        assert {r["id"] for r in db.list_backup_catalog(task_status="available")} == {parent_id, child_ok, decoy_id}
+        assert db.count_backup_catalog(task_status="available") == 5
+        assert {r["id"] for r in db.list_backup_catalog(task_status="available")} == {
+            parent_id, child_ok, decoy_id, decoy_underscore_id, decoy_percent_id,
+        }
         assert db.get_backup_catalog_detail(parent_id)["child_count"] == 1
         assert db.get_backup_catalog_detail(pend_id)["retention_state"] == "pending_delete"
         assert db.get_backup_catalog_detail(att_id)["retention_state"] == "deleting"
