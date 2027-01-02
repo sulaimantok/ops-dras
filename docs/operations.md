@@ -102,11 +102,13 @@ read-only and policy write endpoints (`POST /backup-policies/...`) return HTTP
    An expiration marker hides the point from recovery and volume coverage
    while Cinder confirms the result. Disabling deletion stops new DELETE
    requests and continues reconciliation. Cinder HTTP 404 marks `deleted_at`
-   only after `list_backups` for that volume succeeds and omits the backup ID.
-   A restore request withdraws an unsent retention intent (`attempted_at` and
-   `deleted_at` still `NULL`) under the cluster lock. A confirmed rejection or a
-   fresh available status after an ambiguous attempt releases the marker. The
-   original task stays in history.
+   only after `list_backups_strict` for that volume succeeds without redirects
+   from the recorded scope and omits the backup ID. A restore request withdraws
+   an unsent retention intent (`attempted_at` and `deleted_at` still `NULL`)
+   under the cluster lock. A confirmed rejection releases the marker. An
+   attempted deletion whose status still shows `available` stays pending until
+   terminal absence is proven on the original recorded scope. The original task
+   stays in history.
 4. As an admin, create a disabled notification channel and enable it when its
    destination is ready. Review deliveries under **Failure notifications**.
    An enable action applies to future terminal failures. Disable an obsolete
@@ -141,6 +143,28 @@ Wait until the count is `0` before changing scope or deleting the cluster (set
 `RETENTION_DELETE_ENABLED=0` first to stop new retention intents while existing
 rows reconcile), or register a separate cluster entry instead.
 
+### Upgrade and recovery for legacy `NULL`-scope retention markers
+
+Before upgrading from `v0.3.0` (`20270101_08`) or `4B`
+(`20270102_4b_user_account_center`):
+
+1. Set `RETENTION_DELETE_ENABLED=0` and restart `policy-worker` to stop new
+   retention deletion attempts.
+2. Wait for or verify existing attempted markers (`attempted_at IS NOT NULL AND
+   deleted_at IS NULL`) before running the upgrade.
+3. Legacy rows migrated to `20270102_5b_delete_intent` keep `cinder_endpoint`
+   and `project_id` as `NULL` because their original resolved scope was not
+   recorded. Do not retroactively backfill scope from current cluster settings
+   without external proof.
+4. Any post-upgrade intervention on a `NULL`-scope marker requires operator
+   proof of both the original Cinder endpoint/project scope and the terminal
+   outcome in OpenStack (confirmed deleted, or confirmed present with no
+   in-flight delete or queued retry).
+
+Pre-release development databases already stamped with an earlier draft of
+`20270102_5b_delete_intent` are unsupported. Supported upgrades start from
+released `v0.3.0` or `4B`.
+
 ### Manual Delete Backup API (backend only)
 
 No UI control calls this endpoint yet. It is distinct from
@@ -153,10 +177,11 @@ local task rows.
   - `<int:cluster_id>` matches non-negative integers only: `0` reaches the
     handler and returns JSON `400` (`invalid_cluster_id`); negative or
     non-numeric cluster path segments return Flask routing `404`.
-- **No time-based clear endpoint:** `/delete/clear` is intentionally not
-  exposed. Elapsed time and a single `GET` returning `available` cannot prove
-  that an ambiguous or delayed `DELETE` will not still execute in Cinder. Keep
-  pending markers intact until reconciliation confirms absence on the original
+- **No time-based clear endpoint:** time-based or `GET available` marker
+  withdrawal is intentionally not exposed. Elapsed time and a single `GET`
+  returning `available` cannot prove that an ambiguous or delayed `DELETE` will
+  not still execute in Cinder. Keep pending markers intact (both manual and
+  attempted retention) until reconciliation confirms absence on the original
   `(cinder_endpoint, project_id)` scope.
 - **Access & ordering:** unauthenticated or expired sessions return JSON `401`
   (`{"error": "session_expired"}`) before CSRF validation. Authenticated
@@ -164,20 +189,27 @@ local task rows.
   header (`400 invalid_csrf`), then re-verify both `session_version` and the
   live PostgreSQL admin role under a `users` row share lock (`401
   session_expired` if rotated mid-request, `403 admin_required` if not admin).
+  Direct calls to the destructive service entry point also require a valid
+  integer `expected_session_version >= 1` and fail closed otherwise.
+  Reverse-proxy handling of duplicate `X-CSRF-Token` headers is
+  deployment-dependent and should be verified on the target ingress.
 - **Database requirement:** PostgreSQL only. On SQLite, the endpoint fails
   closed with HTTP `503` (`locking_unavailable`) without contacting OpenStack.
 - **JSON responses:**
   - `200`: `{"status": "deleted", "reason": "verified_absent"}` (only after
     `get_backup()` returns `404` and a complete, non-paginated
-    `list_backups_strict(volume_id)` response from the exact stored
-    `(cinder_endpoint, project_id)` scope omits the ID; rejects pagination in
-    both `backups_links` and `backup_links`, missing/invalid `rel`, and invalid
-    or truncated `count`)
+    `list_backups_strict(volume_id)` response from the exact normalized
+    `(cinder_endpoint, project_id)` scope omits the ID; evidential GETs disable
+    HTTP redirects (`allow_redirects=False`) and reject `3xx`, pagination in
+    both `backups_links` and `backup_links`, explicit `null` for `count`,
+    `backups_links`, or `backup_links`, missing/invalid `rel`, and invalid or
+    truncated `count`)
   - `202`: `{"status": "unverified", "reason": "result_unknown"}` (asynchronous
-    delete still in progress, timeout, `5xx`, redirect, scope mismatch or
-    unknown scope, or unexpected failure; ambiguous `DELETE` failures always
-    return `202` on the initial request, and retries reconcile without
-    resending `DELETE`)
+    delete still in progress, timeout, `5xx`, redirect, scope drift or unknown
+    scope, or unexpected failure; ambiguous `DELETE` failures always return
+    `202` on the initial request, and retries reconcile without resending
+    `DELETE`. Note that gateway `4xx` replay behavior and real 5-second request
+    timeout behavior depend on the target OpenStack gateway and lab.)
   - `400`: invalid or missing CSRF token, malformed JSON, cluster ID `0` or
     out of PostgreSQL `int4` range, non-UUID backup ID, or `confirm_backup_id`
     mismatch

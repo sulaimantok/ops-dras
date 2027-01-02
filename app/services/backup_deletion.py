@@ -2,16 +2,22 @@
 from dataclasses import dataclass
 from datetime import timedelta
 import time
-from urllib.parse import urlsplit
 from uuid import UUID
 
 from sqlalchemy import and_, or_, select
 
 from app import db
 from app.db.schema import audit_logs, backup_schedules, clusters, retention_deletions, tasks, users
-from app.services.backup_safety import cluster_busy, deletion_key, is_leaf, lock_cluster_operations
+from app.services.backup_safety import (
+    cluster_busy,
+    deletion_key,
+    find_deletion_marker,
+    is_leaf,
+    lock_cluster_operations,
+    normalize_backup_id as _normalize_id,
+)
 from app.services.backup_scheduler import utcnow
-from app.services.openstack import OpenStackClient, OpenStackError
+from app.services.openstack import OpenStackClient, OpenStackError, sanitize_scope
 
 REJECTED_STATUSES = {400, 401, 403, 405, 409, 413, 415, 422, 429}
 MAX_CLUSTER_ID = 2**31 - 1
@@ -30,30 +36,6 @@ class DeletionResult:
     http_status: int
 
 
-def sanitize_scope(raw_scope):
-    """Validate a (cinder_endpoint, project_id) pair without credentials or query parts."""
-    if not isinstance(raw_scope, (tuple, list)) or len(raw_scope) != 2:
-        return None
-    endpoint, project_id = raw_scope
-    if not isinstance(endpoint, str) or not isinstance(project_id, str):
-        return None
-    endpoint = endpoint.strip().rstrip("/")
-    project_id = project_id.strip()
-    if not endpoint or not project_id:
-        return None
-    parsed = urlsplit(endpoint)
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not parsed.netloc
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.query
-        or parsed.fragment
-    ):
-        return None
-    return (endpoint, project_id)
-
-
 def _intent_scope(intent):
     return sanitize_scope((intent.get("cinder_endpoint"), intent.get("project_id")))
 
@@ -65,18 +47,10 @@ def _client_scope(client):
     return sanitize_scope(getter())
 
 
-def _normalize_id(raw):
-    if isinstance(raw, UUID):
-        return str(raw)
-    if not isinstance(raw, str):
-        return ""
-    stripped = raw.strip()
-    if not stripped:
-        return ""
-    try:
-        return str(UUID(stripped))
-    except (ValueError, TypeError, AttributeError):
-        return stripped.lower()
+def _valid_session_version(raw):
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return None
+    return raw if raw >= 1 else None
 
 
 def audit(conn, actor, action, cluster_id, backup_id, reason=None, ip_address=None):
@@ -189,6 +163,10 @@ def _remote_absent(client, volume_id, backup_id, *, expected_scope):
     expected = sanitize_scope(expected_scope)
     if expected is None:
         return False
+    # Reject warm clients already bound to a different scope before issuing any GET.
+    pre_scope = _client_scope(client)
+    if pre_scope is not None and pre_scope != expected:
+        return False
     try:
         client.get_backup(backup_id)
     except OpenStackError as exc:
@@ -196,7 +174,7 @@ def _remote_absent(client, volume_id, backup_id, *, expected_scope):
             return False
     else:
         return False
-    # Check scope after get_backup in case cold authentication resolved a different catalog.
+    # Re-check scope after get_backup in case cold authentication resolved a different catalog.
     if _client_scope(client) != expected:
         return False
     try:
@@ -340,9 +318,8 @@ def delete_backup(
     with db.db_cursor() as conn:
         user = conn.execute(select(users).where(users.c.id == actor_id).with_for_update(read=True)).mappings().first()
         actor = user["username"] if user else "anonymous"
-        if not user:
-            return _blocked(conn, actor, cluster_id, canonical_id, "session_expired", 401, ip_address=ip_address)
-        if expected_session_version is not None and int(user["session_version"] or 1) != int(expected_session_version):
+        expected_sv = _valid_session_version(expected_session_version)
+        if not user or expected_sv is None or int(user["session_version"] or 1) != expected_sv:
             return _blocked(conn, actor, cluster_id, canonical_id, "session_expired", 401, ip_address=ip_address)
         if user["role"] != "admin":
             return _blocked(conn, actor, cluster_id, canonical_id, "admin_required", 403, ip_address=ip_address)
@@ -356,9 +333,7 @@ def delete_backup(
             )
         if not lock_cluster_operations(conn, cluster_id, wait=False):
             return _blocked(conn, actor, cluster_id, canonical_id, "cluster_busy", ip_address=ip_address)
-        marker = conn.execute(select(retention_deletions, tasks.c.volume_id).join(
-            tasks, tasks.c.id == retention_deletions.c.task_id,
-        ).where(deletion_key(cluster_id, canonical_id))).mappings().first()
+        marker = find_deletion_marker(conn, cluster_id, canonical_id, with_volume_id=True)
         if marker and marker["origin"] != "manual":
             return _blocked(conn, actor, cluster_id, canonical_id, "retention_protected", ip_address=ip_address)
         if marker and marker["deleted_at"] is not None:
@@ -402,29 +377,32 @@ def delete_backup(
             return DeletionResult("unverified", "result_unknown", 202)
 
     ambiguous = False
-    try:
-        client.delete_backup(canonical_id)
-    except OpenStackError as exc:
-        if exc.code == "cinder_http" and exc.http_status in REJECTED_STATUSES:
-            with db.db_cursor() as conn:
-                lock_cluster_operations(conn, cluster_id)
-                deleted = conn.execute(retention_deletions.delete().where(
-                    deletion_key(cluster_id, canonical_id),
-                    retention_deletions.c.task_id == task_id,
-                    retention_deletions.c.origin == "manual",
-                    retention_deletions.c.deleted_at.is_(None),
-                ))
-                if deleted.rowcount == 1:
-                    audit(
-                        conn, actor, "rejected", cluster_id, canonical_id,
-                        f"http_{exc.http_status}", ip_address=ip_address,
-                    )
-                    return DeletionResult("rejected", "remote_rejected", 409)
-            return DeletionResult("unverified", "result_unknown", 202)
-        if not (exc.code == "cinder_http" and exc.http_status == 404):
-            ambiguous = True
-    except Exception:
+    if _client_scope(client) != preflight_scope:
         ambiguous = True
+    else:
+        try:
+            client.delete_backup(canonical_id)
+        except OpenStackError as exc:
+            if exc.code == "cinder_http" and exc.http_status in REJECTED_STATUSES:
+                with db.db_cursor() as conn:
+                    lock_cluster_operations(conn, cluster_id)
+                    deleted = conn.execute(retention_deletions.delete().where(
+                        deletion_key(cluster_id, canonical_id),
+                        retention_deletions.c.task_id == task_id,
+                        retention_deletions.c.origin == "manual",
+                        retention_deletions.c.deleted_at.is_(None),
+                    ))
+                    if deleted.rowcount == 1:
+                        audit(
+                            conn, actor, "rejected", cluster_id, canonical_id,
+                            f"http_{exc.http_status}", ip_address=ip_address,
+                        )
+                        return DeletionResult("rejected", "remote_rejected", 409)
+                return DeletionResult("unverified", "result_unknown", 202)
+            if not (exc.code == "cinder_http" and exc.http_status == 404):
+                ambiguous = True
+        except Exception:
+            ambiguous = True
 
     if ambiguous:
         _mark_unverified(cluster_id, canonical_id, task_id, ip_address=ip_address)

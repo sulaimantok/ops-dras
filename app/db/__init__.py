@@ -579,7 +579,13 @@ def create_task(task_type, volume_id=None, volume_name=None, source_backup_id=No
                 dest_volume_name=None,
                 idempotency_key=None, max_attempts=3, backup_mode="full",
                 parent_backup_id=None, confirmed_retry_task_id=None, restore_audit=None):
-    from app.services.backup_safety import lock_cluster_operations, pending_deletion
+    from app.services.backup_safety import (
+        deletion_key,
+        find_deletion_marker,
+        lock_cluster_operations,
+        normalize_backup_id,
+        pending_deletion,
+    )
     from app.services.backup_scheduler import active_backup
 
     values = dict(
@@ -604,27 +610,20 @@ def create_task(task_type, volume_id=None, volume_name=None, source_backup_id=No
                 if existing_id is not None:
                     return existing_id, False
         if task_type == "restore":
-            marker = conn.execute(select(
-                retention_deletions.c.task_id, retention_deletions.c.attempted_at,
-                retention_deletions.c.deleted_at, retention_deletions.c.origin,
-            ).where(
-                retention_deletions.c.cluster_id == source_cluster_id,
-                retention_deletions.c.backup_id == source_backup_id,
-            )).first()
+            marker = find_deletion_marker(conn, source_cluster_id, source_backup_id)
             if marker is not None:
-                if marker.origin == "retention" and marker.attempted_at is None and marker.deleted_at is None:
+                if marker["origin"] == "retention" and marker["attempted_at"] is None and marker["deleted_at"] is None:
                     conn.execute(retention_deletions.delete().where(
-                        retention_deletions.c.cluster_id == source_cluster_id,
-                        retention_deletions.c.backup_id == source_backup_id,
+                        deletion_key(marker["cluster_id"], marker["backup_id"]),
                         retention_deletions.c.origin == "retention",
                         retention_deletions.c.attempted_at.is_(None),
                         retention_deletions.c.deleted_at.is_(None),
                     ))
                     conn.execute(audit_logs.insert().values(
                         actor=created_by or "system", action="retention.skipped",
-                        resource_type="task", resource_id=str(marker.task_id),
+                        resource_type="task", resource_id=str(marker["task_id"]),
                     ))
-                elif marker.origin == "manual":
+                elif marker["origin"] == "manual":
                     raise Conflict(
                         "This recovery point is being deleted or has already been deleted."
                     )
@@ -632,6 +631,8 @@ def create_task(task_type, volume_id=None, volume_name=None, source_backup_id=No
                     raise Conflict(
                         "This recovery point is being expired or has already expired under its retention policy."
                     )
+            if values["source_backup_id"]:
+                values["source_backup_id"] = normalize_backup_id(values["source_backup_id"])
         if not idempotency_key:
             result = conn.execute(tasks.insert().values(**values))
             return result.inserted_primary_key[0], True

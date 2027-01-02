@@ -1,9 +1,53 @@
 """Admission and dependency guards shared by cluster operations."""
+from uuid import UUID
+
 from sqlalchemy import and_, func, or_, select
 
 from app.db.schema import retention_deletions, tasks
 
 CLUSTER_OPERATIONS_LOCK = 0x4F445250
+
+
+def normalize_backup_id(raw):
+    """Return canonical lowercase UUID text when valid, or trimmed lowercase text."""
+    if isinstance(raw, UUID):
+        return str(raw)
+    if not isinstance(raw, str):
+        return ""
+    stripped = raw.strip()
+    if not stripped:
+        return ""
+    try:
+        return str(UUID(stripped))
+    except (ValueError, TypeError, AttributeError):
+        return stripped.lower()
+
+
+def find_deletion_marker(conn, cluster_id, backup_id, *, with_volume_id=False):
+    """Look up a deletion marker within one cluster using normalized backup identity."""
+    target_norm = normalize_backup_id(backup_id)
+    if not target_norm or cluster_id is None:
+        return None
+    if with_volume_id:
+        stmt = select(retention_deletions, tasks.c.volume_id).join(
+            tasks, tasks.c.id == retention_deletions.c.task_id,
+        )
+    else:
+        stmt = select(retention_deletions)
+    try:
+        target_hex = UUID(target_norm).hex
+    except (ValueError, TypeError, AttributeError):
+        match_clause = func.lower(func.trim(retention_deletions.c.backup_id)) == target_norm
+    else:
+        match_clause = func.lower(func.replace(func.trim(retention_deletions.c.backup_id), "-", "")) == target_hex
+    rows = conn.execute(
+        stmt.where(retention_deletions.c.cluster_id == cluster_id, match_clause)
+        .order_by(retention_deletions.c.task_id)
+    ).mappings().all()
+    for row in rows:
+        if normalize_backup_id(row["backup_id"]) == target_norm:
+            return row
+    return None
 
 
 def lock_cluster_operations(conn, cluster_id, *, wait=True):

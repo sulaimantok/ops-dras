@@ -281,11 +281,18 @@ def test_intent_releases_restore_when_backup_is_available(pg_app, outcome):
             with pytest.raises(Conflict):
                 db.create_task("restore", source_cluster_id=cluster, source_backup_id="old")
             inspect_cluster(cluster, now=NOW + RECONCILE_DELAY, apply=False, client=cinder)
+            assert delete.call_count == 1
+            with db.db_cursor() as conn:
+                row = conn.execute(select(retention_deletions)).mappings().first()
+                assert row is not None
+                assert row["deleted_at"] is None
+            with pytest.raises(Conflict):
+                db.create_task("restore", source_cluster_id=cluster, source_backup_id="old")
+            return
         assert delete.call_count == int(outcome != "preview")
         assert db.create_task("restore", source_cluster_id=cluster, source_backup_id="old")[1]
         action = {
             "preview": "skipped", "rejected": "rejected", "catalog_missing": "rejected",
-            "tls_ambiguous": "rechecked", "ambiguous": "rechecked", "http_500": "rechecked",
         }[outcome]
         assert f"retention.{action}" in {row["action"] for row in db.list_audit_logs()}
 

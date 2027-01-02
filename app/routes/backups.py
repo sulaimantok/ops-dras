@@ -9,6 +9,7 @@ from app.db.schema import tasks as tasks_table
 from app.formatting import format_duration
 from app.security.auth import get_current_user, login_required, roles_required
 from app.services.backup_deletion import delete_backup as manual_delete_backup
+from app.services.backup_safety import normalize_backup_id
 from app.services.openstack import OpenStackClient, OpenStackError, parse_size_gib
 
 bp = Blueprint("backups", __name__)
@@ -507,12 +508,13 @@ def restore_backup(task_id):
             )
             return _restore_reject_redirect(task_id, source_backup_id)
 
+    canonical_backup_id = normalize_backup_id(source_task["source_backup_id"])
     confirmed_retry_task_id = request.form.get("confirmed_retry_task_id", type=int)
     restore_task_id, created = db.create_task(
         task_type="restore",
         volume_id=source_task["volume_id"],
         volume_name=source_task["volume_name"],
-        source_backup_id=source_task["source_backup_id"],
+        source_backup_id=canonical_backup_id,
         source_cluster_id=source_task["source_cluster_id"],
         dest_cluster_id=dest_cluster_id,
         created_by=get_current_user()["username"],
@@ -520,7 +522,7 @@ def restore_backup(task_id):
         message="Queued",
         dest_volume_id=dest_volume_id,
         dest_volume_name=dest_volume_name,
-        idempotency_key=f"restore:{source_task['source_backup_id']}:{dest_cluster_id}:{dest_volume_id or 'new'}",
+        idempotency_key=f"restore:{canonical_backup_id}:{dest_cluster_id}:{dest_volume_id or 'new'}",
         max_attempts=current_app.config["TASK_MAX_ATTEMPTS"],
         confirmed_retry_task_id=confirmed_retry_task_id,
         restore_audit={"ip_address": request.remote_addr},

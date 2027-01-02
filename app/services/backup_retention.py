@@ -149,11 +149,12 @@ def _confirm_missing(client, volume_id, backup_id, *, expected_scope):
     return all(not (entry.get("volume_id") == volume_id and entry.get("id") == backup_id) for entry in backups)
 
 
-def _delete(conn, intent, client, now):
+def _delete(conn, intent, client, now, *, expected_scope):
     key, task_id, backup_id = _intent_key(intent["cluster_id"], intent["backup_id"]), intent["task_id"], intent["backup_id"]
+    expected = sanitize_scope(expected_scope)
     scope = _client_scope(client)
-    if scope is None:
-        logger.warning("Retention scope unavailable for task %s backup %s; skipping DELETE", task_id, backup_id)
+    if expected is None or scope != expected:
+        logger.warning("Retention scope mismatch or unavailable for task %s backup %s; skipping DELETE", task_id, backup_id)
         return
     # Commit the attempt marker and Cinder scope independently while holding the cluster lock.
     with db.db_cursor() as marker:
@@ -201,11 +202,14 @@ def _reconcile(conn, intent, backup, candidates, now, apply, volume_inventory=No
     elif backup.get("volume_id") == intent["volume_id"] and backup.get("status") == "available":
         attempted_at = intent["attempted_at"]
         if attempted_at is not None:
-            if now - attempted_at >= RECONCILE_DELAY:
-                _withdraw(conn, key, task_id, "retention.rechecked", now)
+            # Keep every attempted marker pending until terminal absence is proven on the original scope.
+            logger.warning(
+                "Retention attempted deletion still shows available for task %s backup %s; keeping pending",
+                task_id, backup_id,
+            )
         elif not apply or backup_id not in candidates or not _is_leaf(backup, intent["volume_id"]):
             _withdraw(conn, key, task_id, "retention.skipped", now)
-        else:
+        elif client_scope is not None:
             return True
     return False
 
@@ -259,6 +263,14 @@ def inspect_cluster(cluster_id, *, now=None, apply=False, client=None):
     for intent in pending:
         if intent["origin"] == "manual":
             continue
+        inv_scope = inventory_scopes.get(intent["volume_id"])
+        pre_det_scope = _client_scope(client)
+        if pre_det_scope is not None and inv_scope is not None and pre_det_scope != inv_scope:
+            logger.warning(
+                "Retention scope drifted before detail read for task %s; skipping",
+                intent["task_id"],
+            )
+            continue
         try:
             details[intent["backup_id"]] = _backup_details(client, intent["backup_id"])
             detail_scopes[intent["backup_id"]] = _client_scope(client)
@@ -299,11 +311,12 @@ def inspect_cluster(cluster_id, *, now=None, apply=False, client=None):
                 conn, intent, details[backup_id], candidates, now, apply, inventory.get(volume_id),
                 client_scope=matched_scope,
             ):
-                eligible.append(intent)
+                eligible.append((intent, matched_scope))
         if manual_pending:
             return 0
         if eligible:
-            _delete(conn, eligible[0], client, fixed_now if fixed_now is not None else utcnow())
+            target_intent, target_scope = eligible[0]
+            _delete(conn, target_intent, client, fixed_now if fixed_now is not None else utcnow(), expected_scope=target_scope)
             return 0
         for intent in pending:
             candidates.pop(intent["backup_id"], None)

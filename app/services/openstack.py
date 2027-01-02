@@ -93,6 +93,41 @@ def friendly_cluster_error(cluster_name, exc):
     return summary, str(exc)
 
 
+def sanitize_scope(raw_scope):
+    """Validate and normalize a (cinder_endpoint, project_id) pair without secrets."""
+    if not isinstance(raw_scope, (tuple, list)) or len(raw_scope) != 2:
+        return None
+    endpoint, project_id = raw_scope
+    if not isinstance(endpoint, str) or not isinstance(project_id, str):
+        return None
+    endpoint = endpoint.strip()
+    project_id = project_id.strip()
+    if not endpoint or not project_id:
+        return None
+    parsed = urlsplit(endpoint)
+    scheme = parsed.scheme.lower()
+    if (
+        scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    host = parsed.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    default_port = 80 if scheme == "http" else 443
+    netloc = host if port is None or port == default_port else f"{host}:{port}"
+    path = parsed.path.rstrip("/")
+    return (f"{scheme}://{netloc}{path}", project_id)
+
+
 class OpenStackClient:
     VOLUME_RESTORE_IN_PROGRESS_STATUSES = frozenset({"restoring-backup", "creating"})
     VOLUME_RESTORE_FAILURE_STATUSES = frozenset({"error_restoring", "error", "error_deleting", "deleting"})
@@ -414,7 +449,14 @@ class OpenStackClient:
         return volume
 
     def get_backup(self, backup_id):
-        resp = self._request("GET", f"/backups/{backup_id}")
+        resp = self._request("GET", f"/backups/{backup_id}", allow_redirects=False)
+        if 300 <= resp.status_code < 400:
+            raise OpenStackError(
+                f"Cinder redirected the backup request (HTTP {resp.status_code})",
+                code="cinder_redirect",
+                http_status=resp.status_code,
+                retryable=False,
+            )
         payload = self._json(resp, resp.url)
         backup = payload.get("backup") if isinstance(payload, dict) else None
         if not isinstance(backup, dict):
@@ -439,20 +481,11 @@ class OpenStackClient:
             self._deadline = previous_deadline
 
     def get_scope(self):
-        """Return the resolved (cinder_endpoint, project_id) scope without secrets."""
-        endpoint = self._cinder_endpoint.rstrip("/") if isinstance(self._cinder_endpoint, str) else ""
-        if endpoint:
-            parsed = urlsplit(endpoint)
-            if (
-                parsed.scheme not in {"http", "https"}
-                or not parsed.netloc
-                or parsed.username is not None
-                or parsed.password is not None
-                or parsed.query
-                or parsed.fragment
-            ):
-                return ("", "")
-        return (endpoint, (self.project_id or "").strip())
+        """Return the normalized (cinder_endpoint, project_id) scope without secrets."""
+        endpoint = self._cinder_endpoint if isinstance(self._cinder_endpoint, str) else ""
+        project_id = self.project_id if isinstance(self.project_id, str) else ""
+        normalized = sanitize_scope((endpoint, project_id))
+        return normalized if normalized is not None else ("", "")
 
     def list_backups(self, volume_id=None):
         params = {"volume_id": volume_id} if volume_id else None
@@ -462,12 +495,19 @@ class OpenStackClient:
     def list_backups_strict(self, volume_id):
         """Return a verified, non-paginated backup list for one volume."""
         params = {"volume_id": volume_id}
-        resp = self._request("GET", "/backups/detail", params=params)
+        resp = self._request("GET", "/backups/detail", params=params, allow_redirects=False)
+        if 300 <= resp.status_code < 400:
+            raise OpenStackError(
+                f"Cinder redirected the backup inventory request (HTTP {resp.status_code})",
+                code="cinder_redirect",
+                http_status=resp.status_code,
+                retryable=False,
+            )
         payload = self._json(resp, resp.url)
         if not isinstance(payload, dict) or not isinstance(payload.get("backups"), list):
             raise OpenStackError("OpenStack returned an invalid backup list", code="invalid_inventory")
         for link_key in ("backups_links", "backup_links"):
-            if link_key not in payload or payload[link_key] is None:
+            if link_key not in payload:
                 continue
             links = payload[link_key]
             if not isinstance(links, list):
@@ -481,7 +521,7 @@ class OpenStackClient:
                 if rel.strip().lower() == "next":
                     raise OpenStackError("OpenStack backup inventory is incomplete", code="incomplete_inventory")
         backups = payload["backups"]
-        if "count" in payload and payload["count"] is not None:
+        if "count" in payload:
             count = payload["count"]
             if not isinstance(count, int) or isinstance(count, bool) or count < 0:
                 raise OpenStackError("OpenStack backup inventory count is invalid", code="incomplete_inventory")

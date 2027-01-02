@@ -145,6 +145,9 @@ def test_delete_backup_rejects_invalid_uuid_before_network(request):
     ({"backups": [], "backup_links": ["bad"]}, "incomplete_inventory"),
     ({"backups": [], "backups_links": "bad"}, "incomplete_inventory"),
     ({"backups": [], "backup_links": "bad"}, "incomplete_inventory"),
+    ({"backups": [], "backups_links": None}, "incomplete_inventory"),
+    ({"backups": [], "backup_links": None}, "incomplete_inventory"),
+    ({"backups": [], "count": None}, "incomplete_inventory"),
     ({"backups": [], "count": 1}, "incomplete_inventory"),
     ({"backups": [], "count": "0"}, "incomplete_inventory"),
     ({"backups": [], "count": True}, "incomplete_inventory"),
@@ -182,8 +185,53 @@ def test_list_backups_strict_accepts_complete_array_and_previous_link(request):
     assert client.get_scope() == ("https://cinder.example/v3/project-id", "project-id")
 
 
+@patch("app.services.openstack.requests.request")
+def test_list_backups_strict_accepts_absent_pagination_metadata(request):
+    response = Mock(status_code=200, url="https://cinder.example/v3/project-id/backups/detail")
+    response.json.return_value = {"backups": []}
+    request.return_value = response
+
+    client = _authenticated_client()
+    assert client.list_backups_strict("vol-1") == []
+    assert request.call_args.kwargs["allow_redirects"] is False
+
+
+@pytest.mark.parametrize("status_code", [302, 307])
+@patch("app.services.openstack.requests.request")
+def test_evidential_gets_disable_redirects_and_never_prove_absence(request, status_code):
+    backup_id = str(uuid4())
+    volume_id = str(uuid4())
+    scope = ("https://cinder.example/v3/project-id", "project-id")
+    redirect_resp = Mock(status_code=status_code, url="https://cinder.example/v3/project-id/backups")
+    request.return_value = redirect_resp
+
+    client = _authenticated_client()
+    with pytest.raises(OpenStackError) as get_error:
+        client.get_backup(backup_id)
+    assert get_error.value.code == "cinder_redirect"
+    assert request.call_args.kwargs["allow_redirects"] is False
+
+    with pytest.raises(OpenStackError) as list_error:
+        client.list_backups_strict(volume_id)
+    assert list_error.value.code == "cinder_redirect"
+    assert request.call_args.kwargs["allow_redirects"] is False
+
+    assert backup_deletion._remote_absent(client, volume_id, backup_id, expected_scope=scope) is False
+
+    # A 404 detail followed by a redirected inventory must also fail closed.
+    not_found_resp = Mock(status_code=404, url="https://cinder.example/v3/project-id/backups/" + backup_id, text="")
+    request.side_effect = [not_found_resp, redirect_resp]
+    assert backup_deletion._remote_absent(client, volume_id, backup_id, expected_scope=scope) is False
+
+
 @pytest.mark.parametrize("raw_scope,expected", [
     (("https://cinder.example/v3/proj-a/", "proj-a"), ("https://cinder.example/v3/proj-a", "proj-a")),
+    (("HTTPS://Cinder.Example:443/v3/Proj-A/", "proj-a"), ("https://cinder.example/v3/Proj-A", "proj-a")),
+    (("HTTP://CINDER.EXAMPLE:80/v3/Proj-A/", "proj-a"), ("http://cinder.example/v3/Proj-A", "proj-a")),
+    (("https://Cinder.Example:8776/v3/Proj-A/", "proj-a"), ("https://cinder.example:8776/v3/Proj-A", "proj-a")),
+    (("HTTPS://[2001:DB8::1]:443/v3/Proj-A/", "proj-a"), ("https://[2001:db8::1]/v3/Proj-A", "proj-a")),
+    (("https://[2001:DB8::1]:8776/v3/Proj-A", "proj-a"), ("https://[2001:db8::1]:8776/v3/Proj-A", "proj-a")),
+    (("https://cinder.example:abc/v3/proj-a", "proj-a"), None),
     (("", "proj-a"), None),
     (("https://cinder.example/v3/proj-a", ""), None),
     (("https://user:pass@cinder.example/v3/proj-a", "proj-a"), None),
@@ -224,11 +272,19 @@ def test_remote_absent_requires_404_strict_inventory_and_matching_scope():
     client.get_scope.return_value = ("https://cinder.example/v3/proj-b", "proj-b")
     client.get_backup.side_effect = OpenStackError("missing", code="cinder_http", http_status=404)
     assert backup_deletion._remote_absent(client, volume_id, backup_id, expected_scope=scope) is False
+    client.get_backup.assert_not_called()
+    client.list_backups_strict.assert_not_called()
+
+    # Cold client (unknown initial scope) that resolves to a different catalog on get_backup fails closed.
+    client = Mock()
+    client.get_scope.side_effect = [("", ""), ("https://cinder.example/v3/proj-b", "proj-b")]
+    client.get_backup.side_effect = OpenStackError("missing", code="cinder_http", http_status=404)
+    assert backup_deletion._remote_absent(client, volume_id, backup_id, expected_scope=scope) is False
     client.list_backups_strict.assert_not_called()
 
     # Scope switching mid-reconciliation (e.g., after re-auth) must fail closed
     client = Mock()
-    client.get_scope.side_effect = [scope, ("https://cinder.example/v3/proj-b", "proj-b")]
+    client.get_scope.side_effect = [scope, scope, ("https://cinder.example/v3/proj-b", "proj-b")]
     client.get_backup.side_effect = OpenStackError("missing", code="cinder_http", http_status=404)
     client.list_backups_strict.return_value = []
     assert backup_deletion._remote_absent(client, volume_id, backup_id, expected_scope=scope) is False

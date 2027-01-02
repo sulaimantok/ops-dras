@@ -100,35 +100,49 @@ The dedicated policy diagram below shows the `v0.3.0` implementation.
 
 - `OpenStackClient.delete_backup()` provides a single streaming, non-redirected,
   non-retried `DELETE /backups/<uuid>` call bounded to 5 seconds, shared by
-  automated retention and manual deletion. `OpenStackClient.list_backups_strict()`
-  requires an explicit `backups` array, rejects pagination links (`rel: next`)
-  and invalid metadata in both `backups_links` and `backup_links`, rejects
-  non-integer or truncated `count`, and validates every entry's `id` and
-  `volume_id`.
+  automated retention and manual deletion. `OpenStackClient.get_backup()` and
+  `OpenStackClient.list_backups_strict()` disable HTTP redirects
+  (`allow_redirects=False`) and reject `3xx` responses so redirected `404` or
+  empty list payloads cannot prove absence. `list_backups_strict()` requires an
+  explicit `backups` array, rejects explicit `null` or pagination links
+  (`rel: next`) and invalid metadata in both `backups_links` and
+  `backup_links`, rejects explicit `null`, non-integer, or truncated `count`,
+  and validates every entry's `id` and `volume_id`.
 - `app/services/backup_safety.py` shares `CLUSTER_OPERATIONS_LOCK`,
-  `lock_cluster_operations()`, `is_leaf()`, `cluster_busy()`,
+  `lock_cluster_operations()`, `normalize_backup_id()`,
+  `find_deletion_marker()`, `is_leaf()`, `cluster_busy()`,
   `pending_deletion()`, `has_pending_deletion_for_cluster()`, and
-  `pending_manual_deletion_for_volume()` so backup admission, restores,
-  retention, manual deletions, schedule/policy updates, and cluster scope or
-  delete mutations serialize on PostgreSQL.
+  `pending_manual_deletion_for_volume()` so backup admission, restores
+  (including legacy mixed-case UUID rows), retention, manual deletions,
+  schedule/policy updates, and cluster scope or delete mutations serialize on
+  PostgreSQL.
 - Migration `20270102_5b_delete_intent` (from `20270102_4b_user_account_center`)
   adds `origin` (`retention` or `manual`), `actor`, `cinder_endpoint`, and
   `project_id` to `retention_deletions` (without credentials) and refuses
-  downgrade while any manual intent is still pending. Stop writers before
-  downgrade; completed manual intents lose those attributes after downgrade.
+  downgrade while any manual intent is still pending. Pre-release dev DBs
+  stamped with an earlier draft of `20270102_5b_delete_intent` are unsupported.
+  Stop writers before downgrade; completed manual intents lose those
+  attributes after downgrade.
 - `POST /backups/<int:cluster_id>/<backup_id>/delete` returns JSON `401` before
   CSRF for expired sessions, enforces CSRF (form field or `X-CSRF-Token`),
-  re-verifies `session_version` and live database admin role under a `users`
-  row share lock, verifies at least one other succeeded backup for
-  `(cluster_id, volume_id)` (normalized UUIDs) is confirmed `available` in
-  Cinder, commits deletion intent and resolved `(cinder_endpoint, project_id)`
-  scope on the lock-holding transaction before sending HTTP `DELETE`, and
+  re-verifies `session_version` (requiring a valid integer `>= 1` on direct
+  service calls) and live database admin role under a `users` row share lock,
+  verifies at least one other succeeded backup for `(cluster_id, volume_id)`
+  (normalized UUIDs) is confirmed `available` in Cinder, commits deletion
+  intent and normalized `(cinder_endpoint, project_id)` scope (lowercased
+  scheme/host, default ports stripped, path case and non-default ports
+  preserved) on the lock-holding transaction before sending HTTP `DELETE`, and
   returns `200` only after remote absence is confirmed (`404` plus complete
-  `list_backups_strict(volume_id)` matching the persisted scope). Ambiguous
-  `5xx`, timeout, redirect, scope mismatch/unknown, or asynchronous pending
-  results return `202` and keep the marker pending without resending `DELETE`.
-- Time- or `GET available`-based withdrawal (`/delete/clear`) is intentionally
-  disabled so delayed `DELETE` requests cannot delete a newly restored backup.
+  `list_backups_strict(volume_id)` matching the persisted scope across
+  requests, including warm clients). Ambiguous `5xx`, timeout, redirect, scope
+  drift/unknown, or asynchronous pending results return `202` and keep the
+  marker pending without resending `DELETE`. Gateway `4xx` replay behavior,
+  real 5-second timeouts, and reverse-proxy duplicate `X-CSRF-Token` handling
+  remain deployment/lab-dependent.
+- Time- or `GET available`-based withdrawal is intentionally disabled for all
+  attempted markers (manual and retention) so delayed `DELETE` requests cannot
+  delete a newly restored backup. Only never-attempted retention plans can be
+  withdrawn.
 - Terminal transitions and `unverified` audits are written under the cluster
   lock and emitted at most once per pending intent, including from
   `policy-worker`.
