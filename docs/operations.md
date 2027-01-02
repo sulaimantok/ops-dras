@@ -102,11 +102,13 @@ read-only and policy write endpoints (`POST /backup-policies/...`) return HTTP
    An expiration marker hides the point from recovery and volume coverage
    while Cinder confirms the result. Disabling deletion stops new DELETE
    requests and continues reconciliation. Cinder HTTP 404 marks `deleted_at`
-   only after `list_backups` for that volume succeeds and omits the backup ID.
-   A restore request withdraws an unsent retention intent (`attempted_at` and
-   `deleted_at` still `NULL`) under the cluster lock. A confirmed rejection or a
-   fresh available status after an ambiguous attempt releases the marker. The
-   original task stays in history.
+   only after `list_backups_strict` for that volume succeeds without redirects
+   from the recorded scope and omits the backup ID. A restore request withdraws
+   an unsent retention intent (`attempted_at` and `deleted_at` still `NULL`)
+   under the cluster lock. A confirmed rejection releases the marker. An
+   attempted deletion whose status still shows `available` stays pending until
+   terminal absence is proven on the original recorded scope. The original task
+   stays in history.
 4. As an admin, create a disabled notification channel and enable it when its
    destination is ready. Review deliveries under **Failure notifications**.
    An enable action applies to future terminal failures. Disable an obsolete
@@ -116,31 +118,218 @@ Viewers can read schedules. Policy assignment, policy limits, notification
 destinations, and channel state require the admin role. Channel configuration
 is encrypted at rest and omitted from the page after saving.
 
-### Editing cluster endpoints during retention
+### Editing cluster endpoints during pending deletions
 
-Do not change a cluster's `auth_url`, project (`project_id` or `project_name`),
-or `region` whenever any row in `retention_deletions` has `deleted_at IS NULL`,
-regardless of `RETENTION_DELETE_ENABLED` (including `0`, because reconciliation
-still runs when automatic deletion is disabled).
+While any row in `retention_deletions` has `deleted_at IS NULL` (manual or
+retention), the application blocks cluster deletion and OpenStack scope changes
+(`auth_url`, `auth_method`, `username`, `app_cred_id`, `project_name`,
+`project_id`, `user_domain`, `project_domain`, `region`) under the cluster
+advisory lock, regardless of `RETENTION_DELETE_ENABLED`. Non-scope updates such
+as `name` or rotating `password`/`app_cred_secret` remain allowed.
 
-Rows in `retention_deletions` reference the cluster by ID. Repointing a cluster
-before pending rows settle can cause reconciliation against the new endpoint or
-project to receive HTTP `404` and mark live backups on the old target as deleted
-(`deleted_at` populated), making them unrestorable through ops-dras. When
-`RETENTION_DELETE_ENABLED=1`, repointing can also send Cinder delete requests to
-the wrong OpenStack endpoint or project.
+Every attempted deletion intent records its resolved `(cinder_endpoint,
+project_id)` scope (without credentials). Retry and `policy-worker`
+reconciliation keep an intent pending whenever the live client scope differs or
+the stored scope is missing, including when the Keystone catalog changes
+without changing the stored cluster configuration.
 
-The UI does not show pending retention deletions. Check the database directly
-before editing a cluster's endpoint, project, or region:
+Check pending rows before planning endpoint changes or rollback:
 
 ```sql
 SELECT COUNT(*) FROM retention_deletions WHERE deleted_at IS NULL;
 ```
 
-Wait until the count is `0` before making the change (set
-`RETENTION_DELETE_ENABLED=0` first if you want to stop new retention intents
-while existing rows finish reconciling), or register a separate cluster entry
-instead.
+Wait until the count is `0` before changing scope or deleting the cluster (set
+`RETENTION_DELETE_ENABLED=0` first to stop new retention intents while existing
+rows reconcile), or register a separate cluster entry instead.
+
+### Stuck deletion marker recovery runbook
+
+Use this procedure for any pending deletion marker (`deleted_at IS NULL`) that
+cannot clear automatically, including manual intents, retention intents with a
+recorded scope, and legacy retention intents with `NULL` scope.
+
+1. **Stop all writers before manual database changes.** Stop the `ops-dras`
+   web app, `policy-worker`, and `worker` (or any external scheduler) so no
+   process can send or reconcile requests while you inspect and update rows.
+2. **List pending markers (read-only).** Note that `retention_deletions` uses
+   composite primary key `(cluster_id, backup_id)` with unique integer
+   `task_id` (there is no `id` column):
+
+   ```sql
+   SELECT task_id, cluster_id, backup_id, origin, actor,
+          requested_at, attempted_at, cinder_endpoint, project_id
+   FROM retention_deletions
+   WHERE deleted_at IS NULL
+   ORDER BY requested_at, task_id;
+   ```
+
+3. **Verify evidence before changing any row.**
+   - Identify the exact original `(cinder_endpoint, project_id)` scope. For
+     `NULL`-scope rows, never assume the current cluster configuration matches
+     the original scope without external proof (for example Keystone/Cinder
+     logs or change records).
+   - Confirm the terminal backup state in OpenStack Cinder on that original
+     scope, and confirm no `DELETE` request is in flight or queued at the
+     gateway or proxy.
+   - Never resend `DELETE` automatically while a marker is pending.
+4. **Update exactly one row inside a transaction.** Replace the placeholders
+   with values from step 2 and verify `UPDATE 1` or `DELETE 1` before
+   committing; run `ROLLBACK;` if the row count is anything else.
+
+   If the backup is proven permanently absent on the original scope:
+
+   ```sql
+   BEGIN;
+   UPDATE retention_deletions
+   SET deleted_at = NOW()
+   WHERE task_id = :task_id
+     AND cluster_id = :cluster_id
+     AND backup_id = :backup_id
+     AND deleted_at IS NULL;
+   COMMIT;
+   ```
+
+   If the backup is proven still present (`available`) on the original scope
+   with zero queued or in-flight `DELETE` (for example a gateway `503` that
+   never reached Cinder):
+
+   ```sql
+   BEGIN;
+   DELETE FROM retention_deletions
+   WHERE task_id = :task_id
+     AND cluster_id = :cluster_id
+     AND backup_id = :backup_id
+     AND deleted_at IS NULL;
+   COMMIT;
+   ```
+
+5. **Record the intervention before restarting writers.** Log the ticket or
+   incident ID, operator name, supporting OpenStack evidence, timestamp, and
+   exact SQL executed with row count. Then restart writers and confirm normal
+   reconciliation.
+
+### Upgrade and recovery for legacy `NULL`-scope retention markers
+
+Before upgrading from `v0.3.0` (`20270101_08`) or `4B`
+(`20270102_4b_user_account_center`):
+
+1. Set `RETENTION_DELETE_ENABLED=0` and restart `policy-worker` to stop new
+   retention deletion attempts.
+2. Wait for or verify existing attempted markers (`attempted_at IS NOT NULL AND
+   deleted_at IS NULL`) before running the upgrade.
+3. Legacy rows migrated to `20270102_5b_delete_intent` keep `cinder_endpoint`
+   and `project_id` as `NULL` because their original resolved scope was not
+   recorded. Do not retroactively backfill scope from current cluster settings
+   without external proof.
+4. For any `NULL`-scope marker that remains pending after upgrade, follow the
+   [Stuck deletion marker recovery runbook](#stuck-deletion-marker-recovery-runbook)
+   above with proof of both the original scope and terminal outcome.
+
+Pre-release development databases already stamped with an earlier draft of
+`20270102_5b_delete_intent` are unsupported. Supported upgrades start from
+released `v0.3.0` or `4B`.
+
+### Manual Delete Backup API (backend only)
+
+No UI control calls this endpoint yet. It is distinct from
+`Remove from history` (`POST /tasks/<task_id>/delete`, with legacy alias
+`POST /backups/<task_id>/delete`), which deletes only local task rows.
+
+- **Route:** `POST /backups/<int:cluster_id>/<backup_id>/delete`
+  - Non-UUID `<backup_id>` values reach the handler and return JSON `400`
+    (`invalid_backup_id`).
+  - `<int:cluster_id>` matches non-negative integers only: `0` reaches the
+    handler and returns JSON `400` (`invalid_cluster_id`); negative or
+    non-numeric cluster path segments return Flask routing `404`.
+- **No time-based clear endpoint:** time-based or `GET available` marker
+  withdrawal is intentionally not exposed. Elapsed time and a single `GET`
+  returning `available` cannot prove that an ambiguous or delayed `DELETE` will
+  not still execute in Cinder. Keep pending markers intact (both manual and
+  attempted retention) until reconciliation confirms absence on the original
+  `(cinder_endpoint, project_id)` scope.
+- **Access & ordering:** unauthenticated or expired sessions return JSON `401`
+  (`{"error": "session_expired"}`) before CSRF validation. Authenticated
+  requests enforce CSRF via the `csrf_token` form field or `X-CSRF-Token`
+  header (`400 invalid_csrf`), then re-verify both `session_version` and the
+  live PostgreSQL admin role under a `users` row share lock (`401
+  session_expired` if rotated mid-request, `403 admin_required` if not admin).
+  Direct calls to the destructive service entry point also require a valid
+  integer `expected_session_version >= 1` and fail closed otherwise.
+  Reverse-proxy handling of duplicate `X-CSRF-Token` headers is
+  deployment-dependent and should be verified on the target ingress.
+- **Database requirement:** PostgreSQL only. On SQLite, the endpoint fails
+  closed with HTTP `503` (`locking_unavailable`) without contacting OpenStack.
+- **JSON responses:**
+  - `200`: `{"status": "deleted", "reason": "verified_absent"}` (only after
+    `get_backup()` returns `404` and a complete, non-paginated
+    `list_backups_strict(volume_id)` response from the exact normalized
+    `(cinder_endpoint, project_id)` scope omits the ID; evidential GETs disable
+    HTTP redirects (`allow_redirects=False`) and reject `3xx`, pagination in
+    both `backups_links` and `backup_links`, explicit `null` for `count`,
+    `backups_links`, or `backup_links`, missing/invalid `rel`, and invalid or
+    truncated `count`)
+  - `202`: `{"status": "unverified", "reason": "result_unknown"}` (asynchronous
+    delete still in progress, timeout, `5xx`, redirect, scope drift or unknown
+    scope, or unexpected failure; ambiguous `DELETE` failures always return
+    `202` on the initial request, and retries reconcile without resending
+    `DELETE`. Note that gateway `4xx` replay behavior and real 5-second request
+    timeout behavior depend on the target OpenStack gateway and lab.)
+  - `400`: invalid or missing CSRF token, malformed JSON, cluster ID `0` or
+    out of PostgreSQL `int4` range, non-UUID backup ID, or `confirm_backup_id`
+    mismatch
+  - `401`: unauthenticated, expired, or mid-request revoked session
+    (`{"error": "session_expired"}`)
+  - `403`: non-admin role (`{"status": "blocked", "reason": "admin_required"}`)
+  - `409`: safety guard blocked (`backup_not_recorded`, `backup_not_verified`,
+    `volume_unknown`, `restore_in_progress`, `cluster_busy`, `deletion_pending`,
+    `retention_protected`, `policy_protected`, `last_copy`, `dependent_backup`,
+    `cluster_not_found`, `live_status_unknown`, `live_backup_not_safe`) or
+    definitive Cinder rejection (`remote_rejected`)
+  - `503`: PostgreSQL advisory locking unavailable (`locking_unavailable`)
+- **Guards (fail closed):** blocks queued, running, or unverified tasks on the
+  cluster; active, queued, or unverified restores referencing the backup
+  (normalized UUID comparison); any pending deletion on the cluster; backups on
+  a volume with an enabled schedule or attached retention policy; the last
+  surviving copy for `(source_cluster_id, volume_id)`, requiring at least one
+  other succeeded DB backup (excluding mixed-case duplicates of the target UUID)
+  to also be confirmed `available` in Cinder via strict inventory; any local
+  child task (normalized `parent_backup_id`) whose deletion is not confirmed
+  (`deleted_at IS NOT NULL`); and any live Cinder response where
+  `status != "available"`, normalized `id` or `volume_id` mismatches, or
+  `has_dependent_backups` is not strictly `False`.
+- **Intent durability & serialization:** the manual deletion intent,
+  `cinder_endpoint`, `project_id`, and `backup.delete.requested` audit event
+  commit on the exact PostgreSQL transaction holding `CLUSTER_OPERATIONS_LOCK`
+  before HTTP `DELETE` is sent. A dropped session rolls back without sending
+  `DELETE`. Schedule creation, schedule activation, retention policy
+  attachment, cluster deletion, and OpenStack scope changes acquire the same
+  cluster advisory lock and refuse conflicting mutations while deletion intents
+  are pending.
+- **Audit trail:** logs `backup.delete.requested`, `backup.delete.blocked`
+  (including `session_expired`, `invalid_csrf`, `admin_required`,
+  `invalid_json`, `invalid_backup_id`, and `invalid_cluster_id`),
+  `backup.delete.succeeded`, `backup.delete.rejected`, and
+  `backup.delete.unverified` with static reason codes and no credentials.
+  Terminal transitions and `unverified` events are written under the cluster
+  lock and emitted at most once per pending intent, including when
+  `policy-worker` reconciles an aborted intent.
+- **Admission & scheduler interaction:** while a manual deletion intent is
+  pending on a cluster (`deleted_at IS NULL`), manual backup admission pauses
+  (flashing the conflict message on `/volumes/backup`), scheduled backup scans
+  filter that cluster before `LIMIT 50` so other clusters are not starved, and
+  restore admission refuses the target backup without withdrawing the manual
+  marker. Existing retention intents do not block unrelated manual backup
+  admission.
+- **Operator recovery for stuck deletion markers:** never resend `DELETE`
+  automatically. Follow the
+  [Stuck deletion marker recovery runbook](#stuck-deletion-marker-recovery-runbook)
+  for manual, retention, and legacy `NULL`-scope markers.
+- **Migration rollback:** stop writers (`ops-dras` web app and
+  `policy-worker`) before downgrading. Downgrading `20270102_5b_delete_intent`
+  to `20270102_4b_user_account_center` is refused while any pending manual
+  deletion intent exists. Completed manual intents lose `origin`, `actor`,
+  `cinder_endpoint`, and `project_id` attribution after downgrade.
 
 ### Notification destinations
 

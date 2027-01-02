@@ -1,13 +1,15 @@
 from datetime import datetime, timezone
 import time
 
-from flask import Blueprint, current_app, flash, g, redirect, render_template, request, url_for
+from flask import Blueprint, current_app, flash, g, jsonify, redirect, render_template, request, url_for
 from sqlalchemy import and_, case, func, or_, select
 
 from app import db
 from app.db.schema import tasks as tasks_table
 from app.formatting import format_duration
 from app.security.auth import get_current_user, login_required, roles_required
+from app.services.backup_deletion import delete_backup as manual_delete_backup
+from app.services.backup_safety import normalize_backup_id
 from app.services.openstack import OpenStackClient, OpenStackError, parse_size_gib
 
 bp = Blueprint("backups", __name__)
@@ -506,12 +508,13 @@ def restore_backup(task_id):
             )
             return _restore_reject_redirect(task_id, source_backup_id)
 
+    canonical_backup_id = normalize_backup_id(source_task["source_backup_id"])
     confirmed_retry_task_id = request.form.get("confirmed_retry_task_id", type=int)
     restore_task_id, created = db.create_task(
         task_type="restore",
         volume_id=source_task["volume_id"],
         volume_name=source_task["volume_name"],
-        source_backup_id=source_task["source_backup_id"],
+        source_backup_id=canonical_backup_id,
         source_cluster_id=source_task["source_cluster_id"],
         dest_cluster_id=dest_cluster_id,
         created_by=get_current_user()["username"],
@@ -519,7 +522,7 @@ def restore_backup(task_id):
         message="Queued",
         dest_volume_id=dest_volume_id,
         dest_volume_name=dest_volume_name,
-        idempotency_key=f"restore:{source_task['source_backup_id']}:{dest_cluster_id}:{dest_volume_id or 'new'}",
+        idempotency_key=f"restore:{canonical_backup_id}:{dest_cluster_id}:{dest_volume_id or 'new'}",
         max_attempts=current_app.config["TASK_MAX_ATTEMPTS"],
         confirmed_retry_task_id=confirmed_retry_task_id,
         restore_audit={"ip_address": request.remote_addr},
@@ -551,6 +554,41 @@ def restore_backup(task_id):
 @roles_required("admin", "operator")
 def restore_backup_legacy(task_id):
     return restore_backup(task_id)
+
+
+def _parse_confirm_backup_id(cluster_id):
+    if request.is_json:
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            user = get_current_user()
+            db.create_audit_log(
+                user["username"] if user else "anonymous",
+                "backup.delete.blocked", "backup", f"{cluster_id}/invalid",
+                "invalid_json", request.remote_addr,
+            )
+            return None, (jsonify({"status": "blocked", "reason": "invalid_json"}), 400)
+        return payload.get("confirm_backup_id"), None
+    return request.form.get("confirm_backup_id"), None
+
+
+@bp.route("/backups/<int:cluster_id>/<backup_id>/delete", methods=["POST"])
+@roles_required("admin")
+def delete_backup(cluster_id, backup_id):
+    confirm_backup_id, error = _parse_confirm_backup_id(cluster_id)
+    if error is not None:
+        return error
+    current_user = get_current_user()
+    result = manual_delete_backup(
+        cluster_id,
+        str(backup_id),
+        confirm_backup_id,
+        actor_id=current_user["id"],
+        expected_session_version=int(current_user.get("session_version") or 1),
+        ip_address=request.remote_addr,
+    )
+    if result.http_status == 401:
+        return jsonify({"error": "session_expired"}), 401
+    return jsonify({"status": result.status, "reason": result.reason}), result.http_status
 
 
 @bp.route("/tasks/<int:task_id>/delete", methods=["POST"])

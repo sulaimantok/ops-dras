@@ -9,6 +9,8 @@ backup, export/import record, restore).
 import logging
 import os
 import time
+from urllib.parse import urlsplit
+from uuid import UUID
 
 import requests
 
@@ -89,6 +91,41 @@ def friendly_cluster_error(cluster_name, exc):
     else:
         summary = f"Could not load data from {cluster_name}."
     return summary, str(exc)
+
+
+def sanitize_scope(raw_scope):
+    """Validate and normalize a (cinder_endpoint, project_id) pair without secrets."""
+    if not isinstance(raw_scope, (tuple, list)) or len(raw_scope) != 2:
+        return None
+    endpoint, project_id = raw_scope
+    if not isinstance(endpoint, str) or not isinstance(project_id, str):
+        return None
+    endpoint = endpoint.strip()
+    project_id = project_id.strip()
+    if not endpoint or not project_id:
+        return None
+    parsed = urlsplit(endpoint)
+    scheme = parsed.scheme.lower()
+    if (
+        scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    host = parsed.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    default_port = 80 if scheme == "http" else 443
+    netloc = host if port is None or port == default_port else f"{host}:{port}"
+    path = parsed.path.rstrip("/")
+    return (f"{scheme}://{netloc}{path}", project_id)
 
 
 class OpenStackClient:
@@ -412,7 +449,14 @@ class OpenStackClient:
         return volume
 
     def get_backup(self, backup_id):
-        resp = self._request("GET", f"/backups/{backup_id}")
+        resp = self._request("GET", f"/backups/{backup_id}", allow_redirects=False)
+        if 300 <= resp.status_code < 400:
+            raise OpenStackError(
+                f"Cinder redirected the backup request (HTTP {resp.status_code})",
+                code="cinder_redirect",
+                http_status=resp.status_code,
+                retryable=False,
+            )
         payload = self._json(resp, resp.url)
         backup = payload.get("backup") if isinstance(payload, dict) else None
         if not isinstance(backup, dict):
@@ -422,10 +466,76 @@ class OpenStackClient:
             )
         return backup
 
+    def delete_backup(self, backup_id):
+        # Read response headers only; retrying a destructive request can hide its outcome.
+        previous_deadline = self._deadline
+        deadline = time.monotonic() + 5
+        self._deadline = min(previous_deadline, deadline) if previous_deadline is not None else deadline
+        try:
+            with self._request(
+                "DELETE", f"/backups/{UUID(backup_id)}", allow_redirects=False, retry_on_401=False, stream=True,
+            ) as response:
+                if not 200 <= response.status_code < 300:
+                    raise OpenStackError("Cinder deletion result is unknown", code="retention_delete_unknown")
+        finally:
+            self._deadline = previous_deadline
+
+    def get_scope(self):
+        """Return the normalized (cinder_endpoint, project_id) scope without secrets."""
+        endpoint = self._cinder_endpoint if isinstance(self._cinder_endpoint, str) else ""
+        project_id = self.project_id if isinstance(self.project_id, str) else ""
+        normalized = sanitize_scope((endpoint, project_id))
+        return normalized if normalized is not None else ("", "")
+
     def list_backups(self, volume_id=None):
         params = {"volume_id": volume_id} if volume_id else None
         resp = self._request("GET", "/backups/detail", params=params)
         return self._json(resp, resp.url).get("backups", [])
+
+    def list_backups_strict(self, volume_id):
+        """Return a verified, non-paginated backup list for one volume."""
+        params = {"volume_id": volume_id}
+        resp = self._request("GET", "/backups/detail", params=params, allow_redirects=False)
+        if 300 <= resp.status_code < 400:
+            raise OpenStackError(
+                f"Cinder redirected the backup inventory request (HTTP {resp.status_code})",
+                code="cinder_redirect",
+                http_status=resp.status_code,
+                retryable=False,
+            )
+        payload = self._json(resp, resp.url)
+        if not isinstance(payload, dict) or not isinstance(payload.get("backups"), list):
+            raise OpenStackError("OpenStack returned an invalid backup list", code="invalid_inventory")
+        for link_key in ("backups_links", "backup_links"):
+            if link_key not in payload:
+                continue
+            links = payload[link_key]
+            if not isinstance(links, list):
+                raise OpenStackError("OpenStack backup inventory metadata is invalid", code="incomplete_inventory")
+            for link in links:
+                if not isinstance(link, dict):
+                    raise OpenStackError("OpenStack backup inventory metadata is invalid", code="incomplete_inventory")
+                rel = link.get("rel")
+                if not isinstance(rel, str) or not rel.strip():
+                    raise OpenStackError("OpenStack backup inventory metadata is invalid", code="incomplete_inventory")
+                if rel.strip().lower() == "next":
+                    raise OpenStackError("OpenStack backup inventory is incomplete", code="incomplete_inventory")
+        backups = payload["backups"]
+        if "count" in payload:
+            count = payload["count"]
+            if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+                raise OpenStackError("OpenStack backup inventory count is invalid", code="incomplete_inventory")
+            if count > len(backups):
+                raise OpenStackError("OpenStack backup inventory is incomplete", code="incomplete_inventory")
+        for item in backups:
+            if (
+                not isinstance(item, dict)
+                or not isinstance(item.get("id"), str)
+                or not item["id"].strip()
+                or item.get("volume_id") != volume_id
+            ):
+                raise OpenStackError("OpenStack returned an invalid backup entry", code="invalid_inventory")
+        return backups
 
     def create_backup(self, volume_id, name=None, description=None, force=True, incremental=False):
         body = {

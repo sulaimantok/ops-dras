@@ -38,6 +38,10 @@ CLUSTER_FIELDS = [
     "app_cred_id", "app_cred_secret", "project_name", "project_id",
     "user_domain", "project_domain", "region", "verify_ssl",
 ]
+CLUSTER_SCOPE_FIELDS = (
+    "auth_url", "auth_method", "username", "app_cred_id",
+    "project_name", "project_id", "user_domain", "project_domain", "region",
+)
 
 
 def _engine():
@@ -523,17 +527,49 @@ def create_cluster(**fields):
         return result.inserted_primary_key[0]
 
 
+def _scope_value(field, value):
+    text_val = (value or "").strip() if isinstance(value, str) else ""
+    return text_val.rstrip("/") if field == "auth_url" else text_val
+
+
 def update_cluster(cluster_id, **fields):
+    from app.services.backup_safety import has_pending_deletion_for_cluster, lock_cluster_operations
+
     values = {field: value for field, value in fields.items() if field in CLUSTER_FIELDS}
     if not values:
         return
     values = _encrypt_cluster_fields(values)
     with db_cursor() as conn:
+        lock_cluster_operations(conn, cluster_id)
+        existing = conn.execute(select(clusters).where(clusters.c.id == cluster_id)).mappings().first()
+        if existing is None:
+            return
+        scope_changed = any(
+            field in values and _scope_value(field, values[field]) != _scope_value(field, existing[field])
+            for field in CLUSTER_SCOPE_FIELDS
+        )
+        if scope_changed and has_pending_deletion_for_cluster(conn, cluster_id):
+            raise Conflict(
+                "Cluster endpoint, project, region, or identity cannot be changed while a backup deletion is pending."
+            )
         conn.execute(update(clusters).where(clusters.c.id == cluster_id).values(**values, updated_at=text("CURRENT_TIMESTAMP")))
 
 
 def delete_cluster(cluster_id):
+    from app.services.backup_safety import has_pending_deletion_for_cluster, lock_cluster_operations
+
     with db_cursor() as conn:
+        lock_cluster_operations(conn, cluster_id)
+        active = conn.execute(
+            select(tasks.c.id).where(
+                tasks.c.status.in_(["queued", "running"]),
+                (tasks.c.source_cluster_id == cluster_id) | (tasks.c.dest_cluster_id == cluster_id),
+            ).limit(1)
+        ).first()
+        if active is not None:
+            raise Conflict("Cluster cannot be deleted while it is used by an active task.")
+        if has_pending_deletion_for_cluster(conn, cluster_id):
+            raise Conflict("Cluster cannot be deleted while a backup deletion is pending reconciliation.")
         conn.execute(clusters.delete().where(clusters.c.id == cluster_id))
 
 
@@ -543,7 +579,14 @@ def create_task(task_type, volume_id=None, volume_name=None, source_backup_id=No
                 dest_volume_name=None,
                 idempotency_key=None, max_attempts=3, backup_mode="full",
                 parent_backup_id=None, confirmed_retry_task_id=None, restore_audit=None):
-    from app.services.backup_scheduler import active_backup, lock_cluster_operations
+    from app.services.backup_safety import (
+        deletion_key,
+        find_deletion_marker,
+        lock_cluster_operations,
+        normalize_backup_id,
+        pending_deletion,
+    )
+    from app.services.backup_scheduler import active_backup
 
     values = dict(
         task_type=task_type, volume_id=volume_id, volume_name=volume_name,
@@ -557,33 +600,39 @@ def create_task(task_type, volume_id=None, volume_name=None, source_backup_id=No
     with db_cursor() as conn:
         for cluster_id in sorted({source_cluster_id, dest_cluster_id} - {None}):
             lock_cluster_operations(conn, cluster_id)
-        if task_type == "backup" and status == "queued" and idempotency_key and conn.dialect.name == "postgresql":
-            existing_id = active_backup(conn, source_cluster_id, volume_id)
-            if existing_id is not None:
-                return existing_id, False
+        if task_type == "backup" and status == "queued" and conn.dialect.name == "postgresql":
+            if pending_deletion(conn, source_cluster_id):
+                raise Conflict(
+                    "A backup deletion is pending on this cluster. Wait for it to settle before creating a backup."
+                )
+            if idempotency_key:
+                existing_id = active_backup(conn, source_cluster_id, volume_id)
+                if existing_id is not None:
+                    return existing_id, False
         if task_type == "restore":
-            marker = conn.execute(select(
-                retention_deletions.c.task_id, retention_deletions.c.attempted_at, retention_deletions.c.deleted_at,
-            ).where(
-                retention_deletions.c.cluster_id == source_cluster_id,
-                retention_deletions.c.backup_id == source_backup_id,
-            )).first()
+            marker = find_deletion_marker(conn, source_cluster_id, source_backup_id)
             if marker is not None:
-                if marker.attempted_at is None and marker.deleted_at is None:
+                if marker["origin"] == "retention" and marker["attempted_at"] is None and marker["deleted_at"] is None:
                     conn.execute(retention_deletions.delete().where(
-                        retention_deletions.c.cluster_id == source_cluster_id,
-                        retention_deletions.c.backup_id == source_backup_id,
+                        deletion_key(marker["cluster_id"], marker["backup_id"]),
+                        retention_deletions.c.origin == "retention",
                         retention_deletions.c.attempted_at.is_(None),
                         retention_deletions.c.deleted_at.is_(None),
                     ))
                     conn.execute(audit_logs.insert().values(
                         actor=created_by or "system", action="retention.skipped",
-                        resource_type="task", resource_id=str(marker.task_id),
+                        resource_type="task", resource_id=str(marker["task_id"]),
                     ))
+                elif marker["origin"] == "manual":
+                    raise Conflict(
+                        "This recovery point is being deleted or has already been deleted."
+                    )
                 else:
                     raise Conflict(
                         "This recovery point is being expired or has already expired under its retention policy."
                     )
+            if values["source_backup_id"]:
+                values["source_backup_id"] = normalize_backup_id(values["source_backup_id"])
         if not idempotency_key:
             result = conn.execute(tasks.insert().values(**values))
             return result.inserted_primary_key[0], True

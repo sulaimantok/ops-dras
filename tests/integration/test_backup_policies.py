@@ -54,15 +54,22 @@ def _channel(kind, enabled=True):
 
 
 class FakeCinder:
-    def __init__(self, parents, *, hold=None, statuses=None):
+    def __init__(self, parents, *, hold=None, statuses=None, scope=("https://cinder.example/v3/proj-a", "proj-a")):
         self.parents = parents.copy()
         self.hold = hold
         self.statuses = (statuses or {}).copy()
+        self.scope = scope
         self.deletes = []
+
+    def get_scope(self):
+        return self.scope
 
     def list_backups(self, volume_id):
         assert volume_id == VOLUME
         return [self.get_backup(backup) for backup in self.parents]
+
+    def list_backups_strict(self, volume_id):
+        return self.list_backups(volume_id)
 
     def get_backup(self, backup):
         if self.hold:
@@ -274,11 +281,18 @@ def test_intent_releases_restore_when_backup_is_available(pg_app, outcome):
             with pytest.raises(Conflict):
                 db.create_task("restore", source_cluster_id=cluster, source_backup_id="old")
             inspect_cluster(cluster, now=NOW + RECONCILE_DELAY, apply=False, client=cinder)
+            assert delete.call_count == 1
+            with db.db_cursor() as conn:
+                row = conn.execute(select(retention_deletions)).mappings().first()
+                assert row is not None
+                assert row["deleted_at"] is None
+            with pytest.raises(Conflict):
+                db.create_task("restore", source_cluster_id=cluster, source_backup_id="old")
+            return
         assert delete.call_count == int(outcome != "preview")
         assert db.create_task("restore", source_cluster_id=cluster, source_backup_id="old")[1]
         action = {
             "preview": "skipped", "rejected": "rejected", "catalog_missing": "rejected",
-            "tls_ambiguous": "rechecked", "ambiguous": "rechecked", "http_500": "rechecked",
         }[outcome]
         assert f"retention.{action}" in {row["action"] for row in db.list_audit_logs()}
 

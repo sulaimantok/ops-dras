@@ -1,6 +1,7 @@
 from urllib.parse import urlparse
 
 from flask import Blueprint, render_template, request, redirect, url_for, flash, current_app, session
+from werkzeug.exceptions import Conflict
 
 from app import db
 from app.security.auth import get_current_user, login_required, roles_required
@@ -111,6 +112,10 @@ def update_cluster(cluster_id):
     except ValueError as exc:
         flash(str(exc), "error")
         return redirect(url_for("clusters.list_clusters", _anchor=f"cluster-{cluster_id}"))
+    except Conflict as exc:
+        flash(exc.description, "error")
+        db.create_audit_log(get_current_user()["username"], "cluster.update_blocked", "cluster", cluster_id, "deletion_pending", request.remote_addr)
+        return redirect(url_for("clusters.list_clusters", _anchor=f"cluster-{cluster_id}"))
     flash(f"Cluster '{fields.get('name', existing['name'])}' saved", "success")
     db.create_audit_log(get_current_user()["username"], "cluster.updated", "cluster", cluster_id, fields.get("name"), request.remote_addr)
     return redirect(url_for("clusters.list_clusters", _anchor=f"cluster-{cluster_id}"))
@@ -124,7 +129,12 @@ def delete_cluster(cluster_id):
         if db.has_active_tasks_for_cluster(cluster_id):
             flash("Cluster cannot be deleted while it is used by an active task", "error")
             return redirect(url_for("clusters.list_clusters"))
-        db.delete_cluster(cluster_id)
+        try:
+            db.delete_cluster(cluster_id)
+        except Conflict as exc:
+            flash(exc.description, "error")
+            db.create_audit_log(get_current_user()["username"], "cluster.delete_blocked", "cluster", cluster_id, "deletion_pending", request.remote_addr)
+            return redirect(url_for("clusters.list_clusters"))
         test_results = session.get("cluster_test_results", {})
         test_results.pop(str(cluster_id), None)
         session["cluster_test_results"] = test_results

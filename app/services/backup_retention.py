@@ -2,15 +2,16 @@
 from datetime import timedelta
 import logging
 import time
-from uuid import UUID
 
 from flask import current_app
-from sqlalchemy import and_, exists, or_, select
+from sqlalchemy import and_, exists, select
 
 from app import db
 from app.db.schema import audit_logs, backup_schedules, retention_deletions, retention_policies, tasks
 from app.security.redaction import safe_error_code
-from app.services.backup_scheduler import lock_cluster_operations, utcnow
+from app.services.backup_deletion import MANUAL_DELETE_SETTLE, reconcile_intent, sanitize_scope
+from app.services.backup_scheduler import utcnow
+from app.services.backup_safety import cluster_busy as _cluster_busy, is_leaf as _is_leaf, lock_cluster_operations
 from app.services.openstack import OpenStackClient, OpenStackError
 
 logger = logging.getLogger(__name__)
@@ -21,18 +22,7 @@ REJECTED_DELETE_STATUSES = {400, 401, 403, 405, 409, 413, 415, 422, 429}
 PRE_SEND_REJECTION_CODES = {"cinder_catalog_missing", "tls_ca_bundle_invalid"}
 
 
-class RetentionClient(OpenStackClient):
-    def delete_backup(self, backup_id):
-        # A streaming, non-redirected request reads only the response headers.
-        self._deadline = time.monotonic() + DELETE_TIMEOUT
-        try:
-            with self._request(
-                "DELETE", f"/backups/{UUID(backup_id)}", allow_redirects=False, retry_on_401=False, stream=True,
-            ) as response:
-                if not 200 <= response.status_code < 300:
-                    raise OpenStackError("Cinder deletion result is unknown", code="retention_delete_unknown")
-        finally:
-            self._deadline = None
+RetentionClient = OpenStackClient
 
 
 def _backup_details(client, backup_id):
@@ -42,26 +32,6 @@ def _backup_details(client, backup_id):
         if exc.code == "cinder_http" and exc.http_status == 404:
             return None
         raise
-
-
-def _cluster_busy(conn, cluster_id):
-    return conn.scalar(select(tasks.c.id).where(
-        or_(tasks.c.source_cluster_id == cluster_id, tasks.c.dest_cluster_id == cluster_id),
-        or_(tasks.c.status.in_(("queued", "running")), and_(
-            tasks.c.task_type == "restore",
-            tasks.c.stage == "unverified",
-            tasks.c.idempotency_key.is_not(None),
-        )),
-    ).limit(1)) is not None
-
-
-def _is_leaf(backup, volume_id):
-    return (
-        backup is not None
-        and backup.get("volume_id") == volume_id
-        and backup.get("status") == "available"
-        and backup.get("has_dependent_backups") is False
-    )
 
 
 def _audit(conn, task_id, action, now):
@@ -152,31 +122,52 @@ def _mark_deleted(conn, key, task_id, now):
     _audit(conn, task_id, "retention.deleted", now)
 
 
-def _confirm_missing(client, volume_id, backup_id):
+def _client_scope(client):
+    getter = getattr(client, "get_scope", None)
+    if not callable(getter):
+        return None
+    return sanitize_scope(getter())
+
+
+def _intent_scope(intent):
+    return sanitize_scope((intent.get("cinder_endpoint"), intent.get("project_id")))
+
+
+def _confirm_missing(client, volume_id, backup_id, *, expected_scope):
+    if expected_scope is None or _client_scope(client) != expected_scope:
+        return False
     try:
-        backups = client.list_backups(volume_id)
+        backups = client.list_backups_strict(volume_id)
     except OpenStackError as exc:
         logger.warning(
             "Retention 404 confirmation unavailable for backup %s (%s, HTTP %s)",
             backup_id, safe_error_code(exc.code), exc.http_status,
         )
         return False
+    if _client_scope(client) != expected_scope:
+        return False
     return all(not (entry.get("volume_id") == volume_id and entry.get("id") == backup_id) for entry in backups)
 
 
-def _delete(conn, intent, client, now):
+def _delete(conn, intent, client, now, *, expected_scope):
     key, task_id, backup_id = _intent_key(intent["cluster_id"], intent["backup_id"]), intent["task_id"], intent["backup_id"]
-    # Commit the attempt marker independently while the cluster lock excludes admission.
-    # A worker crash after sending DELETE must leave an indeterminate intent.
+    expected = sanitize_scope(expected_scope)
+    scope = _client_scope(client)
+    if expected is None or scope != expected:
+        logger.warning("Retention scope mismatch or unavailable for task %s backup %s; skipping DELETE", task_id, backup_id)
+        return
+    # Commit the attempt marker and Cinder scope independently while holding the cluster lock.
     with db.db_cursor() as marker:
-        marker.execute(retention_deletions.update().where(key).values(attempted_at=now))
+        marker.execute(retention_deletions.update().where(
+            key, retention_deletions.c.task_id == task_id, retention_deletions.c.deleted_at.is_(None),
+        ).values(attempted_at=now, cinder_endpoint=scope[0], project_id=scope[1]))
     try:
         client.delete_backup(backup_id)
     except OpenStackError as exc:
         if exc.code == "cinder_http" and exc.http_status == 404:
             client._deadline = time.monotonic() + DELETE_TIMEOUT
             try:
-                confirmed = _confirm_missing(client, intent["volume_id"], backup_id)
+                confirmed = _confirm_missing(client, intent["volume_id"], backup_id, expected_scope=scope)
             finally:
                 client._deadline = None
             if confirmed:
@@ -194,10 +185,14 @@ def _delete(conn, intent, client, now):
             )
 
 
-def _reconcile(conn, intent, backup, candidates, now, apply, volume_inventory=None):
+def _reconcile(conn, intent, backup, candidates, now, apply, volume_inventory=None, *, client_scope=None):
     backup_id, task_id = intent["backup_id"], intent["task_id"]
     key = _intent_key(intent["cluster_id"], backup_id)
     if backup is None:
+        expected_scope = _intent_scope(intent)
+        if intent["attempted_at"] is not None and (expected_scope is None or client_scope != expected_scope):
+            logger.warning("Retention scope mismatch or missing for task %s backup %s; keeping pending", task_id, backup_id)
+            return False
         if volume_inventory is not None and backup_id not in volume_inventory:
             _mark_deleted(conn, key, task_id, now)
         else:
@@ -207,11 +202,14 @@ def _reconcile(conn, intent, backup, candidates, now, apply, volume_inventory=No
     elif backup.get("volume_id") == intent["volume_id"] and backup.get("status") == "available":
         attempted_at = intent["attempted_at"]
         if attempted_at is not None:
-            if now - attempted_at >= RECONCILE_DELAY:
-                _withdraw(conn, key, task_id, "retention.rechecked", now)
+            # Keep every attempted marker pending until terminal absence is proven on the original scope.
+            logger.warning(
+                "Retention attempted deletion still shows available for task %s backup %s; keeping pending",
+                task_id, backup_id,
+            )
         elif not apply or backup_id not in candidates or not _is_leaf(backup, intent["volume_id"]):
             _withdraw(conn, key, task_id, "retention.skipped", now)
-        else:
+        elif client_scope is not None:
             return True
     return False
 
@@ -244,11 +242,14 @@ def inspect_cluster(cluster_id, *, now=None, apply=False, client=None):
         client = RetentionClient(cluster, timeout=current_app.config["OPENSTACK_TIMEOUT"])
 
     inventory = {}
+    inventory_scopes = {}
     volume_ids = dict.fromkeys([*(row["volume_id"] for row in rows), *(intent["volume_id"] for intent in pending)])
     for volume_id in volume_ids:
         try:
+            listed = client.list_backups_strict(volume_id)
+            inventory_scopes[volume_id] = _client_scope(client)
             inventory[volume_id] = {
-                backup["id"]: backup for backup in client.list_backups(volume_id)
+                backup["id"]: backup for backup in listed
                 if backup.get("volume_id") == volume_id and backup.get("id")
             }
         except OpenStackError as exc:
@@ -258,16 +259,30 @@ def inspect_cluster(cluster_id, *, now=None, apply=False, client=None):
             )
     candidates = _candidates(snapshot, inventory, now)
     details = {}
+    detail_scopes = {}
     for intent in pending:
+        if intent["origin"] == "manual":
+            continue
+        inv_scope = inventory_scopes.get(intent["volume_id"])
+        pre_det_scope = _client_scope(client)
+        if pre_det_scope is not None and inv_scope is not None and pre_det_scope != inv_scope:
+            logger.warning(
+                "Retention scope drifted before detail read for task %s; skipping",
+                intent["task_id"],
+            )
+            continue
         try:
             details[intent["backup_id"]] = _backup_details(client, intent["backup_id"])
+            detail_scopes[intent["backup_id"]] = _client_scope(client)
         except OpenStackError as exc:
             logger.warning(
                 "Retention status unavailable for task %s (%s, HTTP %s)",
                 intent["task_id"], safe_error_code(exc.code), exc.http_status,
             )
     with db.db_cursor() as conn:
-        if not lock_cluster_operations(conn, cluster_id, wait=False) or _cluster_busy(conn, cluster_id):
+        if not lock_cluster_operations(conn, cluster_id, wait=False) or _cluster_busy(
+            conn, cluster_id, strict_unverified=False,
+        ):
             return 0
         if apply:
             _lock_policies(conn, rows, pending)
@@ -275,14 +290,33 @@ def inspect_cluster(cluster_id, *, now=None, apply=False, client=None):
         if _snapshot(conn, cluster_id, now) != snapshot:
             return 0
         eligible = []
+        manual_pending = False
         for intent in pending:
             backup_id = intent["backup_id"]
+            if intent["origin"] == "manual":
+                if not reconcile_intent(conn, intent, client, now):
+                    manual_pending = True
+                    reference_at = intent["attempted_at"] or intent["requested_at"]
+                    if now - reference_at >= MANUAL_DELETE_SETTLE:
+                        logger.warning(
+                            "Manual deletion intent still pending for cluster %s backup %s",
+                            cluster_id, backup_id,
+                        )
+                continue
+            volume_id = intent["volume_id"]
+            inv_scope = inventory_scopes.get(volume_id)
+            det_scope = detail_scopes.get(backup_id)
+            matched_scope = inv_scope if inv_scope is not None and inv_scope == det_scope else None
             if backup_id in details and _reconcile(
-                conn, intent, details[backup_id], candidates, now, apply, inventory.get(intent["volume_id"]),
+                conn, intent, details[backup_id], candidates, now, apply, inventory.get(volume_id),
+                client_scope=matched_scope,
             ):
-                eligible.append(intent)
+                eligible.append((intent, matched_scope))
+        if manual_pending:
+            return 0
         if eligible:
-            _delete(conn, eligible[0], client, fixed_now if fixed_now is not None else utcnow())
+            target_intent, target_scope = eligible[0]
+            _delete(conn, target_intent, client, fixed_now if fixed_now is not None else utcnow(), expected_scope=target_scope)
             return 0
         for intent in pending:
             candidates.pop(intent["backup_id"], None)

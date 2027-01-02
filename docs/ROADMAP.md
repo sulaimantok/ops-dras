@@ -1,6 +1,10 @@
 # ops-dras Roadmap
 
-`ops-dras` is an OpenStack disaster recovery portal (`v0.2.4`) built with Python 3.12, Flask, Gunicorn, SQLAlchemy, Alembic, PostgreSQL 16, and a persistent queue worker. It backs up and restores Cinder volumes today. Releases through `v0.4.0` focus only on OpenStack. Other platforms are part of the [long-term direction](#long-term-direction).
+**ops-dras** | Open-source Disaster Recovery & Migration Platform
+
+Open-source backup, disaster recovery, and workload migration orchestration.
+
+Today (`v0.3.0` released baseline), `ops-dras` backs up and restores OpenStack Cinder volumes with Python 3.12, Flask, Gunicorn, SQLAlchemy, Alembic, PostgreSQL 16, and a persistent queue worker. Phase 4A to 5B are targeted for `v0.4.0` (not yet released; only the Phase 5B manual delete backend API is implemented for review). Whole VM recovery and timed DR drills are targeted for `v0.5.0` (not yet released). Broader migration capabilities and other platforms are planned under [long-term direction](#long-term-direction) and are not yet available. Versions after `v0.5.0` are undecided.
 
 ## MVP Goal and Validation Target
 
@@ -20,20 +24,21 @@ Added from `v0.2.2` to `v0.2.4`:
 - Restore safety and Protection reliability: server-enforced overwrite confirmation matching `dest_volume_id` with audit logging, restore actions consolidated on Protection (Tasks links to Protection), database-backed recovery-point search/pagination with escaped LIKE wildcards, per-cluster `RECOVERY_CHECK_TIMEOUT` (default `5`s) without retry loops on unreachable clusters, visible `Not found`/`Not checked`/non-available states, deletion protection for succeeded backup tasks, submit-button guard respecting `defaultPrevented` and `pageshow`, string-safe `bootable` label, and live removal of stale task cancel/delete controls.
 - Protection and Tasks UI redesign: contrast-safe CSS tokens and reusable Jinja macros, explicit Protection selection with no auto-pick defaults, `target_mode` validation and real cluster failure reasons, `VOLUME_LIST_TIMEOUT` (default `12`s) with auth capped by `RECOVERY_CHECK_TIMEOUT`, Tasks `Overview`/`Needs attention`/`In progress`/`Finished` tabs with superseded failed backup handling, `Result unknown` cards, `dest_volume_name` migration (`20261224_05`), worker-truthful `<ol>` stages, 4s HTML fragment refresh with visibility pause and session-expiry handling, year-aware `fmt_utc`, active nav marker, and accessible flash live regions.
 
-## Planned Architecture Through v0.4.0
+## Planned Architecture Through v0.5.0
 
-<img src="diagrams/roadmap-architecture.svg" alt="Planned architecture: today the web app and worker share PostgreSQL and talk to Keystone and Cinder. Dashed boxes show planned work: failure alerts by webhook, Slack, or email in v0.3.0, and VM recovery through Nova and Neutron in v0.4.0. PostgreSQL will also store schedules and VM recovery data.">
+<img src="diagrams/roadmap-architecture.svg" alt="Planned architecture: today the web app and worker share PostgreSQL and talk to Keystone and Cinder. Dashed boxes show planned work: failure alerts by webhook, Slack, or email in v0.3.0, and VM recovery through Nova and Neutron in v0.5.0. PostgreSQL will also store schedules and VM recovery data.">
 
-Solid arrows show functionality that exists today. Dashed arrows show planned OpenStack work for `v0.3.0` and `v0.4.0`. [High-Level Design](high-level-design.md) shows the [current](high-level-design.md#current-workflow) and [target](high-level-design.md#target-workflow) workflows separately.
+Solid arrows show functionality that exists today. Dashed arrows show planned OpenStack work. [High-Level Design](high-level-design.md) shows the [current](high-level-design.md#current-workflow) and [target](high-level-design.md#target-workflow) workflows separately.
 
 ## Roadmap
 
 | Stage | Target | Focus |
 | --- | :---: | --- |
 | Now | Pre-`v0.3.0` | Restore worker reliability and a real Cinder backup/restore demo |
-| Automated backups and basics | `v0.3.0` | Backup schedules, retention policies, failure notifications, permanent private CA support, and an HTTPS deployment template |
-| OpenStack MVP | `v0.4.0` | Automatic rebuild of a whole boot-from-volume VM (root and data disks, ports, security groups) and approved, time-limited boot drills |
-| Hardening and polish | Not scheduled | Operator polish and hardening after validation with 3 OpenStack operators |
+| Automated backups and basics | `v0.3.0` (released) | Backup schedules, retention policies, failure notifications, permanent private CA support, and an HTTPS deployment template |
+| Workspace, Account Center, and safe delete | `v0.4.0` (not yet released) | Phase 4A to 5B: collapsible desktop sidebar, Account Center, Backup Catalog split with async live status, and manual Delete Backup (Phase 5B backend API implemented for review; UI pending) |
+| OpenStack MVP | `v0.5.0` (not yet released) | Automatic rebuild of a whole boot-from-volume VM (root and data disks, ports, security groups) and approved, time-limited boot drills |
+| Hardening and polish | Not scheduled | Operator polish and hardening after validation with 3 OpenStack operators (version undecided) |
 | Long-term direction | Not scheduled | DR and migration between OpenStack sites, VMware to OpenStack, Proxmox VE, and an agent per VM |
 | Deferred | Demand-driven | `3-2-1-1-0` scorecard and `app/providers/` refactor |
 
@@ -60,7 +65,22 @@ Solid arrows show functionality that exists today. Dashed arrows show planned Op
 - Permanent private CA support (`docker-compose.ca.yml` read-only mount and `REQUESTS_CA_BUNDLE` validation in `OpenStackClient`) that survives container rebuilds without disabling TLS verification.
 - HTTPS reverse-proxy deployment templates (`docs/templates/Caddyfile.example` and `docs/templates/nginx.conf.example`) with `SESSION_COOKIE_SECURE=1`.
 
-### v0.4.0: OpenStack VM Recovery and Timed DR Drills
+### v0.4.0 (planned, not yet released): Phase 4A to 5B
+
+- Phase 4A: collapsible desktop sidebar and tooltip rail (merged on `main` via #32).
+- Phase 4B: Account Center profile, avatar, password change, and session invalidation (merged on `main` via #34).
+- Phase 5A: Backup Catalog split from Tasks with server-side filters and async live status (merged on `main` via #35).
+- Phase 5B: manual Delete Backup (`POST /backups/<cluster_id>/<backup_id>/delete`,
+  migration `20270102_5b_delete_intent` from `20270102_4b_user_account_center`).
+  The backend API is implemented for review with shared
+  `OpenStackClient.delete_backup()`, persisted `(cinder_endpoint, project_id)`
+  scope binding, strict `backups_links`/`backup_links` inventory verification,
+  live sibling proof, shared advisory locking across policy/cluster mutations,
+  single-transaction intent commit, `session_version` re-check, downgrade guard,
+  and absence-verified reconciliation (no time-based clear endpoint). The
+  Phase 5B Delete Backup UI modal remains pending.
+
+### v0.5.0 (planned, not yet released): OpenStack VM Recovery and Timed DR Drills
 
 - OpenStack VM-level recovery for boot-from-volume VMs using composite recovery points: Nova metadata (flavor, availability zone, keypair, metadata, tags, config drive), Neutron definitions (ports, subnets, security groups, and rules without copying raw source UUIDs), and Cinder backups per attached volume (distinguishing root `boot_index=0` from data volumes).
 - Operator-reviewed mapping of flavor, availability zone, keypair, networks, subnets, ports, and security groups. Missing disks, low quota, invalid mappings, or incompatible backup storage stop the run before anything is created.
@@ -73,7 +93,7 @@ Solid arrows show functionality that exists today. Dashed arrows show planned Op
 
 ### Hardening and Operator Polish
 
-Considered after 3 OpenStack operators validate the `v0.4.0` workflow in lab environments. These items have no release number yet:
+Considered after 3 OpenStack operators validate the `v0.5.0` workflow in lab environments. These items have no release number yet:
 
 - `task_events` history table and structured error columns on `tasks` (`failed_http_status`, `failed_cluster_id`, kept cluster-scoped until a second provider exists).
 - `MultiFernet` credential key rotation for `CLUSTER_CREDENTIALS_KEY`.

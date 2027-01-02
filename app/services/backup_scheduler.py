@@ -9,11 +9,15 @@ from sqlalchemy import exists, func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app import db
-from app.db.schema import backup_schedules, tasks
+from app.db.schema import backup_schedules, retention_deletions, tasks
+from app.services.backup_safety import (
+    CLUSTER_OPERATIONS_LOCK as CLUSTER_OPERATIONS_LOCK,
+    lock_cluster_operations,
+    pending_deletion,
+)
 
 logger = logging.getLogger(__name__)
 SCHEDULER_LOCK = 0x4F445253
-CLUSTER_OPERATIONS_LOCK = 0x4F445250
 MAX_CRON_SEARCH_YEARS = 10
 
 
@@ -36,15 +40,6 @@ def next_run(expression, now):
         return croniter(expression, now, max_years_between_matches=MAX_CRON_SEARCH_YEARS).get_next(datetime)
     except (ValueError, OverflowError):
         raise ValueError("The cron expression must have a run within ten years") from None
-
-
-def lock_cluster_operations(conn, cluster_id, *, wait=True):
-    if conn.dialect.name != "postgresql" or cluster_id is None:
-        return True
-    if wait:
-        conn.execute(select(func.pg_advisory_xact_lock(CLUSTER_OPERATIONS_LOCK, cluster_id)))
-        return True
-    return conn.scalar(select(func.pg_try_advisory_xact_lock(CLUSTER_OPERATIONS_LOCK, cluster_id)))
 
 
 def active_backup_task(conn, cluster_id, volume_id):
@@ -78,17 +73,25 @@ def enqueue_due(*, now=None):
             other_active.c.status.in_(("queued", "running")),
             other_active.c.schedule_id.is_distinct_from(backup_schedules.c.id),
         ))
+        blocked_by_deletion = exists(select(retention_deletions.c.task_id).where(
+            retention_deletions.c.cluster_id == backup_schedules.c.cluster_id,
+            retention_deletions.c.origin == "manual",
+            retention_deletions.c.deleted_at.is_(None),
+        ))
         schedules = conn.execute(
             select(backup_schedules).where(
                 backup_schedules.c.enabled.is_(True),
                 backup_schedules.c.cluster_id.is_not(None),
                 backup_schedules.c.next_run_at <= now,
                 ~blocked_by_other,
+                ~blocked_by_deletion,
             ).order_by(backup_schedules.c.next_run_at, backup_schedules.c.id)
             .limit(50).with_for_update(skip_locked=True)
         ).mappings().all()
         for schedule in schedules:
             if not lock_cluster_operations(conn, schedule["cluster_id"], wait=False):
+                continue
+            if pending_deletion(conn, schedule["cluster_id"]):
                 continue
             active = active_backup_task(conn, schedule["cluster_id"], schedule["volume_id"])
             if active is not None and active.schedule_id != schedule["id"]:

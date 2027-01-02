@@ -1,15 +1,22 @@
 # High-Level Design
 
-This page describes the `v0.3.0` baseline and the `v0.4.0` plan. See the
-[roadmap](ROADMAP.md) for release scope.
+**ops-dras** | Open-source Disaster Recovery & Migration Platform
 
-| | Available in `v0.3.0` | Planned for `v0.4.0` |
-| --- | --- | --- |
-| Backup | Cinder volumes, manual and scheduled (UTC cron, retention) | Whole boot-from-volume VM recovery |
-| Recovery | One volume at a time, to the same cluster or another one | A whole boot-from-volume VM with its root and data disks, ports, and security groups |
-| Proof of recovery | Cinder reports the restored volume and the backup as available | A boot drill on an isolated network, with recorded durations |
-| Failure reporting | Tasks page plus redacted webhook, Slack, or email alerts | Boot drill pass/fail and timing report |
-| TLS | Permanent private CA mount (`docker-compose.ca.yml`) and Caddy/Nginx HTTPS templates | Same |
+Open-source backup, disaster recovery, and workload migration orchestration.
+
+This page separates the available `v0.3.0` baseline, work in progress for
+`v0.4.0` (Phase 4A to 5B, not yet released), and the planned `v0.5.0` VM
+recovery target (not yet released). Broader migration capabilities are not yet
+available. See the [roadmap](ROADMAP.md) for release scope.
+
+| | Available in `v0.3.0` | Planned for `v0.4.0` (Phase 4A to 5B) | Planned for `v0.5.0` |
+| --- | --- | --- | --- |
+| Navigation & account | Fixed sidebar, login/logout | Collapsible desktop sidebar and Account Center | Same |
+| Backup | Cinder volumes, manual and scheduled (UTC cron, retention) | Backup Catalog with async live status; manual Delete Backup (backend API implemented for review, UI pending) | Whole boot-from-volume VM recovery |
+| Recovery | One volume at a time, to the same cluster or another one | Same volume restore flows separated from `/tasks` | A whole boot-from-volume VM with its root and data disks, ports, and security groups |
+| Proof of recovery | Cinder reports the restored volume and the backup as available | Same | A boot drill on an isolated network, with recorded durations |
+| Failure reporting | Tasks page plus redacted webhook, Slack, or email alerts | Same | Boot drill pass/fail and timing report |
+| TLS | Permanent private CA mount (`docker-compose.ca.yml`) and Caddy/Nginx HTTPS templates | Same | Same |
 
 ## Components today
 
@@ -51,7 +58,7 @@ task state.
 Dashed steps in this overview describe the target from the published baseline.
 The dedicated policy diagram below shows the `v0.3.0` implementation.
 
-<img src="diagrams/workflow-target.svg" alt="Target workflow. In v0.3.0, a schedule starts volume backups, retention prunes them by age or count, and failures send an alert by webhook, Slack, or email. In v0.4.0, the operator picks a recovery point with root and data disks and maps the flavor, network, port, and security group. ops-dras validates quota, mappings, and backup storage, and stops before creating anything if there is an issue. It then restores the root disk and the data disks, prepares security groups and ports, creates the VM from the root volume, and attaches the data disks. The rebuilt VM is SHUTOFF with no floating IP. A boot drill runs only if the operator approves it and sets a time limit: the VM boots on an isolated network, ops-dras reports the boot result and duration, and then cleans up only the drill resources. Backing up volumes is the only step that works today.">
+<img src="diagrams/workflow-target.svg" alt="Target workflow. In v0.3.0, a schedule starts volume backups, retention prunes them by age or count, and failures send an alert by webhook, Slack, or email. In v0.5.0, the operator picks a recovery point with root and data disks and maps the flavor, network, port, and security group. ops-dras validates quota, mappings, and backup storage, and stops before creating anything if there is an issue. It then restores the root disk and the data disks, prepares security groups and ports, creates the VM from the root volume, and attaches the data disks. The rebuilt VM is SHUTOFF with no floating IP. A boot drill runs only if the operator approves it and sets a time limit: the VM boots on an isolated network, ops-dras reports the boot result and duration, and then cleans up only the drill resources. Backing up volumes is the only step that works today.">
 
 ### Protect (v0.3.0)
 
@@ -89,7 +96,65 @@ The dedicated policy diagram below shows the `v0.3.0` implementation.
   task ID, operation, resource name, and UTC timestamp. An interrupted send can
   be delivered again after its lease expires.
 
-### Rebuild the VM (v0.4.0)
+### Manual delete backup backend (v0.4.0 target, API only)
+
+- `OpenStackClient.delete_backup()` provides a single streaming, non-redirected,
+  non-retried `DELETE /backups/<uuid>` call bounded to 5 seconds, shared by
+  automated retention and manual deletion. `OpenStackClient.get_backup()` and
+  `OpenStackClient.list_backups_strict()` disable HTTP redirects
+  (`allow_redirects=False`) and reject `3xx` responses so redirected `404` or
+  empty list payloads cannot prove absence. `list_backups_strict()` requires an
+  explicit `backups` array, rejects explicit `null` or pagination links
+  (`rel: next`) and invalid metadata in both `backups_links` and
+  `backup_links`, rejects explicit `null`, non-integer, or truncated `count`,
+  and validates every entry's `id` and `volume_id`.
+- `app/services/backup_safety.py` shares `CLUSTER_OPERATIONS_LOCK`,
+  `lock_cluster_operations()`, `normalize_backup_id()`,
+  `find_deletion_marker()`, `is_leaf()`, `cluster_busy()`,
+  `pending_deletion()`, `has_pending_deletion_for_cluster()`, and
+  `pending_manual_deletion_for_volume()` so backup admission, restores
+  (including legacy mixed-case UUID rows), retention, manual deletions,
+  schedule/policy updates, and cluster scope or delete mutations serialize on
+  PostgreSQL.
+- Migration `20270102_5b_delete_intent` (from `20270102_4b_user_account_center`)
+  adds `origin` (`retention` or `manual`), `actor`, `cinder_endpoint`, and
+  `project_id` to `retention_deletions` (without credentials) and refuses
+  downgrade while any manual intent is still pending. Pre-release dev DBs
+  stamped with an earlier draft of `20270102_5b_delete_intent` are unsupported.
+  Stop writers before downgrade; completed manual intents lose those
+  attributes after downgrade.
+- `POST /backups/<int:cluster_id>/<backup_id>/delete` returns JSON `401` before
+  CSRF for expired sessions, enforces CSRF (form field or `X-CSRF-Token`),
+  re-verifies `session_version` (requiring a valid integer `>= 1` on direct
+  service calls) and live database admin role under a `users` row share lock,
+  verifies at least one other succeeded backup for `(cluster_id, volume_id)`
+  (normalized UUIDs) is confirmed `available` in Cinder, commits deletion
+  intent and normalized `(cinder_endpoint, project_id)` scope (lowercased
+  scheme/host, default ports stripped, path case and non-default ports
+  preserved) on the lock-holding transaction before sending HTTP `DELETE`, and
+  returns `200` only after remote absence is confirmed (`404` plus complete
+  `list_backups_strict(volume_id)` matching the persisted scope across
+  requests, including warm clients). Ambiguous `5xx`, timeout, redirect, scope
+  drift/unknown, or asynchronous pending results return `202` and keep the
+  marker pending without resending `DELETE`. Gateway `4xx` replay behavior,
+  real 5-second timeouts, and reverse-proxy duplicate `X-CSRF-Token` handling
+  remain deployment/lab-dependent.
+- Time- or `GET available`-based withdrawal is intentionally disabled for all
+  attempted markers (manual and retention) so delayed `DELETE` requests cannot
+  delete a newly restored backup. Only never-attempted retention plans can be
+  withdrawn.
+- Terminal transitions and `unverified` audits are written under the cluster
+  lock and emitted at most once per pending intent, including from
+  `policy-worker`.
+- Scheduler scans exclude clusters with pending manual intents before
+  `LIMIT 50`, and existing retention intents no longer block unrelated manual
+  backup admission.
+- The backend endpoint is ready for review and testing. No manual Delete Backup
+  UI modal or catalog button ships in this change. `Remove from history`
+  (`POST /tasks/<task_id>/delete`, with legacy alias
+  `POST /backups/<task_id>/delete`) remains a local database operation.
+
+### Rebuild the VM (v0.5.0, not yet released)
 
 1. **Pick** a recovery point that covers the root disk and every data disk. Each
    disk shows its backup time, because the disks may not be from the same moment.
@@ -112,7 +177,7 @@ ops-dras saves each destination resource ID. After a restart it continues with
 the same resources. If it cannot tell whether a request succeeded, it stops and
 asks the operator to check instead of creating a second VM.
 
-### Boot drill (v0.4.0)
+### Boot drill (v0.5.0, not yet released)
 
 - A drill is separate from recovery and needs its own approval.
 - The VM boots only on an isolated network. Production traffic does not change.
@@ -123,10 +188,10 @@ asks the operator to check instead of creating a second VM.
 - Cleanup removes only resources created by the drill and lists anything left
   behind.
 
-## Outside the v0.4.0 scope
+## Outside the v0.5.0 scope
 
 Ephemeral disks, moving floating IPs, switching production traffic, and automatic
 failover are not included. Backups of attached volumes do not pause applications.
 
 See [Long-term direction](ROADMAP.md#long-term-direction) for ideas beyond
-`v0.4.0`.
+`v0.5.0`. Versions after `v0.5.0` are not yet decided.
