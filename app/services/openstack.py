@@ -80,10 +80,21 @@ def friendly_cluster_error(cluster_name, exc):
         )
     elif code in {"timeout", "keystone_network", "cinder_network"}:
         summary = f"{cluster_name} is not responding. Check the cluster in Clusters or try again."
+    elif code == "keystone_auth" and status is not None and 300 <= status < 400:
+        summary = (
+            f"Keystone redirected the authentication request on {cluster_name} (HTTP {status}). "
+            "Replace the Auth URL in Clusters with the final address."
+        )
     elif code == "keystone_auth":
         summary = f"Authentication failed on {cluster_name}. Check its credentials in Clusters."
     elif code == "cinder_catalog_missing":
         summary = f"{cluster_name} did not report a Cinder block-storage endpoint."
+    elif code == "cinder_redirect":
+        status_note = f" (HTTP {status})" if status is not None else ""
+        summary = (
+            f"{cluster_name} redirected the Cinder request{status_note}. "
+            "Check the block-storage endpoint in the service catalog."
+        )
     elif code == "cinder_http" and status is not None and (status == 429 or status >= 500):
         summary = f"{cluster_name} returned a temporary Cinder error (HTTP {status}). Try again shortly."
     elif code == "cinder_http" and status is not None:
@@ -237,6 +248,7 @@ class OpenStackClient:
                 json=self._build_auth_payload(),
                 timeout=timeout,
                 verify=verify,
+                allow_redirects=False,
             )
         except requests.exceptions.SSLError:
             raise OpenStackError(
@@ -259,6 +271,13 @@ class OpenStackClient:
                 code="keystone_network", retryable=False,
             ) from None
 
+        if 300 <= resp.status_code < 400:
+            raise OpenStackError(
+                f"Keystone redirected the authentication request (HTTP {resp.status_code}). "
+                "Replace the Auth URL in Clusters with the final address.",
+                code="keystone_auth", http_status=resp.status_code,
+                retryable=False,
+            )
         if resp.status_code != 201:
             raise OpenStackError(
                 f"Keystone authentication failed (HTTP {resp.status_code})",
@@ -383,9 +402,11 @@ class OpenStackClient:
                 code="invalid_json",
             ) from None
 
-    def _request(self, method, path, retry_on_401=None, **kwargs):
+    def _request(self, method, path, retry_on_401=None, reject_redirects=True, **kwargs):
         if retry_on_401 is None:
             retry_on_401 = self._retry_on_401
+        # Never forward X-Auth-Token or mutating bodies to redirect targets.
+        kwargs.pop("allow_redirects", None)
         url = f"{self._base_url()}{path}"
         headers = self._headers()
         timeout = self._effective_timeout()
@@ -393,7 +414,7 @@ class OpenStackClient:
         try:
             resp = requests.request(
                 method, url, headers=headers, timeout=timeout,
-                verify=verify, **kwargs,
+                verify=verify, allow_redirects=False, **kwargs,
             )
         except requests.exceptions.SSLError:
             raise OpenStackError(
@@ -419,7 +440,18 @@ class OpenStackClient:
         if resp.status_code == 401 and retry_on_401:
             self._token = None
             self._cinder_endpoint = None
-            return self._request(method, path, retry_on_401=False, **kwargs)
+            return self._request(
+                method, path, retry_on_401=False, reject_redirects=reject_redirects, **kwargs,
+            )
+        if reject_redirects and 300 <= resp.status_code < 400:
+            if kwargs.get("stream"):
+                resp.close()
+            raise OpenStackError(
+                f"Cinder redirected the request (HTTP {resp.status_code}). "
+                "Check the block-storage endpoint in the service catalog.",
+                code="cinder_redirect", http_status=resp.status_code,
+                retryable=False,
+            )
         if resp.status_code >= 400:
             if kwargs.get("stream"):
                 resp.close()
@@ -449,14 +481,7 @@ class OpenStackClient:
         return volume
 
     def get_backup(self, backup_id):
-        resp = self._request("GET", f"/backups/{backup_id}", allow_redirects=False)
-        if 300 <= resp.status_code < 400:
-            raise OpenStackError(
-                f"Cinder redirected the backup request (HTTP {resp.status_code})",
-                code="cinder_redirect",
-                http_status=resp.status_code,
-                retryable=False,
-            )
+        resp = self._request("GET", f"/backups/{backup_id}")
         payload = self._json(resp, resp.url)
         backup = payload.get("backup") if isinstance(payload, dict) else None
         if not isinstance(backup, dict):
@@ -473,7 +498,8 @@ class OpenStackClient:
         self._deadline = min(previous_deadline, deadline) if previous_deadline is not None else deadline
         try:
             with self._request(
-                "DELETE", f"/backups/{UUID(backup_id)}", allow_redirects=False, retry_on_401=False, stream=True,
+                "DELETE", f"/backups/{UUID(backup_id)}",
+                reject_redirects=False, retry_on_401=False, stream=True,
             ) as response:
                 if not 200 <= response.status_code < 300:
                     raise OpenStackError("Cinder deletion result is unknown", code="retention_delete_unknown")
@@ -495,14 +521,7 @@ class OpenStackClient:
     def list_backups_strict(self, volume_id):
         """Return a verified, non-paginated backup list for one volume."""
         params = {"volume_id": volume_id}
-        resp = self._request("GET", "/backups/detail", params=params, allow_redirects=False)
-        if 300 <= resp.status_code < 400:
-            raise OpenStackError(
-                f"Cinder redirected the backup inventory request (HTTP {resp.status_code})",
-                code="cinder_redirect",
-                http_status=resp.status_code,
-                retryable=False,
-            )
+        resp = self._request("GET", "/backups/detail", params=params)
         payload = self._json(resp, resp.url)
         if not isinstance(payload, dict) or not isinstance(payload.get("backups"), list):
             raise OpenStackError("OpenStack returned an invalid backup list", code="invalid_inventory")
@@ -591,7 +610,8 @@ class OpenStackClient:
         if name:
             body["restore"]["name"] = name
         resp = self._request(
-            "POST", f"/backups/{backup_id}/restore", json=body, allow_redirects=False, retry_on_401=False,
+            "POST", f"/backups/{backup_id}/restore",
+            json=body, reject_redirects=False, retry_on_401=False,
         )
         if resp.status_code != 202:
             raise OpenStackError(
