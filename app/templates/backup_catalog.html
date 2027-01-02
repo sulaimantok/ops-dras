@@ -42,7 +42,7 @@
   </div>
 </div>
 
-<div id="catalog-action-banner" class="catalog-action-banner" role="status" aria-live="polite" hidden></div>
+<div id="catalog-action-banner" class="catalog-action-banner" role="status" aria-live="polite" tabindex="-1" hidden></div>
 <div id="catalog-partial-banner" class="catalog-partial-banner" role="alert" aria-live="assertive" hidden></div>
 
 {% for warn in filters.warnings %}
@@ -259,7 +259,7 @@
 >
   <div class="catalog-dialog-head">
     <div class="catalog-dialog-heading">
-      <h2 id="delete-dialog-title">Delete Backup in OpenStack Cinder</h2>
+      <h2 id="delete-dialog-title" tabindex="-1">Delete Backup in OpenStack Cinder</h2>
       <p class="muted small" id="delete-dialog-sub"></p>
     </div>
     <button
@@ -274,9 +274,9 @@
 
   <div id="delete-dialog-banner" class="delete-dialog-banner" role="status" aria-live="polite"></div>
 
-  <div class="delete-guard-section">
+  <div class="delete-guard-section" id="delete-guard-section">
     <p class="delete-guard-note muted small">
-      Safety guard checklist (advisory preview). The server re-checks every guard under a PostgreSQL advisory lock before calling OpenStack Cinder DELETE.
+      Pre-delete safety checklist. Every check is re-run under an exclusive safety lock before deleting the backup in OpenStack Cinder.
     </p>
     <ul class="delete-guard-list" id="delete-guard-list" aria-label="Pre-delete safety guards"></ul>
   </div>
@@ -297,18 +297,18 @@
         placeholder="Paste exact backup UUID"
       >
       <p class="muted small field-help">
-        Case-sensitive exact UUID match required. This calls <code>DELETE /backups/&lt;id&gt;</code> in OpenStack Cinder.
+        Exact case-sensitive match required. This permanently deletes the backup in OpenStack Cinder.
       </p>
     </div>
 
     <div class="delete-compare-grid" aria-label="Comparison between Remove from history and Delete Backup">
       <div class="delete-compare-card">
         <strong>Remove from history</strong>
-        <p class="muted small">Removes only the local Ops-DRAS task record in PostgreSQL. The backup stays intact in OpenStack Cinder.</p>
+        <p class="muted small">Removes only the local Ops-DRAS task record. The backup stays intact in OpenStack Cinder.</p>
       </div>
       <div class="delete-compare-card is-danger">
         <strong>Delete Backup</strong>
-        <p class="muted small">Irreversibly deletes the backup in OpenStack Cinder after live check, advisory lock, UUID match, and audit logging.</p>
+        <p class="muted small">Permanently deletes the backup in OpenStack Cinder after live checks, UUID confirmation, and audit logging.</p>
       </div>
     </div>
 

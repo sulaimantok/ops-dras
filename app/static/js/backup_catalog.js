@@ -1,12 +1,13 @@
 // Cross-cluster Backup Catalog interactions:
 // - Debounced search input (280ms)
-// - Separate page_ids and open panel_id tracking for live Cinder status polling
+// - Separate page_ids and open panel_id tracking (with explicit deferral note at 100-item cap)
 // - Explicit deletion_status (including null withdrawal) with non-sticky restore
 // - Partial failure warning banner with Check again
-// - Visibility pause + AbortController race protection
+// - Visibility pause + AbortController + monotonic mutationEpoch/pollSeq race protection
 // - Smooth detail drawer navigation preserving live status, hidden detail input sync, and focus return
 // - Copy ID with visible success confirmation and manual-select error fallback
-// - Accessible Delete Backup modal (native <dialog>) with advisory guard checklist & exact UUID confirmation
+// - Accessible Delete Backup modal (native <dialog>) with per-request isolation, strict response
+//   validation, client outcome tracking, and exact UUID confirmation
 (function () {
   const liveBar = document.getElementById("catalog-live-bar");
   const liveDot = document.getElementById("catalog-live-dot");
@@ -24,6 +25,7 @@
   const deleteTitle = document.getElementById("delete-dialog-title");
   const deleteSub = document.getElementById("delete-dialog-sub");
   const deleteBanner = document.getElementById("delete-dialog-banner");
+  const deleteGuardSection = document.getElementById("delete-guard-section");
   const deleteGuardList = document.getElementById("delete-guard-list");
   const deleteForm = document.getElementById("delete-backup-form");
   const deleteConfirmField = document.getElementById("delete-confirm-field");
@@ -33,32 +35,34 @@
 
   const REFRESH_INTERVAL_MS = 30000;
   const DEBOUNCE_MS = 280;
+  const LIVE_STATUS_CAP = 100;
+  const RECOGNIZED_ERROR_STATUSES = new Set([400, 403, 409, 503]);
 
   const DELETE_REASON_COPY = {
-    invalid_backup_id: "Invalid backup UUID.",
-    invalid_cluster_id: "Invalid cluster ID.",
-    invalid_json: "Invalid request payload.",
-    invalid_csrf: "Security token mismatch or missing. Reload the page and try again.",
+    invalid_backup_id: "The backup ID is not a valid UUID.",
+    invalid_cluster_id: "The cluster ID is invalid.",
+    invalid_json: "The delete request payload could not be read.",
+    invalid_csrf: "Security verification failed. Reload the page and try again.",
     session_expired: "Your session has expired. Sign in again to continue.",
     admin_required: "Only administrators can delete OpenStack Cinder backups.",
-    confirmation_mismatch: "Typed Backup ID does not match the exact target UUID.",
-    locking_unavailable: "PostgreSQL advisory locking is unavailable. Deletion is disabled for safety.",
-    cluster_busy: "Another operation or unverified task is active on this cluster. Wait for it to settle.",
+    confirmation_mismatch: "The typed backup ID does not match the target backup ID.",
+    locking_unavailable: "Safety locking is unavailable right now, so deletion is disabled.",
+    cluster_busy: "Another operation or unverified task is active on this cluster. Wait for it to finish.",
     backup_not_recorded: "This backup is not recorded in the Ops-DRAS catalog.",
-    backup_not_verified: "This backup is not a verified succeeded backup.",
-    volume_unknown: "Source volume identity could not be verified.",
-    restore_in_progress: "An active or unverified restore task references this backup.",
-    deletion_pending: "Another deletion intent is pending verification on this cluster.",
+    backup_not_verified: "Only verified succeeded backups can be deleted.",
+    volume_unknown: "The source volume for this backup could not be confirmed.",
+    restore_in_progress: "An active or unverified restore task uses this backup.",
+    deletion_pending: "Another backup deletion is still pending verification on this cluster.",
     policy_protected: "This volume is protected by an active backup schedule or retention policy.",
-    retention_protected: "This backup is managed by an automatic retention deletion marker.",
-    last_copy: "Cannot delete the last remaining surviving backup copy for this volume.",
-    dependent_backup: "Cannot delete while dependent incremental backups exist. Delete child backups first.",
-    cluster_not_found: "Source cluster configuration was not found.",
-    live_backup_not_safe: "Live Cinder check reported this backup is not available or has dependents.",
-    live_status_unknown: "Live OpenStack Cinder status could not be verified. Deletion blocked fail-closed.",
+    retention_protected: "This backup is managed by an automatic retention deletion.",
+    last_copy: "Cannot delete the last remaining backup copy for this volume.",
+    dependent_backup: "Cannot delete while dependent incremental backups or child tasks exist. Remove or delete them first.",
+    cluster_not_found: "The OpenStack cluster configuration could not be found.",
+    live_backup_not_safe: "OpenStack Cinder reported this backup is not available or has dependent backups.",
+    live_status_unknown: "OpenStack Cinder status could not be checked, so deletion was stopped for safety.",
     remote_rejected: "OpenStack Cinder rejected the deletion request.",
     result_unknown: "Deletion requested: result unverified / pending in OpenStack Cinder. Do not assume deleted until verified.",
-    verified_absent: "Backup deleted and verified absent in OpenStack Cinder.",
+    verified_absent: "Backup deleted and confirmed missing in OpenStack Cinder.",
   };
 
   let activeController = null;
@@ -70,9 +74,22 @@
   let lastTriggerEl = null;
   let lastDetailTaskId = null;
   let lastDeleteTriggerEl = null;
+
+  // Monotonic guards for concurrent live-status polling and delete mutations
+  let mutationEpoch = 0;
+  let pollSeq = 0;
+  let latestAppliedPollSeq = 0;
+  let deferredRowCount = 0;
+  const protectedStateByTaskId = new Map(); // taskId -> { epoch, entry }
+
+  // Per-request isolation for Delete Backup modal
+  let deleteRequestSeq = 0;
+  let activeDeleteToken = 0;
   let activeDeleteMeta = null;
   let activeDeleteHardBlocked = false;
   let activeDeleteSubmitting = false;
+  const inFlightDeletes = new Map(); // deleteKey -> requestToken
+  const clientOutcomeMap = new Map(); // deleteKey -> { tone, title, detail, status, outcomeEpoch, taskId }
 
   // Separate tracking of page row IDs and currently open detail panel ID
   const pageIds = liveBar
@@ -83,11 +100,34 @@
     : [];
   let panelId = liveBar ? (liveBar.dataset.panelId || "").trim() : "";
 
+  function deleteKey(meta) {
+    if (!meta) return "";
+    return `${meta.cluster_id}:${meta.backup_id || meta.task_id}`;
+  }
+
+  function isDialogOpen() {
+    if (!deleteDialog) return false;
+    return Boolean(deleteDialog.open || deleteDialog.hasAttribute("open"));
+  }
+
   function getCsrfToken() {
     const meta = document.querySelector('meta[name="csrf-token"]');
     if (meta && meta.content) return meta.content;
     const input = deleteForm ? deleteForm.querySelector('input[name="csrf_token"]') : null;
     return input ? input.value : "";
+  }
+
+  function focusElementSafe(el) {
+    if (!el || typeof el.focus !== "function") return;
+    try {
+      el.focus({ preventScroll: false });
+    } catch (_err) {
+      try {
+        el.focus();
+      } catch (_ignored) {
+        // Ignore non-focusable stubs.
+      }
+    }
   }
 
   function makeStatusPill(label, tone) {
@@ -113,13 +153,15 @@
   }
 
   function hasExplicitDeletionMarker(entry) {
-    return typeof entry.deletion_status === "string" && entry.deletion_status.trim() !== "";
+    return Boolean(entry && typeof entry.deletion_status === "string" && entry.deletion_status.trim() !== "");
   }
 
   function deletionLabelFor(state, origin, detail) {
     const isManual = origin === "manual";
     if (state === "deleted") return isManual ? "Deleted manually" : "Deleted by retention";
-    if (state === "deleting") return isManual ? "Pending manual deletion" : "Deletion attempted";
+    if (state === "deleting" || state === "attempted") {
+      return isManual ? "Pending manual deletion" : "Deletion attempted";
+    }
     if (state === "pending_delete") {
       if (isManual) return "Pending manual deletion";
       return detail ? "Pending retention delete" : "Pending deletion";
@@ -132,7 +174,7 @@
     return "wait";
   }
 
-  function showActionBanner(tone, message, detailText) {
+  function showActionBanner(tone, message, detailText, shouldFocus) {
     if (!actionBannerHost) return;
     actionBannerHost.replaceChildren();
     actionBannerHost.className = `catalog-action-banner is-${tone}`;
@@ -156,6 +198,9 @@
     actionBannerHost.appendChild(p);
     actionBannerHost.appendChild(dismiss);
     actionBannerHost.hidden = false;
+    if (shouldFocus) {
+      focusElementSafe(actionBannerHost);
+    }
   }
 
   function setDetailRestoreLinkVisible(panel, taskId, visible) {
@@ -189,13 +234,13 @@
       if (box) box.remove();
       return;
     }
-    if (deletionState === "pending_delete" || deletionState === "deleting") {
+    if (deletionState === "pending_delete" || deletionState === "deleting" || deletionState === "attempted") {
       if (openBtn) openBtn.disabled = true;
       if (copyEl) {
         copyEl.textContent =
           deletionOrigin === "manual"
             ? "Manual deletion is pending verification in OpenStack Cinder. Do not assume deleted until verified."
-            : "A retention deletion marker is active for this backup.";
+            : "A retention deletion is active for this backup.";
       }
       return;
     }
@@ -204,7 +249,7 @@
       openBtn.disabled = false;
       if (copyEl) {
         copyEl.textContent =
-          "Permanently deletes this backup in OpenStack Cinder after safety guards and exact UUID confirmation.";
+          "Permanently deletes this backup in OpenStack Cinder after safety checks and exact UUID confirmation.";
       }
     }
   }
@@ -273,11 +318,13 @@
   function applyLiveEntryToDetail(taskId, entry) {
     const panel = document.getElementById("catalog-detail-panel");
     const matchesPanel = panel && String(panel.dataset.detailTaskId) === String(taskId);
+    if (!matchesPanel) return;
+
     const hasMarker = hasExplicitDeletionMarker(entry);
-    const liveSlot = document.querySelector(`[data-detail-live-slot="${CSS.escape(taskId)}"]`);
-    const sizeSlot = document.querySelector(`[data-detail-size-slot="${CSS.escape(taskId)}"]`);
-    const checkedSlot = document.querySelector(`[data-detail-checked-slot="${CSS.escape(taskId)}"]`);
-    const retentionSlot = document.querySelector(`[data-detail-retention-slot="${CSS.escape(taskId)}"]`);
+    const liveSlot = panel.querySelector(`[data-detail-live-slot="${CSS.escape(taskId)}"]`);
+    const sizeSlot = panel.querySelector(`[data-detail-size-slot="${CSS.escape(taskId)}"]`);
+    const checkedSlot = panel.querySelector(`[data-detail-checked-slot="${CSS.escape(taskId)}"]`);
+    const retentionSlot = panel.querySelector(`[data-detail-retention-slot="${CSS.escape(taskId)}"]`);
 
     if (hasMarker) {
       const state = entry.deletion_status;
@@ -285,17 +332,15 @@
       const label = entry.live_label || deletionLabelFor(state, origin, false) || "Deletion pending";
       const detailLabel = deletionLabelFor(state, origin, true) || label;
       const tone = deletionToneFor(state);
-      if (matchesPanel) {
-        panel.dataset.deletionState = state;
-        panel.dataset.deletionOrigin = origin;
-        panel.dataset.liveEligible = state === "deleted" ? "0" : "1";
-        setDetailRestoreLinkVisible(panel, taskId, false);
-        syncDangerBoxForDeletion(panel, state, origin);
-        syncDeleteMetaState(panel, state, origin);
-        if (state === "deleted" && String(panelId) === String(taskId)) {
-          panelId = "";
-          if (liveBar) liveBar.dataset.panelId = "";
-        }
+      panel.dataset.deletionState = state;
+      panel.dataset.deletionOrigin = origin;
+      panel.dataset.liveEligible = state === "deleted" ? "0" : "1";
+      setDetailRestoreLinkVisible(panel, taskId, false);
+      syncDangerBoxForDeletion(panel, state, origin);
+      syncDeleteMetaState(panel, state, origin);
+      if (state === "deleted" && String(panelId) === String(taskId)) {
+        panelId = "";
+        if (liveBar) liveBar.dataset.panelId = "";
       }
       if (liveSlot) liveSlot.replaceChildren(makeStatusPill(label, tone));
       if (sizeSlot) sizeSlot.textContent = "—";
@@ -308,7 +353,7 @@
     }
 
     // No recorded DB deletion marker: if previously marked, withdraw cleanly and restore Restore/Delete UI.
-    if (matchesPanel && (panel.dataset.deletionState || "").trim() !== "") {
+    if ((panel.dataset.deletionState || "").trim() !== "") {
       panel.dataset.deletionState = "";
       panel.dataset.deletionOrigin = "";
       panel.dataset.liveEligible = "1";
@@ -347,10 +392,34 @@
     syncRefreshButtonState();
   }
 
+  function recordProtectedEntry(taskId, entry) {
+    mutationEpoch += 1;
+    const strId = String(taskId);
+    protectedStateByTaskId.set(strId, { epoch: mutationEpoch, entry });
+    if (!lastPayload || typeof lastPayload !== "object") {
+      lastPayload = { statuses: {} };
+    }
+    if (!lastPayload.statuses || typeof lastPayload.statuses !== "object") {
+      lastPayload.statuses = {};
+    }
+    lastPayload.statuses[strId] = entry;
+    if (activeController) {
+      activeController.abort();
+      activeController = null;
+    }
+    return mutationEpoch;
+  }
+
   function revertToRecordedStatus() {
-    lastPayload = null;
+    const preserved = {};
+    protectedStateByTaskId.forEach((val, tid) => {
+      preserved[tid] = val.entry;
+    });
+    lastPayload = Object.keys(preserved).length ? { statuses: preserved } : null;
+
     document.querySelectorAll(".catalog-row[data-task-id]").forEach((row) => {
       const taskId = row.dataset.taskId;
+      if (protectedStateByTaskId.has(String(taskId))) return;
       if ((row.dataset.deletionState || "").trim() !== "") return;
       const recordedLabel = row.dataset.recordedLabel || "Recorded";
       const recordedTone = row.dataset.recordedTone || "muted";
@@ -364,15 +433,19 @@
       row.dataset.liveStatus = "";
     });
     const panel = document.getElementById("catalog-detail-panel");
-    if (panel && (panel.dataset.deletionState || "").trim() === "") {
+    if (
+      panel &&
+      !protectedStateByTaskId.has(String(panel.dataset.detailTaskId)) &&
+      (panel.dataset.deletionState || "").trim() === ""
+    ) {
       const taskId = panel.dataset.detailTaskId;
       const recordedLabel = panel.dataset.recordedLabel || "Recorded (DB)";
       const recordedTone = panel.dataset.recordedTone || "muted";
-      const liveSlot = document.querySelector(`[data-detail-live-slot="${CSS.escape(taskId)}"]`);
+      const liveSlot = panel.querySelector(`[data-detail-live-slot="${CSS.escape(taskId)}"]`);
       if (liveSlot) liveSlot.replaceChildren(makeStatusPill(recordedLabel, recordedTone));
-      const sizeSlot = document.querySelector(`[data-detail-size-slot="${CSS.escape(taskId)}"]`);
+      const sizeSlot = panel.querySelector(`[data-detail-size-slot="${CSS.escape(taskId)}"]`);
       if (sizeSlot) sizeSlot.textContent = "—";
-      const checkedSlot = document.querySelector(`[data-detail-checked-slot="${CSS.escape(taskId)}"]`);
+      const checkedSlot = panel.querySelector(`[data-detail-checked-slot="${CSS.escape(taskId)}"]`);
       if (checkedSlot) checkedSlot.textContent = "Database-recorded status (live check unavailable)";
     }
     if (liveDot) {
@@ -449,13 +522,58 @@
     bannerHost.hidden = false;
   }
 
-  function applyLivePayload(payload) {
-    lastPayload = payload;
-    const statuses = payload.statuses || {};
-    Object.entries(statuses).forEach(([taskId, entry]) => {
-      applyLiveEntryToRow(taskId, entry);
-      applyLiveEntryToDetail(taskId, entry);
+  function reconcileClientOutcomes(statuses, reqPollEpoch) {
+    clientOutcomeMap.forEach((outcome, key) => {
+      if (reqPollEpoch < outcome.outcomeEpoch) return;
+      const entry = statuses[String(outcome.taskId)];
+      if (!entry) return;
+      const authoritative = hasExplicitDeletionMarker(entry) || entry.live_status !== "not_checked";
+      if (!authoritative) return;
+      if (outcome.status === "deleted" && !hasExplicitDeletionMarker(entry)) {
+        // Keep deleted protection until server explicitly reports a different final state on a later epoch.
+        if (reqPollEpoch <= outcome.outcomeEpoch) return;
+      }
+      clientOutcomeMap.delete(key);
     });
+  }
+
+  function applyLivePayload(payload, reqPollSeq, reqPollEpoch) {
+    if (reqPollSeq < latestAppliedPollSeq) return;
+    latestAppliedPollSeq = reqPollSeq;
+
+    const incomingStatuses = payload.statuses || {};
+    const mergedStatuses = {};
+
+    Object.entries(incomingStatuses).forEach(([taskId, entry]) => {
+      const strId = String(taskId);
+      const prot = protectedStateByTaskId.get(strId);
+      if (prot && reqPollEpoch < prot.epoch) {
+        // Poll started before a newer delete mutation: never revert this row.
+        mergedStatuses[strId] = prot.entry;
+        return;
+      }
+      if (prot && reqPollEpoch >= prot.epoch) {
+        const authoritative = hasExplicitDeletionMarker(entry) || entry.live_status !== "not_checked";
+        if (!authoritative) {
+          mergedStatuses[strId] = prot.entry;
+          return;
+        }
+        protectedStateByTaskId.delete(strId);
+      }
+      mergedStatuses[strId] = entry;
+      applyLiveEntryToRow(strId, entry);
+      applyLiveEntryToDetail(strId, entry);
+    });
+
+    // Preserve any protected entries missing from this response.
+    protectedStateByTaskId.forEach((prot, strId) => {
+      if (!Object.prototype.hasOwnProperty.call(mergedStatuses, strId)) {
+        mergedStatuses[strId] = prot.entry;
+      }
+    });
+
+    reconcileClientOutcomes(mergedStatuses, reqPollEpoch);
+    lastPayload = { ...payload, statuses: mergedStatuses };
 
     const totalClusters = Number(payload.total_clusters) || 0;
     const responded = Number(payload.responded_clusters) || 0;
@@ -466,17 +584,22 @@
       liveDot.classList.add(hasErrors ? "is-warn" : totalClusters > 0 ? "is-ok" : "is-loading");
     }
     if (liveText) {
+      const deferNote =
+        deferredRowCount > 0
+          ? ` · ${deferredRowCount} row${deferredRowCount === 1 ? "" : "s"} deferred (100-item check limit)`
+          : "";
       liveText.textContent =
         totalClusters > 0
-          ? `Live Cinder status checked ${payload.freshness_utc || ""} · ${responded} of ${totalClusters} cluster${totalClusters === 1 ? "" : "s"} responded`
+          ? `Live Cinder status checked ${payload.freshness_utc || ""} · ${responded} of ${totalClusters} cluster${totalClusters === 1 ? "" : "s"} responded${deferNote}`
           : "Showing database-recorded status";
     }
     renderBanner(payload);
   }
 
   function getLiveIds() {
+    deferredRowCount = 0;
     if (!liveBar) return "";
-    const combined = pageIds.slice();
+    const combined = pageIds.slice(0, LIVE_STATUS_CAP);
     const seen = new Set(combined);
     const panel = document.getElementById("catalog-detail-panel");
     const openPanelId =
@@ -489,11 +612,14 @@
       panelId = "";
     }
     if (panelId && !seen.has(panelId)) {
-      if (combined.length >= 100) combined.pop();
+      if (combined.length >= LIVE_STATUS_CAP) {
+        combined.pop();
+        deferredRowCount = 1;
+      }
       combined.push(panelId);
       seen.add(panelId);
     }
-    return combined.slice(0, 100).join(",");
+    return combined.slice(0, LIVE_STATUS_CAP).join(",");
   }
 
   function syncRefreshButtonState() {
@@ -520,6 +646,8 @@
       activeController.abort();
     }
     const reqController = new AbortController();
+    const reqPollSeq = ++pollSeq;
+    const reqPollEpoch = mutationEpoch;
     activeController = reqController;
 
     if (refreshBtn) {
@@ -556,7 +684,7 @@
       }
       const payload = await resp.json();
       if (activeController !== reqController) return;
-      applyLivePayload(payload);
+      applyLivePayload(payload, reqPollSeq, reqPollEpoch);
     } catch (err) {
       if (err && err.name === "AbortError") return;
       revertToRecordedStatus();
@@ -683,7 +811,7 @@
     if (meta.is_admin) {
       guards.push({
         label: "Admin permission (RBAC)",
-        detail: "Verified as administrator. Server re-verifies live DB role and session version under lock.",
+        detail: "Signed in as an administrator. Your access is re-checked before deleting.",
         state: "pass",
       });
     } else {
@@ -703,7 +831,7 @@
         label: "Live OpenStack Cinder status",
         detail: !meta.has_valid_uuid
           ? "Backup ID is not a valid UUID."
-          : "Backup task is not a verified succeeded backup.",
+          : "Only verified succeeded backups can be deleted.",
         state: "blocked",
       });
       hardReasons.push("Backup record is not verified or has an invalid UUID.");
@@ -716,7 +844,7 @@
     } else if (liveStatus === "deleting" || liveStatus === "error_deleting") {
       guards.push({
         label: "Live OpenStack Cinder status",
-        detail: `Cinder returned "${liveStatus}"${checkedSuffix}. Result unknown or deletion in progress; verify in OpenStack Cinder.`,
+        detail: `Cinder returned "${liveStatus}"${checkedSuffix}. Verify this backup in OpenStack Cinder.`,
         state: "warn",
       });
       hardReasons.push(`Live Cinder status is "${liveStatus}" (must be "available").`);
@@ -731,42 +859,55 @@
       guards.push({
         label: "Live OpenStack Cinder status",
         detail: liveStatus === "not_checked"
-          ? `Result unknown / Not checked${checkedSuffix}. Server will fail closed if Cinder status cannot be verified.`
-          : "Not checked yet. Server will verify live Cinder status before deleting.",
+          ? `Result unknown / Not checked${checkedSuffix}. Deletion is blocked if OpenStack Cinder cannot be checked.`
+          : "Not checked yet. Live OpenStack Cinder status is checked before deleting.",
         state: "warn",
       });
     }
 
-    // 3. Dependent incremental backups
+    // 3. Dependent incremental backups (including local child tasks without a backup ID)
     const childIds = Array.isArray(meta.child_ids) ? meta.child_ids.filter(Boolean) : [];
+    const idlessChildren = Array.isArray(meta.idless_child_tasks) ? meta.idless_child_tasks : [];
     const childCount = Math.max(Number(meta.child_count) || 0, childIds.length);
     const liveHasDeps = liveEntry ? liveEntry.has_dependent_backups : null;
-    if (childCount > 0 || liveHasDeps === true) {
-      const idSummary = childIds.length
-        ? `Dependent incrementals: ${childIds.join(", ")}. Delete child backups first.`
-        : liveHasDeps === true
-          ? "OpenStack Cinder reports has_dependent_backups is true. Delete dependent incrementals first."
-          : `${childCount} dependent incremental task${childCount === 1 ? "" : "s"} recorded. Delete child backups first.`;
+    if (childCount > 0 || idlessChildren.length > 0 || liveHasDeps === true) {
+      const parts = [];
+      if (childIds.length) {
+        parts.push(`Dependent incrementals: ${childIds.join(", ")}. Delete child backups first.`);
+      } else if (childCount > 0) {
+        parts.push(`${childCount} dependent incremental task${childCount === 1 ? "" : "s"} recorded. Delete child backups first.`);
+      }
+      if (idlessChildren.length > 0) {
+        const taskList = idlessChildren
+          .map((t) => `task #${t.id} (${t.status || "unknown"})`)
+          .join(", ");
+        parts.push(`Local child task${idlessChildren.length === 1 ? "" : "s"} without a backup ID: ${taskList}. Inspect or use Remove from history in Tasks first.`);
+      }
+      if (!parts.length && liveHasDeps === true) {
+        parts.push("OpenStack Cinder reports dependent incremental backups. Delete child backups first.");
+      }
       guards.push({
         label: "Dependent incremental backups",
-        detail: idSummary,
+        detail: parts.join(" "),
         state: "blocked",
       });
       hardReasons.push(
         childIds.length
           ? `Delete dependent incremental backups first: ${childIds.join(", ")}.`
-          : "Dependent incremental backups exist."
+          : idlessChildren.length > 0
+            ? `Resolve local child backup task${idlessChildren.length === 1 ? "" : "s"} first (use Remove from history in Tasks if failed).`
+            : "Dependent incremental backups exist."
       );
     } else if (liveHasDeps === null) {
       guards.push({
         label: "Dependent incremental backups",
-        detail: "No local child backups recorded; live Cinder dependency flag not checked yet.",
+        detail: "No local child backups recorded; live OpenStack Cinder dependency check not completed yet.",
         state: "warn",
       });
     } else {
       guards.push({
         label: "Dependent incremental backups",
-        detail: "has_dependent_backups is false in Cinder and zero local child backups exist.",
+        detail: "No dependent backups reported by OpenStack Cinder and zero local child tasks exist.",
         state: "pass",
       });
     }
@@ -775,14 +916,14 @@
     if (meta.has_active_restore) {
       guards.push({
         label: "Active restore reference",
-        detail: "A queued, running, or unverified restore task references this backup.",
+        detail: "A queued, running, or unverified restore task uses this backup.",
         state: "blocked",
       });
-      hardReasons.push("An active or unverified restore task references this backup.");
+      hardReasons.push("An active or unverified restore task uses this backup.");
     } else {
       guards.push({
         label: "Active restore reference",
-        detail: "No queued, running, or unverified restore task references this backup.",
+        detail: "No queued, running, or unverified restore task uses this backup.",
         state: "pass",
       });
     }
@@ -794,10 +935,10 @@
         : "This volume has an enabled schedule or retention policy.";
       guards.push({
         label: "Policy / retention protection",
-        detail: `${polNote} Manual deletion is hard-blocked for policy-protected volumes.`,
+        detail: `${polNote} Manual deletion is blocked for policy-protected volumes.`,
         state: "blocked",
       });
-      hardReasons.push("Volume is protected by an active backup schedule or retention policy.");
+      hardReasons.push("This volume is protected by an active backup schedule or retention policy.");
     } else {
       guards.push({
         label: "Policy / retention protection",
@@ -810,14 +951,14 @@
     if (meta.is_last_copy) {
       guards.push({
         label: "Surviving recovery point check",
-        detail: "This is the last remaining surviving backup copy for this volume. Manual deletion is hard-blocked.",
+        detail: "This is the last remaining backup copy for this volume. Manual deletion is blocked.",
         state: "blocked",
       });
-      hardReasons.push("Cannot delete the last remaining surviving backup copy.");
+      hardReasons.push("Cannot delete the last remaining backup copy for this volume.");
     } else {
       guards.push({
         label: "Surviving recovery point check",
-        detail: "Other surviving backup copies exist for this volume.",
+        detail: "Other backup copies exist for this volume.",
         state: "pass",
       });
     }
@@ -827,28 +968,28 @@
       const dLabel = deletionLabelFor(meta.retention_state, meta.retention_origin, true) || meta.retention_state;
       guards.push({
         label: "Pending / attempted deletion marker",
-        detail: `A deletion marker is already recorded (${dLabel}).`,
+        detail: `A deletion is already recorded (${dLabel}).`,
         state: "blocked",
       });
-      hardReasons.push(`Deletion marker already active (${dLabel}).`);
+      hardReasons.push(`Deletion already in progress (${dLabel}).`);
     } else if (meta.other_cluster_pending_deletion) {
       guards.push({
         label: "Pending / attempted deletion marker",
-        detail: "Another deletion intent is pending verification on this cluster.",
+        detail: "Another backup deletion is pending verification on this cluster.",
         state: "blocked",
       });
-      hardReasons.push("Another deletion intent is pending verification on this cluster.");
+      hardReasons.push("Another backup deletion is pending verification on this cluster.");
     } else if (meta.cluster_busy) {
       guards.push({
         label: "Pending / attempted deletion marker",
-        detail: "No deletion marker on this backup, but another active or unverified task is running on this cluster.",
+        detail: "No deletion is recorded on this backup, but another active or unverified task is running on this cluster.",
         state: "blocked",
       });
       hardReasons.push("Another active or unverified task is running on this cluster.");
     } else {
       guards.push({
         label: "Pending / attempted deletion marker",
-        detail: "No pending deletion markers or active cluster tasks recorded.",
+        detail: "No pending deletions or active cluster tasks recorded.",
         state: "pass",
       });
     }
@@ -858,8 +999,16 @@
 
   function updateDeleteSubmitState() {
     if (!deleteConfirmSubmit || !deleteConfirmInput || !activeDeleteMeta) return;
+    const reqKey = deleteKey(activeDeleteMeta);
+    const inFlight = inFlightDeletes.has(reqKey);
     const exactMatch = deleteConfirmInput.value.trim() === String(activeDeleteMeta.backup_id || "");
-    deleteConfirmSubmit.disabled = activeDeleteHardBlocked || activeDeleteSubmitting || !exactMatch;
+    deleteConfirmSubmit.disabled = activeDeleteHardBlocked || activeDeleteSubmitting || inFlight || !exactMatch;
+  }
+
+  function setDialogResultControls(hideConfirm, hideSubmit, hideGuards) {
+    if (deleteConfirmField) deleteConfirmField.hidden = hideConfirm;
+    if (deleteConfirmSubmit) deleteConfirmSubmit.hidden = hideSubmit;
+    if (deleteGuardSection) deleteGuardSection.hidden = hideGuards;
   }
 
   function openDeleteDialog(triggerEl) {
@@ -868,43 +1017,15 @@
     const meta = readDeleteMeta(panel);
     if (!meta) return;
 
+    const reqKey = deleteKey(meta);
     lastDeleteTriggerEl = triggerEl || document.activeElement;
-    activeDeleteMeta = meta;
-    activeDeleteSubmitting = false;
+    activeDeleteMeta = Object.freeze({ ...meta });
 
-    const liveEntry =
-      lastPayload && lastPayload.statuses ? lastPayload.statuses[String(meta.task_id)] || null : null;
-    const { guards, hardReasons } = buildGuards(meta, liveEntry);
-    activeDeleteHardBlocked = hardReasons.length > 0;
-
-    if (deleteTitle) {
-      deleteTitle.textContent = activeDeleteHardBlocked
-        ? "Delete Backup Blocked"
-        : "Delete Backup in OpenStack Cinder";
-    }
     if (deleteSub) {
+      const liveEntry =
+        lastPayload && lastPayload.statuses ? lastPayload.statuses[String(meta.task_id)] || null : null;
       const sizeText = liveEntry && typeof liveEntry.size_gib === "number" ? `${liveEntry.size_gib} GiB` : "Size unchecked";
       deleteSub.textContent = `${meta.volume_name} · ${meta.backup_id || "No UUID"} · ${meta.cluster_name} · ${sizeText} · ${meta.origin_label}`;
-    }
-
-    if (deleteGuardList) {
-      deleteGuardList.replaceChildren(...guards.map((g) => renderGuardItem(g.label, g.detail, g.state)));
-    }
-
-    if (activeDeleteHardBlocked) {
-      setDeleteBanner("blocked", "Deletion prevented by safety guard.", hardReasons[0]);
-    } else if (guards.some((g) => g.state === "warn")) {
-      setDeleteBanner(
-        "warn",
-        "Live status check incomplete.",
-        "Confirm exact Backup ID below only if you want the server to re-check live Cinder status before deleting."
-      );
-    } else {
-      setDeleteBanner(
-        "info",
-        "All safety guards passed.",
-        "Type the exact Backup ID below to confirm irreversible deletion in OpenStack Cinder."
-      );
     }
 
     if (deleteForm) {
@@ -915,13 +1036,116 @@
     }
     if (deleteConfirmInput) {
       deleteConfirmInput.value = "";
+    }
+
+    // 1. Reopening while a delete request for this same backup is already in flight
+    if (inFlightDeletes.has(reqKey)) {
+      activeDeleteToken = inFlightDeletes.get(reqKey);
+      activeDeleteSubmitting = true;
+      activeDeleteHardBlocked = true;
+      if (deleteTitle) deleteTitle.textContent = "Deletion Already in Progress";
+      setDeleteBanner(
+        "warn",
+        "Deletion already in progress.",
+        "Wait for the active request for this backup to finish before taking another action."
+      );
+      setDialogResultControls(true, false, true);
+      if (deleteConfirmInput) deleteConfirmInput.disabled = true;
+      if (deleteConfirmSubmit) {
+        deleteConfirmSubmit.textContent = "Deleting…";
+        deleteConfirmSubmit.disabled = true;
+      }
+      if (typeof deleteDialog.showModal === "function") {
+        if (!deleteDialog.open) deleteDialog.showModal();
+      } else {
+        deleteDialog.setAttribute("open", "");
+      }
+      focusElementSafe(deleteTitle || deleteBanner);
+      return;
+    }
+
+    activeDeleteToken = 0;
+    activeDeleteSubmitting = false;
+
+    // 2. Reopening a backup that has a recent client-side outcome awaiting live re-check
+    const prevOutcome = clientOutcomeMap.get(reqKey);
+    if (prevOutcome) {
+      activeDeleteHardBlocked = prevOutcome.status === "deleted" || prevOutcome.status === "unverified";
+      if (deleteTitle) {
+        deleteTitle.textContent =
+          prevOutcome.status === "deleted"
+            ? "Backup Deleted"
+            : prevOutcome.status === "unverified"
+              ? "Deletion Pending Verification"
+              : prevOutcome.status === "unknown"
+                ? "Deletion Result Unknown"
+                : "Delete Backup Blocked";
+      }
+      setDeleteBanner(prevOutcome.tone, prevOutcome.title, prevOutcome.detail);
+      if (activeDeleteHardBlocked) {
+        setDialogResultControls(true, true, true);
+        if (deleteConfirmInput) deleteConfirmInput.disabled = true;
+      } else {
+        // Uncertain (5xx/network/unexpected 200) or rejected: hide stale guards, require fresh UUID typing
+        setDialogResultControls(false, false, true);
+        if (deleteConfirmInput) {
+          deleteConfirmInput.disabled = false;
+          deleteConfirmInput.value = "";
+        }
+        if (deleteConfirmSubmit) {
+          deleteConfirmSubmit.textContent = "Delete Backup";
+          deleteConfirmSubmit.disabled = true;
+        }
+      }
+      if (typeof deleteDialog.showModal === "function") {
+        if (!deleteDialog.open) deleteDialog.showModal();
+      } else {
+        deleteDialog.setAttribute("open", "");
+      }
+      focusElementSafe(deleteTitle || deleteBanner);
+      return;
+    }
+
+    // 3. Fresh pre-delete checklist
+    const prot = protectedStateByTaskId.get(String(meta.task_id));
+    const liveEntry = prot
+      ? prot.entry
+      : lastPayload && lastPayload.statuses
+        ? lastPayload.statuses[String(meta.task_id)] || null
+        : null;
+    const { guards, hardReasons } = buildGuards(meta, liveEntry);
+    activeDeleteHardBlocked = hardReasons.length > 0;
+
+    if (deleteTitle) {
+      deleteTitle.textContent = activeDeleteHardBlocked
+        ? "Delete Backup Blocked"
+        : "Delete Backup in OpenStack Cinder";
+    }
+    if (deleteGuardList) {
+      deleteGuardList.replaceChildren(...guards.map((g) => renderGuardItem(g.label, g.detail, g.state)));
+    }
+    setDialogResultControls(activeDeleteHardBlocked, activeDeleteHardBlocked, false);
+
+    if (activeDeleteHardBlocked) {
+      setDeleteBanner("blocked", "Deletion prevented by safety guard.", hardReasons[0]);
+    } else if (guards.some((g) => g.state === "warn")) {
+      setDeleteBanner(
+        "warn",
+        "Live status check incomplete.",
+        "Type the exact backup ID only if you want the server to re-check OpenStack Cinder before deleting."
+      );
+    } else {
+      setDeleteBanner(
+        "info",
+        "All safety checks passed.",
+        "Type the exact backup ID below to confirm permanent deletion in OpenStack Cinder."
+      );
+    }
+
+    if (deleteConfirmInput) {
       deleteConfirmInput.disabled = activeDeleteHardBlocked;
     }
-    if (deleteConfirmField) {
-      deleteConfirmField.hidden = activeDeleteHardBlocked;
-    }
     if (deleteConfirmSubmit) {
-      deleteConfirmSubmit.hidden = activeDeleteHardBlocked;
       deleteConfirmSubmit.textContent = "Delete Backup";
       deleteConfirmSubmit.disabled = true;
     }
@@ -933,10 +1157,10 @@
     }
 
     if (!activeDeleteHardBlocked && deleteConfirmInput) {
-      deleteConfirmInput.focus();
+      focusElementSafe(deleteConfirmInput);
     } else {
       const closeBtn = deleteDialog.querySelector("[data-delete-cancel]");
-      if (closeBtn) closeBtn.focus();
+      focusElementSafe(closeBtn);
     }
   }
 
@@ -957,32 +1181,97 @@
         : document.getElementById("catalog-detail-title") ||
           document.querySelector("[data-catalog-close]");
     if (target && typeof target.focus === "function") {
-      target.focus({ preventScroll: true });
+      try {
+        target.focus({ preventScroll: true });
+      } catch (_err) {
+        target.focus();
+      }
     }
     lastDeleteTriggerEl = null;
+  }
+
+  function handleUncertainDelete(reqMeta, reqKey, ownsDialog, reasonDetail) {
+    const outcomeEpoch = mutationEpoch + 1;
+    mutationEpoch = outcomeEpoch;
+    const titleText = "Result unknown";
+    const bodyText =
+      reasonDetail ||
+      "The delete response could not be confirmed. Deletion may or may not have reached OpenStack Cinder. Check OpenStack Cinder and refresh status before retrying.";
+    clientOutcomeMap.set(reqKey, {
+      tone: "warn",
+      title: titleText,
+      detail: bodyText,
+      status: "unknown",
+      outcomeEpoch,
+      taskId: reqMeta.task_id,
+    });
+
+    if (ownsDialog()) {
+      setDeleteBanner("warn", `${titleText}.`, bodyText);
+      if (deleteTitle) deleteTitle.textContent = "Deletion Result Unknown";
+      setDialogResultControls(false, false, true);
+      if (deleteConfirmInput) {
+        deleteConfirmInput.value = "";
+        deleteConfirmInput.disabled = false;
+      }
+      if (deleteConfirmSubmit) {
+        deleteConfirmSubmit.textContent = "Delete Backup";
+        deleteConfirmSubmit.disabled = true;
+      }
+      activeDeleteHardBlocked = false;
+      focusElementSafe(deleteTitle || deleteBanner);
+      showActionBanner(
+        "warn",
+        "Result unknown:",
+        `${reqMeta.volume_name} (${reqMeta.backup_id}) could not be confirmed. Check OpenStack Cinder before retrying.`,
+        false
+      );
+    } else {
+      showActionBanner(
+        "warn",
+        "Result unknown:",
+        `${reqMeta.volume_name} (${reqMeta.backup_id}) could not be confirmed. Check OpenStack Cinder before retrying.`,
+        !isDialogOpen()
+      );
+    }
+    fetchLiveStatus(true);
   }
 
   async function handleDeleteSubmit(event) {
     event.preventDefault();
     if (!activeDeleteMeta || activeDeleteHardBlocked || activeDeleteSubmitting) return;
+    const reqMeta = Object.freeze({ ...activeDeleteMeta });
+    const reqKey = deleteKey(reqMeta);
+    if (inFlightDeletes.has(reqKey)) return;
+
     const confirmValue = deleteConfirmInput ? deleteConfirmInput.value.trim() : "";
-    if (confirmValue !== String(activeDeleteMeta.backup_id || "")) {
-      setDeleteBanner("blocked", "Confirmation mismatch.", "Typed value must match the exact Backup ID UUID.");
+    if (confirmValue !== String(reqMeta.backup_id || "")) {
+      setDeleteBanner("blocked", "Confirmation mismatch.", "Typed value must match the exact backup ID.");
       return;
     }
-    const url = activeDeleteMeta.delete_url;
+    const url = reqMeta.delete_url;
     if (!url) {
       setDeleteBanner("blocked", "Invalid target.", "Backup delete URL is unavailable.");
       return;
     }
 
+    const reqToken = ++deleteRequestSeq;
+    inFlightDeletes.set(reqKey, reqToken);
+    activeDeleteToken = reqToken;
     activeDeleteSubmitting = true;
+
+    const ownsDialog = () =>
+      isDialogOpen() &&
+      activeDeleteToken === reqToken &&
+      Boolean(activeDeleteMeta) &&
+      deleteKey(activeDeleteMeta) === reqKey;
+
     updateDeleteSubmitState();
     if (deleteConfirmSubmit) deleteConfirmSubmit.textContent = "Deleting…";
     if (deleteConfirmInput) deleteConfirmInput.disabled = true;
 
     const csrfToken = getCsrfToken();
-    const taskId = String(activeDeleteMeta.task_id);
+    const taskId = String(reqMeta.task_id);
     const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 
     try {
@@ -997,19 +1286,53 @@
         cache: "no-store",
       });
 
+      const contentType =
+        (resp.headers && typeof resp.headers.get === "function" ? resp.headers.get("content-type") : "") || "";
+      const isJson = contentType.toLowerCase().includes("application/json");
       let payload = null;
-      try {
-        payload = await resp.json();
-      } catch (_jsonErr) {
-        payload = null;
+      if (isJson) {
+        try {
+          payload = await resp.json();
+        } catch (_jsonErr) {
+          payload = null;
+        }
       }
 
-      if (resp.status === 200) {
+      // 401 session expired
+      if (resp.status === 401 || (isJson && payload && payload.error === "session_expired")) {
+        stopped = true;
+        const msg = DELETE_REASON_COPY.session_expired;
+        if (ownsDialog()) {
+          const signIn = document.createElement("a");
+          signIn.className = "btn btn-secondary btn-xs";
+          signIn.href = "/login";
+          signIn.textContent = "Sign in";
+          setDeleteBanner("blocked", "Session expired.", msg, signIn);
+          if (deleteTitle) deleteTitle.textContent = "Session Expired";
+          setDialogResultControls(true, true, true);
+          activeDeleteHardBlocked = true;
+          focusElementSafe(deleteTitle || deleteBanner);
+        } else {
+          showActionBanner("blocked", "Session expired:", `${msg} (${reqMeta.volume_name})`, !isDialogOpen());
+        }
+        return;
+      }
+
+      // Strict verified HTTP 200 contract
+      const isVerifiedDeleted =
+        resp.status === 200 &&
+        !resp.redirected &&
+        isJson &&
+        payload !== null &&
+        typeof payload === "object" &&
+        payload.status === "deleted";
+
+      if (isVerifiedDeleted) {
         const entry = {
-          task_id: activeDeleteMeta.task_id,
-          backup_id: activeDeleteMeta.backup_id,
-          cluster_id: activeDeleteMeta.cluster_id,
-          cluster_name: activeDeleteMeta.cluster_name,
+          task_id: reqMeta.task_id,
+          backup_id: reqMeta.backup_id,
+          cluster_id: reqMeta.cluster_id,
+          cluster_name: reqMeta.cluster_name,
           deletion_status: "deleted",
           deletion_origin: "manual",
           live_status: "deleted",
@@ -1017,39 +1340,55 @@
           size_gib: null,
           has_dependent_backups: null,
           checked_at_utc: nowIso,
-          note: "Backup was deleted manually and verified absent.",
+          note: "Backup was deleted manually and confirmed missing.",
         };
+        const outcomeEpoch = recordProtectedEntry(taskId, entry);
+        clientOutcomeMap.set(reqKey, {
+          tone: "ok",
+          title: "Backup deleted manually.",
+          detail: "Confirmed missing in this OpenStack cluster and project.",
+          status: "deleted",
+          outcomeEpoch,
+          taskId: reqMeta.task_id,
+        });
         applyLiveEntryToRow(taskId, entry);
         applyLiveEntryToDetail(taskId, entry);
-        activeDeleteMeta = { ...activeDeleteMeta, retention_state: "deleted", retention_origin: "manual" };
-        if (deleteGuardList) {
-          const { guards } = buildGuards(activeDeleteMeta, entry);
-          deleteGuardList.replaceChildren(...guards.map((g) => renderGuardItem(g.label, g.detail, g.state)));
+
+        if (ownsDialog()) {
+          activeDeleteMeta = Object.freeze({ ...reqMeta, retention_state: "deleted", retention_origin: "manual" });
+          activeDeleteHardBlocked = true;
+          setDeleteBanner(
+            "ok",
+            "Backup deleted manually.",
+            "Confirmed missing in this OpenStack cluster and project."
+          );
+          if (deleteTitle) deleteTitle.textContent = "Backup Deleted";
+          setDialogResultControls(true, true, true);
+          focusElementSafe(deleteTitle || deleteBanner);
+          showActionBanner(
+            "ok",
+            "Deleted manually:",
+            `${reqMeta.volume_name} (${reqMeta.backup_id}) was confirmed missing in OpenStack Cinder.`,
+            false
+          );
+        } else {
+          showActionBanner(
+            "ok",
+            "Deleted manually:",
+            `${reqMeta.volume_name} (${reqMeta.backup_id}) was confirmed missing in OpenStack Cinder.`,
+            !isDialogOpen()
+          );
         }
-        setDeleteBanner(
-          "ok",
-          "Backup deleted manually.",
-          "Verified absent in OpenStack Cinder source scope."
-        );
-        if (deleteTitle) deleteTitle.textContent = "Backup Deleted";
-        if (deleteConfirmField) deleteConfirmField.hidden = true;
-        if (deleteConfirmSubmit) deleteConfirmSubmit.hidden = true;
-        activeDeleteHardBlocked = true;
-        showActionBanner(
-          "ok",
-          "Deleted manually:",
-          `${activeDeleteMeta.volume_name} (${activeDeleteMeta.backup_id}) was verified absent in OpenStack Cinder.`
-        );
         return;
       }
 
+      // HTTP 202 unverified / pending (NEVER treated as success!)
       if (resp.status === 202) {
-        // NEVER treat 202 as success! Fail-closed amber unverified state.
         const entry = {
-          task_id: activeDeleteMeta.task_id,
-          backup_id: activeDeleteMeta.backup_id,
-          cluster_id: activeDeleteMeta.cluster_id,
-          cluster_name: activeDeleteMeta.cluster_name,
+          task_id: reqMeta.task_id,
+          backup_id: reqMeta.backup_id,
+          cluster_id: reqMeta.cluster_id,
+          cluster_name: reqMeta.cluster_name,
           deletion_status: "deleting",
           deletion_origin: "manual",
           live_status: "deleting",
@@ -1059,70 +1398,120 @@
           checked_at_utc: nowIso,
           note: "Deletion requested: result unverified / pending in OpenStack Cinder. Do not assume deleted until verified.",
         };
+        const outcomeEpoch = recordProtectedEntry(taskId, entry);
+        clientOutcomeMap.set(reqKey, {
+          tone: "warn",
+          title: "Result unknown / Deletion pending.",
+          detail: "Deletion requested: result unverified / pending in OpenStack Cinder. Do not assume deleted until verified in OpenStack Cinder.",
+          status: "unverified",
+          outcomeEpoch,
+          taskId: reqMeta.task_id,
+        });
         applyLiveEntryToRow(taskId, entry);
         applyLiveEntryToDetail(taskId, entry);
-        activeDeleteMeta = { ...activeDeleteMeta, retention_state: "deleting", retention_origin: "manual" };
-        if (deleteGuardList) {
-          const { guards } = buildGuards(activeDeleteMeta, entry);
-          deleteGuardList.replaceChildren(...guards.map((g) => renderGuardItem(g.label, g.detail, g.state)));
+
+        if (ownsDialog()) {
+          activeDeleteMeta = Object.freeze({ ...reqMeta, retention_state: "deleting", retention_origin: "manual" });
+          activeDeleteHardBlocked = true;
+          setDeleteBanner(
+            "warn",
+            "Result unknown / Deletion pending.",
+            "Deletion requested: result unverified / pending in OpenStack Cinder. Do not assume deleted until verified in OpenStack Cinder."
+          );
+          if (deleteTitle) deleteTitle.textContent = "Deletion Pending Verification";
+          setDialogResultControls(true, true, true);
+          focusElementSafe(deleteTitle || deleteBanner);
+          showActionBanner(
+            "warn",
+            "Result unknown / Deletion pending:",
+            `${reqMeta.volume_name} (${reqMeta.backup_id}) is unverified in OpenStack Cinder. Do not assume deleted until verified.`,
+            false
+          );
+        } else {
+          showActionBanner(
+            "warn",
+            "Result unknown / Deletion pending:",
+            `${reqMeta.volume_name} (${reqMeta.backup_id}) is unverified in OpenStack Cinder. Do not assume deleted until verified.`,
+            !isDialogOpen()
+          );
         }
-        setDeleteBanner(
-          "warn",
-          "Result unknown / Deletion pending.",
-          "Deletion requested: result unverified / pending in OpenStack Cinder. Do not assume deleted until verified in OpenStack Cinder."
-        );
-        if (deleteTitle) deleteTitle.textContent = "Deletion Pending Verification";
-        if (deleteConfirmField) deleteConfirmField.hidden = true;
-        if (deleteConfirmSubmit) deleteConfirmSubmit.hidden = true;
-        activeDeleteHardBlocked = true;
-        showActionBanner(
-          "warn",
-          "Result unknown / Deletion pending:",
-          `${activeDeleteMeta.volume_name} (${activeDeleteMeta.backup_id}) is unverified in OpenStack Cinder. Do not assume deleted until verified.`
-        );
         fetchLiveStatus(true);
         return;
       }
 
-      if (resp.status === 401) {
-        stopped = true;
-        const signIn = document.createElement("a");
-        signIn.className = "btn btn-secondary btn-xs";
-        signIn.href = "/login";
-        signIn.textContent = "Sign in";
-        setDeleteBanner(
-          "blocked",
-          "Session expired.",
-          DELETE_REASON_COPY.session_expired,
-          signIn
-        );
+      // Recognized backend JSON error contract (400 / 403 / 409 / 503 with known reason)
+      const isRecognizedBackendError =
+        RECOGNIZED_ERROR_STATUSES.has(resp.status) &&
+        !resp.redirected &&
+        isJson &&
+        payload !== null &&
+        typeof payload === "object" &&
+        (payload.status === "blocked" || payload.status === "rejected") &&
+        typeof payload.reason === "string" &&
+        Object.prototype.hasOwnProperty.call(DELETE_REASON_COPY, payload.reason);
+
+      if (isRecognizedBackendError) {
+        const friendly = DELETE_REASON_COPY[payload.reason];
+        const titleText = resp.status === 409 ? "Blocked by safety check." : "Deletion blocked.";
+        const outcomeEpoch = mutationEpoch + 1;
+        mutationEpoch = outcomeEpoch;
+        clientOutcomeMap.set(reqKey, {
+          tone: "blocked",
+          title: titleText,
+          detail: friendly,
+          status: "blocked",
+          outcomeEpoch,
+          taskId: reqMeta.task_id,
+        });
+
+        if (ownsDialog()) {
+          setDeleteBanner("blocked", titleText, friendly);
+          if (deleteTitle) deleteTitle.textContent = "Delete Backup Blocked";
+          setDialogResultControls(false, false, true);
+          if (deleteConfirmInput) {
+            deleteConfirmInput.value = "";
+            deleteConfirmInput.disabled = false;
+          }
+          if (deleteConfirmSubmit) {
+            deleteConfirmSubmit.textContent = "Delete Backup";
+            deleteConfirmSubmit.disabled = true;
+          }
+          focusElementSafe(deleteTitle || deleteBanner);
+        } else {
+          showActionBanner(
+            "blocked",
+            titleText,
+            `${reqMeta.volume_name} (${reqMeta.backup_id}): ${friendly}`,
+            !isDialogOpen()
+          );
+        }
+        if (resp.status === 409) {
+          fetchLiveStatus(true);
+        }
         return;
       }
 
-      const reason = payload && payload.reason ? String(payload.reason) : "";
-      const friendly = DELETE_REASON_COPY[reason] || `Deletion request rejected (HTTP ${resp.status}).`;
-      const detailExtra = reason ? ` (${reason})` : "";
-      setDeleteBanner(
-        "blocked",
-        resp.status === 409 ? "Blocked by server safety guard." : "Deletion failed.",
-        `${friendly}${detailExtra}`
-      );
-      if (resp.status === 409) {
-        fetchLiveStatus(true);
-      }
-      if (deleteConfirmInput) deleteConfirmInput.disabled = false;
-      if (deleteConfirmSubmit) deleteConfirmSubmit.textContent = "Delete Backup";
+      // Any unexpected 200 (redirected, HTML, bad JSON, wrong status) or 500/502/504/unrecognized error
+      const detailMsg =
+        resp.status === 200
+          ? "The server returned an unexpected response instead of confirming deletion. Do not assume deleted; check OpenStack Cinder and refresh status first."
+          : `The server returned an unexpected error (HTTP ${resp.status}). Deletion may or may not have reached OpenStack Cinder. Check OpenStack Cinder and refresh status before retrying.`;
+      handleUncertainDelete(reqMeta, reqKey, ownsDialog, detailMsg);
     } catch (_err) {
-      setDeleteBanner(
-        "warn",
-        "Result unknown (network error).",
-        "The request did not receive a server response. Deletion may or may not have reached OpenStack Cinder. Refresh status and verify in OpenStack Cinder before retrying."
+      handleUncertainDelete(
+        reqMeta,
+        reqKey,
+        ownsDialog,
+        "The request did not receive a server response. Deletion may or may not have reached OpenStack Cinder. Check OpenStack Cinder and refresh status before retrying."
       );
-      if (deleteConfirmInput) deleteConfirmInput.disabled = false;
-      if (deleteConfirmSubmit) deleteConfirmSubmit.textContent = "Delete Backup";
     } finally {
-      activeDeleteSubmitting = false;
-      updateDeleteSubmitState();
+      if (inFlightDeletes.get(reqKey) === reqToken) {
+        inFlightDeletes.delete(reqKey);
+      }
+      if (ownsDialog()) {
+        activeDeleteSubmitting = false;
+        updateDeleteSubmitState();
+      }
     }
   }
 
@@ -1173,9 +1562,13 @@
       if (window.history && typeof window.history.replaceState === "function") {
         window.history.replaceState(null, "", href);
       }
-      if (lastPayload && lastPayload.statuses && lastPayload.statuses[String(taskId)]) {
-        applyLiveEntryToDetail(String(taskId), lastPayload.statuses[String(taskId)]);
-      } else if (panelId && !pageIds.includes(panelId)) {
+
+      // Never stamp stale lastPayload over freshly rendered detail HTML.
+      // Only re-apply a protected local deletion mutation, and trigger a fresh check when eligible.
+      const prot = protectedStateByTaskId.get(String(taskId));
+      if (prot) {
+        applyLiveEntryToDetail(String(taskId), prot.entry);
+      } else if (panelId) {
         fetchLiveStatus(false);
       }
       syncRefreshButtonState();
@@ -1265,7 +1658,7 @@
 
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || event.defaultPrevented) return;
-    if (deleteDialog && deleteDialog.open) {
+    if (isDialogOpen()) {
       event.preventDefault();
       closeDeleteDialog();
       return;

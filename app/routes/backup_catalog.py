@@ -34,6 +34,7 @@ _cache_lock = threading.Lock()
 _live_status_cache = {}
 _cluster_last_fresh = {}
 _cluster_recent_failure = {}
+_cluster_last_failure_ts = {}
 _live_check_semaphore = threading.BoundedSemaphore(value=LIVE_STATUS_MAX_CONCURRENT_BATCHES)
 
 
@@ -43,6 +44,7 @@ def clear_live_status_cache():
         _live_status_cache.clear()
         _cluster_last_fresh.clear()
         _cluster_recent_failure.clear()
+        _cluster_last_failure_ts.clear()
 
 
 def _prune_bounded_map(mapping, now_mono, ttl):
@@ -69,8 +71,16 @@ def _record_cluster_failure_cooldown(cluster_id, summary, now_mono):
     with _cache_lock:
         _prune_bounded_map(_cluster_recent_failure, now_mono, FRESH_REFRESH_COOLDOWN)
         _cluster_recent_failure[cluster_id] = (now_mono, summary)
+        _prune_bounded_map(_cluster_last_failure_ts, now_mono, LIVE_STATUS_CACHE_TTL)
+        _cluster_last_failure_ts[cluster_id] = now_mono
         _prune_bounded_map(_cluster_last_fresh, now_mono, FRESH_REFRESH_COOLDOWN)
         _cluster_last_fresh[cluster_id] = now_mono
+
+
+def _has_failure_since(cluster_id, started_mono):
+    with _cache_lock:
+        ts = _cluster_last_failure_ts.get(cluster_id)
+        return ts is not None and ts >= started_mono
 
 
 def _get_recent_cluster_failure(cluster_id, now_mono):
@@ -85,9 +95,14 @@ def _get_recent_cluster_failure(cluster_id, now_mono):
         return summary
 
 
-def _clear_cluster_failure_cooldown(cluster_id):
+def _clear_cluster_failure_cooldown(cluster_id, *, if_before=None):
     with _cache_lock:
+        if if_before is not None:
+            ts = _cluster_last_failure_ts.get(cluster_id)
+            if ts is not None and ts >= if_before:
+                return False
         _cluster_recent_failure.pop(cluster_id, None)
+        return True
 
 
 def _parse_pg_int(raw):
@@ -402,10 +417,11 @@ def _check_cluster_backups(cluster, rows, recovery_timeout, fresh):
             }, False
         return results, None, True
 
+    check_started_at = time.monotonic()
     client = OpenStackClient(
         cluster,
         timeout=recovery_timeout,
-        deadline=time.monotonic() + recovery_timeout,
+        deadline=check_started_at + recovery_timeout,
         retry_on_401=False,
     )
     failed_summary = None
@@ -456,7 +472,8 @@ def _check_cluster_backups(cluster, rows, recovery_timeout, fresh):
                     "cached": False,
                     "note": "Backup was not found in OpenStack Cinder (404).",
                 }
-                _cache_set((cluster_id, backup_id), entry, time.monotonic())
+                if not _has_failure_since(cluster_id, check_started_at):
+                    _cache_set((cluster_id, backup_id), entry, time.monotonic())
                 results[str(task_id)] = entry
             else:
                 if use_fresh:
@@ -500,7 +517,8 @@ def _check_cluster_backups(cluster, rows, recovery_timeout, fresh):
             "cached": False,
             "note": "" if raw_status == "available" else f"Cinder reports status '{raw_status}'.",
         }
-        _cache_set((cluster_id, backup_id), entry, time.monotonic())
+        if not _has_failure_since(cluster_id, check_started_at):
+            _cache_set((cluster_id, backup_id), entry, time.monotonic())
         results[str(task_id)] = entry
 
     if failed_summary is not None:
@@ -512,7 +530,7 @@ def _check_cluster_backups(cluster, rows, recovery_timeout, fresh):
             "count": failed_count,
         }
     elif responded:
-        _clear_cluster_failure_cooldown(cluster_id)
+        _clear_cluster_failure_cooldown(cluster_id, if_before=check_started_at)
     return results, cluster_error, responded
 
 

@@ -35,6 +35,7 @@
     'is_last_copy': d.is_last_copy,
     'child_ids': d.child_backups|map(attribute='source_backup_id')|select|list,
     'child_count': d.child_backups|length,
+    'idless_child_tasks': d.idless_child_tasks,
     'cluster_busy': d.cluster_busy,
     'retention_state': d.retention_state or '',
     'retention_origin': d.retention_origin or '',

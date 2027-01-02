@@ -1355,6 +1355,41 @@ def get_backup_catalog_detail(task_id):
             item.get("status") == "succeeded" and item.get("stage") != "unverified"
         )
 
+        # Match app/services/backup_deletion.py: any local child task referencing this parent
+        # without a source_backup_id (including failed/cancelled) still blocks manual deletion.
+        idless_child_tasks = []
+        if item.get("source_backup_id") and item.get("source_cluster_id"):
+            parent_norm = canonical_uuid or item["source_backup_id"].strip().lower()
+            idless_rows = conn.execute(
+                select(
+                    tasks.c.id,
+                    tasks.c.parent_backup_id,
+                    tasks.c.source_backup_id,
+                    tasks.c.status,
+                    tasks.c.stage,
+                )
+                .where(
+                    tasks.c.task_type == "backup",
+                    tasks.c.source_cluster_id == item["source_cluster_id"],
+                    tasks.c.parent_backup_id.is_not(None),
+                    tasks.c.parent_backup_id != "",
+                    or_(
+                        tasks.c.source_backup_id.is_(None),
+                        tasks.c.source_backup_id == "",
+                    ),
+                )
+                .order_by(tasks.c.id.asc())
+            ).mappings().all()
+            for crow in idless_rows:
+                cp = _canonical_backup_uuid(crow["parent_backup_id"]) or (crow["parent_backup_id"] or "").strip().lower()
+                if cp == parent_norm:
+                    idless_child_tasks.append({
+                        "id": crow["id"],
+                        "status": crow["status"],
+                        "stage": crow["stage"],
+                    })
+        item["idless_child_tasks"] = idless_child_tasks
+
         is_last_copy = False
         if (
             item["backup_is_verified"]
