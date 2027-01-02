@@ -9,6 +9,7 @@ backup, export/import record, restore).
 import logging
 import os
 import time
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import requests
@@ -438,9 +439,20 @@ class OpenStackClient:
             self._deadline = previous_deadline
 
     def get_scope(self):
-        """Return the resolved (cinder_endpoint, project_id) scope for this client."""
+        """Return the resolved (cinder_endpoint, project_id) scope without secrets."""
         endpoint = self._cinder_endpoint.rstrip("/") if isinstance(self._cinder_endpoint, str) else ""
-        return (endpoint, self.project_id or "")
+        if endpoint:
+            parsed = urlsplit(endpoint)
+            if (
+                parsed.scheme not in {"http", "https"}
+                or not parsed.netloc
+                or parsed.username is not None
+                or parsed.password is not None
+                or parsed.query
+                or parsed.fragment
+            ):
+                return ("", "")
+        return (endpoint, (self.project_id or "").strip())
 
     def list_backups(self, volume_id=None):
         params = {"volume_id": volume_id} if volume_id else None
@@ -454,21 +466,32 @@ class OpenStackClient:
         payload = self._json(resp, resp.url)
         if not isinstance(payload, dict) or not isinstance(payload.get("backups"), list):
             raise OpenStackError("OpenStack returned an invalid backup list", code="invalid_inventory")
-        links = payload.get("backups_links")
-        if links is not None:
-            if not isinstance(links, list) or any(
-                not isinstance(link, dict) or link.get("rel") == "next" for link in links
-            ):
-                raise OpenStackError("OpenStack backup inventory is incomplete", code="incomplete_inventory")
+        for link_key in ("backups_links", "backup_links"):
+            if link_key not in payload or payload[link_key] is None:
+                continue
+            links = payload[link_key]
+            if not isinstance(links, list):
+                raise OpenStackError("OpenStack backup inventory metadata is invalid", code="incomplete_inventory")
+            for link in links:
+                if not isinstance(link, dict):
+                    raise OpenStackError("OpenStack backup inventory metadata is invalid", code="incomplete_inventory")
+                rel = link.get("rel")
+                if not isinstance(rel, str) or not rel.strip():
+                    raise OpenStackError("OpenStack backup inventory metadata is invalid", code="incomplete_inventory")
+                if rel.strip().lower() == "next":
+                    raise OpenStackError("OpenStack backup inventory is incomplete", code="incomplete_inventory")
         backups = payload["backups"]
-        count = payload.get("count")
-        if isinstance(count, int) and not isinstance(count, bool) and count > len(backups):
-            raise OpenStackError("OpenStack backup inventory is incomplete", code="incomplete_inventory")
+        if "count" in payload and payload["count"] is not None:
+            count = payload["count"]
+            if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+                raise OpenStackError("OpenStack backup inventory count is invalid", code="incomplete_inventory")
+            if count > len(backups):
+                raise OpenStackError("OpenStack backup inventory is incomplete", code="incomplete_inventory")
         for item in backups:
             if (
                 not isinstance(item, dict)
                 or not isinstance(item.get("id"), str)
-                or not item["id"]
+                or not item["id"].strip()
                 or item.get("volume_id") != volume_id
             ):
                 raise OpenStackError("OpenStack returned an invalid backup entry", code="invalid_inventory")

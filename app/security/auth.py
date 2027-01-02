@@ -6,7 +6,7 @@ from flask import abort, g, jsonify, redirect, request, session, url_for
 from app import db
 
 _UNLOADED = object()
-MANUAL_DELETE_ENDPOINTS = frozenset({"backups.delete_backup", "backups.clear_manual_delete"})
+MANUAL_DELETE_ENDPOINTS = frozenset({"backups.delete_backup"})
 
 
 def safe_backup_resource_id(view_args):

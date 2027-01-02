@@ -138,10 +138,20 @@ def test_delete_backup_rejects_invalid_uuid_before_network(request):
     ({}, "invalid_inventory"),
     ({"backups": "bad"}, "invalid_inventory"),
     ({"backups": [], "backups_links": [{"rel": "next", "href": "https://cinder.example/next"}]}, "incomplete_inventory"),
+    ({"backups": [], "backup_links": [{"rel": "next", "href": "https://cinder.example/next"}]}, "incomplete_inventory"),
+    ({"backups": [], "backup_links": [{"rel": "NEXT", "href": "https://cinder.example/next"}]}, "incomplete_inventory"),
+    ({"backups": [], "backups_links": [{"href": "https://cinder.example/next"}]}, "incomplete_inventory"),
+    ({"backups": [], "backup_links": [{"rel": " ", "href": "https://cinder.example/next"}]}, "incomplete_inventory"),
+    ({"backups": [], "backup_links": ["bad"]}, "incomplete_inventory"),
     ({"backups": [], "backups_links": "bad"}, "incomplete_inventory"),
+    ({"backups": [], "backup_links": "bad"}, "incomplete_inventory"),
     ({"backups": [], "count": 1}, "incomplete_inventory"),
+    ({"backups": [], "count": "0"}, "incomplete_inventory"),
+    ({"backups": [], "count": True}, "incomplete_inventory"),
+    ({"backups": [], "count": -1}, "incomplete_inventory"),
     ({"backups": [{"id": "b1", "volume_id": "other-vol"}]}, "invalid_inventory"),
     ({"backups": [{"id": None, "volume_id": "vol-1"}]}, "invalid_inventory"),
+    ({"backups": [{"id": "   ", "volume_id": "vol-1"}]}, "invalid_inventory"),
 ])
 @patch("app.services.openstack.requests.request")
 def test_list_backups_strict_rejects_incomplete_or_malformed_payloads(request, payload, expected_code):
@@ -162,6 +172,7 @@ def test_list_backups_strict_accepts_complete_array_and_previous_link(request):
     response.json.return_value = {
         "backups": [{"id": backup_id, "volume_id": "vol-1", "status": "available"}],
         "backups_links": [{"rel": "previous", "href": "https://cinder.example/prev"}],
+        "backup_links": [{"rel": "first", "href": "https://cinder.example/first"}],
         "count": 1,
     }
     request.return_value = response
@@ -171,11 +182,31 @@ def test_list_backups_strict_accepts_complete_array_and_previous_link(request):
     assert client.get_scope() == ("https://cinder.example/v3/project-id", "project-id")
 
 
+@pytest.mark.parametrize("raw_scope,expected", [
+    (("https://cinder.example/v3/proj-a/", "proj-a"), ("https://cinder.example/v3/proj-a", "proj-a")),
+    (("", "proj-a"), None),
+    (("https://cinder.example/v3/proj-a", ""), None),
+    (("https://user:pass@cinder.example/v3/proj-a", "proj-a"), None),
+    (("https://cinder.example/v3/proj-a?token=secret", "proj-a"), None),
+    (("https://cinder.example/v3/proj-a#frag", "proj-a"), None),
+    (("ftp://cinder.example/v3/proj-a", "proj-a"), None),
+    ((None, "proj-a"), None),
+])
+def test_sanitize_scope_rejects_missing_or_unsafe_endpoints(raw_scope, expected):
+    assert backup_deletion.sanitize_scope(raw_scope) == expected
+
+
 def test_remote_absent_requires_404_strict_inventory_and_matching_scope():
     backup_id = str(uuid4())
     other_id = str(uuid4())
     volume_id = str(uuid4())
     scope = ("https://cinder.example/v3/proj-a", "proj-a")
+
+    client = Mock()
+    client.get_scope.return_value = scope
+    client.get_backup.side_effect = OpenStackError("missing", code="cinder_http", http_status=404)
+    assert backup_deletion._remote_absent(client, volume_id, backup_id, expected_scope=None) is False
+    client.get_backup.assert_not_called()
 
     client = Mock()
     client.get_scope.return_value = scope
@@ -194,6 +225,13 @@ def test_remote_absent_requires_404_strict_inventory_and_matching_scope():
     client.get_backup.side_effect = OpenStackError("missing", code="cinder_http", http_status=404)
     assert backup_deletion._remote_absent(client, volume_id, backup_id, expected_scope=scope) is False
     client.list_backups_strict.assert_not_called()
+
+    # Scope switching mid-reconciliation (e.g., after re-auth) must fail closed
+    client = Mock()
+    client.get_scope.side_effect = [scope, ("https://cinder.example/v3/proj-b", "proj-b")]
+    client.get_backup.side_effect = OpenStackError("missing", code="cinder_http", http_status=404)
+    client.list_backups_strict.return_value = []
+    assert backup_deletion._remote_absent(client, volume_id, backup_id, expected_scope=scope) is False
 
     client = Mock()
     client.get_scope.return_value = scope

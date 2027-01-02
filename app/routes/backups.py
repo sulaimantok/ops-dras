@@ -8,10 +8,7 @@ from app import db
 from app.db.schema import tasks as tasks_table
 from app.formatting import format_duration
 from app.security.auth import get_current_user, login_required, roles_required
-from app.services.backup_deletion import (
-    clear_pending_manual_delete,
-    delete_backup as manual_delete_backup,
-)
+from app.services.backup_deletion import delete_backup as manual_delete_backup
 from app.services.openstack import OpenStackClient, OpenStackError, parse_size_gib
 
 bp = Blueprint("backups", __name__)
@@ -578,29 +575,17 @@ def delete_backup(cluster_id, backup_id):
     confirm_backup_id, error = _parse_confirm_backup_id(cluster_id)
     if error is not None:
         return error
+    current_user = get_current_user()
     result = manual_delete_backup(
         cluster_id,
         str(backup_id),
         confirm_backup_id,
-        actor_id=get_current_user()["id"],
+        actor_id=current_user["id"],
+        expected_session_version=int(current_user.get("session_version") or 1),
         ip_address=request.remote_addr,
     )
-    return jsonify({"status": result.status, "reason": result.reason}), result.http_status
-
-
-@bp.route("/backups/<int:cluster_id>/<backup_id>/delete/clear", methods=["POST"])
-@roles_required("admin")
-def clear_manual_delete(cluster_id, backup_id):
-    confirm_backup_id, error = _parse_confirm_backup_id(cluster_id)
-    if error is not None:
-        return error
-    result = clear_pending_manual_delete(
-        cluster_id,
-        str(backup_id),
-        confirm_backup_id,
-        actor_id=get_current_user()["id"],
-        ip_address=request.remote_addr,
-    )
+    if result.http_status == 401:
+        return jsonify({"error": "session_expired"}), 401
     return jsonify({"status": result.status, "reason": result.reason}), result.http_status
 
 

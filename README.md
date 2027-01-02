@@ -54,12 +54,13 @@ ops-dras does those steps from one page and keeps a record of each run:
   backup and dependency chain. Redacted failure alerts deliver independently
   over webhook, Slack, or email.
 - **Manual Delete Backup API (backend only):** admin-only
-  `POST /backups/<cluster_id>/<backup_id>/delete` (and `/delete/clear` for
-  verified operator recovery) requires PostgreSQL, exact `confirm_backup_id`
-  matching, CSRF (form field or `X-CSRF-Token`), the shared cluster advisory
-  lock, live sibling availability proof, strict inventory confirmation, and
-  fail-closed safety guards. No UI button ships yet. Task history removal
-  (`POST /backups/<task_id>/delete`) stays local only.
+  `POST /backups/<cluster_id>/<backup_id>/delete` requires PostgreSQL, exact
+  `confirm_backup_id` matching, CSRF (form field or `X-CSRF-Token`), the shared
+  cluster advisory lock, live sibling availability proof, scope-bound strict
+  inventory confirmation, and fail-closed safety guards. Ambiguous intents stay
+  pending until confirmed absent (no time-based clear endpoint). No UI button
+  ships yet. Task history removal (`POST /backups/<task_id>/delete`) stays
+  local only.
 - **Restores:** choose a recovery point and destination in the Protection
   workspace. The restore plan shows source, target, and preflight status before
   submission.

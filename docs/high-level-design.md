@@ -102,7 +102,9 @@ The dedicated policy diagram below shows the `v0.3.0` implementation.
   non-retried `DELETE /backups/<uuid>` call bounded to 5 seconds, shared by
   automated retention and manual deletion. `OpenStackClient.list_backups_strict()`
   requires an explicit `backups` array, rejects pagination links (`rel: next`)
-  and truncated counts, and validates every entry's `id` and `volume_id`.
+  and invalid metadata in both `backups_links` and `backup_links`, rejects
+  non-integer or truncated `count`, and validates every entry's `id` and
+  `volume_id`.
 - `app/services/backup_safety.py` shares `CLUSTER_OPERATIONS_LOCK`,
   `lock_cluster_operations()`, `is_leaf()`, `cluster_busy()`,
   `pending_deletion()`, `has_pending_deletion_for_cluster()`, and
@@ -110,26 +112,31 @@ The dedicated policy diagram below shows the `v0.3.0` implementation.
   retention, manual deletions, schedule/policy updates, and cluster scope or
   delete mutations serialize on PostgreSQL.
 - Migration `20270102_5b_delete_intent` (from `20270102_4b_user_account_center`)
-  adds `origin` (`retention` or `manual`) and `actor` to `retention_deletions`
-  and refuses downgrade while any manual intent is still pending. Completed
-  manual intents lose `origin` and `actor` attribution after downgrade.
-- `POST /backups/<cluster_id>/<backup_id>/delete` returns JSON `401` before
-  CSRF for expired sessions, enforces CSRF (form field or `X-CSRF-Token`) and
-  live database admin role with a row share lock, verifies at least one other
-  succeeded backup for `(cluster_id, volume_id)` is confirmed `available` in
-  Cinder, commits deletion intent on the lock-holding transaction before sending
-  HTTP `DELETE`, and returns `200` only after remote absence is confirmed (`404`
-  plus complete `list_backups_strict(volume_id)` in the same endpoint/project
-  scope). Ambiguous `5xx`, timeout, redirect, or asynchronous pending results
-  return `202` without resending `DELETE`.
-- `POST /backups/<cluster_id>/<backup_id>/delete/clear` lets an admin withdraw
-  a settled pending manual intent only after live Cinder confirms the backup is
-  `available`; it never resends `DELETE`.
+  adds `origin` (`retention` or `manual`), `actor`, `cinder_endpoint`, and
+  `project_id` to `retention_deletions` (without credentials) and refuses
+  downgrade while any manual intent is still pending. Stop writers before
+  downgrade; completed manual intents lose those attributes after downgrade.
+- `POST /backups/<int:cluster_id>/<backup_id>/delete` returns JSON `401` before
+  CSRF for expired sessions, enforces CSRF (form field or `X-CSRF-Token`),
+  re-verifies `session_version` and live database admin role under a `users`
+  row share lock, verifies at least one other succeeded backup for
+  `(cluster_id, volume_id)` (normalized UUIDs) is confirmed `available` in
+  Cinder, commits deletion intent and resolved `(cinder_endpoint, project_id)`
+  scope on the lock-holding transaction before sending HTTP `DELETE`, and
+  returns `200` only after remote absence is confirmed (`404` plus complete
+  `list_backups_strict(volume_id)` matching the persisted scope). Ambiguous
+  `5xx`, timeout, redirect, scope mismatch/unknown, or asynchronous pending
+  results return `202` and keep the marker pending without resending `DELETE`.
+- Time- or `GET available`-based withdrawal (`/delete/clear`) is intentionally
+  disabled so delayed `DELETE` requests cannot delete a newly restored backup.
+- Terminal transitions and `unverified` audits are written under the cluster
+  lock and emitted at most once per pending intent, including from
+  `policy-worker`.
 - Scheduler scans exclude clusters with pending manual intents before
   `LIMIT 50`, and existing retention intents no longer block unrelated manual
   backup admission.
-- The backend endpoints are ready for review and testing. No manual Delete
-  Backup UI modal or catalog button ships in this change. `Remove from history`
+- The backend endpoint is ready for review and testing. No manual Delete Backup
+  UI modal or catalog button ships in this change. `Remove from history`
   (`POST /backups/<task_id>/delete`) remains a local database operation.
 
 ### Rebuild the VM (v0.5.0, not yet released)

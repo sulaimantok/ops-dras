@@ -54,15 +54,22 @@ def _channel(kind, enabled=True):
 
 
 class FakeCinder:
-    def __init__(self, parents, *, hold=None, statuses=None):
+    def __init__(self, parents, *, hold=None, statuses=None, scope=("https://cinder.example/v3/proj-a", "proj-a")):
         self.parents = parents.copy()
         self.hold = hold
         self.statuses = (statuses or {}).copy()
+        self.scope = scope
         self.deletes = []
+
+    def get_scope(self):
+        return self.scope
 
     def list_backups(self, volume_id):
         assert volume_id == VOLUME
         return [self.get_backup(backup) for backup in self.parents]
+
+    def list_backups_strict(self, volume_id):
+        return self.list_backups(volume_id)
 
     def get_backup(self, backup):
         if self.hold:
