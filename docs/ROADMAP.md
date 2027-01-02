@@ -4,7 +4,7 @@
 
 Open-source backup, disaster recovery, and workload migration orchestration.
 
-Today (`v0.3.0` released baseline, tag `v0.3.0`, commit `32f5f7a`), `ops-dras` backs up and restores OpenStack Cinder volumes with Python 3.12, Flask, Gunicorn, SQLAlchemy, Alembic, PostgreSQL 16, and a persistent queue worker. All `v0.4.0` scope (collapsible desktop sidebar, Account Center, cross-cluster Backup Catalog and `/tasks` split, manual Delete Backup UI modal and fail-closed backend, `TRUSTED_PROXIES` rate-limit hardening, and HTTP `3xx` redirect rejection) is merged on `main` through `e55b943` and ready for the `v0.4.0` release. Whole VM recovery and timed DR drills are targeted for `v0.5.0` (not yet released). Post-`v0.5.0` tracks cover multi-platform expansion and migration capabilities under [Post-v0.5.0 public roadmap](#post-v050-public-roadmap).
+Today (`v0.4.0` released baseline, tag `v0.4.0`, commit `135653f`), `ops-dras` backs up and restores OpenStack Cinder volumes with Python 3.12, Flask, Gunicorn, SQLAlchemy, Alembic, PostgreSQL 16, and a persistent queue worker. `v0.4.0` adds the collapsible desktop sidebar, Account Center, cross-cluster Backup Catalog and `/tasks` split, manual Delete Backup UI modal and fail-closed backend, `TRUSTED_PROXIES` rate-limit hardening, and HTTP `3xx` redirect rejection. Whole VM recovery and timed DR drills are targeted for `v0.5.0` (not yet released). Post-`v0.5.0` tracks cover multi-platform expansion and migration capabilities under [Post-v0.5.0 public roadmap](#post-v050-public-roadmap).
 
 ## MVP Goal and Validation Target
 
@@ -13,7 +13,7 @@ Today (`v0.3.0` released baseline, tag `v0.3.0`, commit `32f5f7a`), `ops-dras` b
 
 ## Current Baseline
 
-Released version `v0.3.0` (`32f5f7a`) supports multi-cluster OpenStack configuration (password or Application Credential authentication), Full/Incremental/Automatic Cinder volume backups, same-cluster and cross-cluster volume restores (`export_record -> import_record -> restore` over a shared or compatible backup backend), UTC cron backup schedules, incremental-aware retention, redacted failure notifications (webhook, Slack, email), overwrite guards, DR Topology, incident monitoring, permanent private CA mounting, Caddy and Nginx HTTPS templates, encrypted cluster secrets, RBAC, CSRF protection, audit logging, retry backoff, and duplicate protection for active tasks.
+Released version `v0.4.0` (`135653f`) builds on `v0.3.0` (`32f5f7a`) and supports multi-cluster OpenStack configuration (password or Application Credential authentication), Full/Incremental/Automatic Cinder volume backups, same-cluster and cross-cluster volume restores (`export_record -> import_record -> restore` over a shared or compatible backup backend), UTC cron backup schedules, incremental-aware retention, redacted failure notifications (webhook, Slack, email), overwrite guards, DR Topology, incident monitoring, cross-cluster Backup Catalog (`/backups`) and `/tasks` split, fail-closed manual Delete Backup UI modal and backend, Account Center with `session_version` invalidation, collapsible desktop sidebar, `TRUSTED_PROXIES` rate-limit validation, Keystone/Cinder HTTP `3xx` redirect rejection, permanent private CA mounting, Caddy and Nginx HTTPS templates, encrypted cluster secrets, RBAC, CSRF protection, audit logging, retry backoff, and duplicate protection for active tasks.
 
 Historical notes from `v0.2.2` to `v0.2.4`:
 
@@ -35,7 +35,7 @@ Solid arrows show functionality that exists today. Dashed arrows show planned Op
 | Stage | Target | Focus |
 | --- | :---: | --- |
 | Automated backups and basics | `v0.3.0` (released) | Backup schedules, retention policies, failure notifications, permanent private CA support, and HTTPS deployment templates |
-| Workspace, Account Center, Catalog, safe delete, and security hardening | `v0.4.0` (merged on `main`, pending release) | Collapsible desktop sidebar, Account Center, cross-cluster Backup Catalog and `/tasks` split with async live status, manual Delete Backup UI modal and fail-closed backend, `TRUSTED_PROXIES` rate-limit validation, and Keystone/Cinder HTTP `3xx` redirect rejection |
+| Workspace, Account Center, Catalog, safe delete, and security hardening | `v0.4.0` (released) | Collapsible desktop sidebar, Account Center, cross-cluster Backup Catalog and `/tasks` split with async live status, manual Delete Backup UI modal and fail-closed backend, `TRUSTED_PROXIES` rate-limit validation, and Keystone/Cinder HTTP `3xx` redirect rejection |
 | OpenStack MVP | `v0.5.0` (planned) | Full VM Recovery (boot-from-volume rebuilds) and approved, time-limited DR boot drills |
 | Proxmox VE & PBS + migration track | `v0.6.x` (planned) | Proxmox VE and Proxmox Backup Server support, alongside a parallel cross-cluster migration track |
 | Linux Agent + cross-platform migration | `v0.7.x` (planned) | Optional in-guest Linux agent and cross-platform migration workflows |
@@ -46,7 +46,6 @@ Solid arrows show functionality that exists today. Dashed arrows show planned Op
 
 ### Now
 
-- Cut `v0.4.0` from `main` (through `e55b943`), publish container images, and bump the quick-start image tag from `0.3.0` to `0.4.0` after publication.
 - Record an end-to-end Cinder backup, restore, and manual deletion check in an isolated OpenStack lab. Use a disposable source volume with known test data, verify the restored volume contents, and record elapsed time and cleanup.
 - Begin `v0.5.0` Full VM Recovery and timed DR drill planning and design.
 
@@ -66,9 +65,9 @@ Solid arrows show functionality that exists today. Dashed arrows show planned Op
 - Permanent private CA support (`docker-compose.ca.yml` read-only mount and `REQUESTS_CA_BUNDLE` validation in `OpenStackClient`) that survives container rebuilds without disabling TLS verification.
 - HTTPS reverse-proxy deployment templates (`docs/templates/Caddyfile.example` and `docs/templates/nginx.conf.example`) with `SESSION_COOKIE_SECURE=1`.
 
-### v0.4.0 (merged on `main`, pending release)
+### v0.4.0 (released)
 
-All `v0.4.0` features and security fixes are merged on `main` through `e55b943`:
+All `v0.4.0` features and security fixes are released at tag `v0.4.0` (`135653f`):
 
 - Collapsible desktop sidebar and tooltip rail with per-user preference (PR #32, polished in PR #34).
 - Account Center with profile management, avatar upload, password change, and `session_version` invalidation (PR #34, migration `20270102_4b_user_account_center`).

@@ -17,7 +17,7 @@ services:
     restart: unless-stopped
 
   ops-dras:
-    image: ${OPS_DRAS_IMAGE:-ghcr.io/sulaimantok/ops-dras}:${OPS_DRAS_IMAGE_TAG:-0.3.0}
+    image: ${OPS_DRAS_IMAGE:-ghcr.io/sulaimantok/ops-dras}:${OPS_DRAS_IMAGE_TAG:-0.4.0}
     ports:
       - "127.0.0.1:${OPS_DRAS_PORT:-8080}:8080"
     env_file:
@@ -38,7 +38,7 @@ services:
     restart: unless-stopped
 
   worker: &worker
-    image: ${OPS_DRAS_IMAGE:-ghcr.io/sulaimantok/ops-dras}:${OPS_DRAS_IMAGE_TAG:-0.3.0}
+    image: ${OPS_DRAS_IMAGE:-ghcr.io/sulaimantok/ops-dras}:${OPS_DRAS_IMAGE_TAG:-0.4.0}
     command: ["python", "worker.py"]
     entrypoint: []
     env_file:
@@ -52,7 +52,7 @@ services:
 
   policy-worker:
     <<: *worker
-    # The default published tag predates policy_worker.py.
+    # Opt in with --profile backup-policies for schedules, retention, and alerts.
     profiles: ["backup-policies"]
     command: ["python", "policy_worker.py"]
 

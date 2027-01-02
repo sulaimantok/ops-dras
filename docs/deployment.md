@@ -41,7 +41,7 @@ sh scripts/init_env.sh
 `.env` with mode `0600`, refuses to overwrite an existing `.env` or symlink, and
 prints no secret values. It populates `SECRET_KEY`, `POSTGRES_PASSWORD`,
 `CLUSTER_CREDENTIALS_KEY`, `DEFAULT_ADMIN_PASSWORD`, and
-`OPS_DRAS_IMAGE_TAG=0.3.0`.
+`OPS_DRAS_IMAGE_TAG=0.4.0`.
 
 Start the stack:
 
@@ -49,7 +49,7 @@ Start the stack:
 docker compose -f docker-compose.quickstart.yml up -d
 ```
 
-The default image tag is pinned to `0.3.0` (a verified published tag on GHCR,
+The default image tag is pinned to `0.4.0` (a verified published tag on GHCR,
 not `latest`). Override the tag via `OPS_DRAS_IMAGE_TAG` in `.env` and
 optionally override the host port via `OPS_DRAS_PORT`. The published port binds
 to `127.0.0.1` only, and PostgreSQL exposes no host port.
@@ -163,8 +163,9 @@ initial bootstrap.
 
 **Back up the database first.** After stopping the writers and before pulling
 or building the new version, run the command below, confirm the file is not
-empty and ends with `PostgreSQL database dump complete`, and keep it together
-with a copy of `.env`.
+empty and that `tail backups/ops-dras-before-v0.4.0.sql` shows
+`PostgreSQL database dump complete`, and keep it together with a copy of `.env`.
+Run only the command for your deployment.
 
 ```bash
 mkdir -p backups && chmod 700 backups
@@ -174,15 +175,24 @@ docker compose -f docker-compose.quickstart.yml exec -T postgres pg_dump -U ops_
 docker compose exec -T postgres pg_dump -U ops_dras ops_dras > backups/ops-dras-before-v0.4.0.sql
 ```
 
-To restore the dump, load it with `psql` into an empty database. Do not load it
-over an existing one:
+Do not gzip this file inside `backups/`. Older copies of
+`scripts/backup_postgres.sh` (before `v0.4.0`) prune `ops-dras-*.sql.gz` after
+14 days; the `v0.4.0` script prunes only timestamped
+`ops-dras-YYYYMMDD-HHMMSS.sql.gz` archives.
+
+To restore the dump, stop the writers and keep `postgres` running. Load the dump
+into a new, empty database, never over an existing one. For quick-start, add
+`-f docker-compose.quickstart.yml` after `docker compose`:
 
 ```bash
-# Quick start
-docker compose -f docker-compose.quickstart.yml exec -T postgres psql -U ops_dras -d <empty_db> < backups/ops-dras-before-v0.4.0.sql
-# Source
-docker compose exec -T postgres psql -U ops_dras -d <empty_db> < backups/ops-dras-before-v0.4.0.sql
+docker compose exec -T postgres createdb -U ops_dras ops_dras_restore
+docker compose exec -T postgres psql -v ON_ERROR_STOP=1 --single-transaction -U ops_dras -d ops_dras_restore < backups/ops-dras-before-v0.4.0.sql
 ```
+
+Then set
+`DATABASE_URL=postgresql+psycopg://ops_dras:<POSTGRES_PASSWORD>@postgres:5432/ops_dras_restore`
+in `.env`, return to `v0.3.0`, and run `up -d` with your normal `-f` and
+`--profile` options. Keep the old database until the restored one is verified.
 
 **Roll back to v0.3.0.** Changing the image tag alone is not enough: `v0.3.0`
 cannot start on a `v0.4.0` database. Stop the writers, then run the downgrade
