@@ -380,13 +380,13 @@ def _build_tasks_context():
     }
 
 
-@bp.route("/backups")
+@bp.route("/tasks")
 @login_required
 def list_backups():
     return render_template("backups.html", **_build_tasks_context())
 
 
-@bp.route("/backups/fragment")
+@bp.route("/tasks/fragment")
 @login_required
 def list_backups_fragment():
     html = render_template("partials/tasks_content.html", **_build_tasks_context())
@@ -395,7 +395,13 @@ def list_backups_fragment():
     return response
 
 
-@bp.route("/backups/<int:task_id>/restore", methods=["POST"])
+@bp.route("/backups/fragment")
+@login_required
+def list_backups_fragment_legacy():
+    return list_backups_fragment()
+
+
+@bp.route("/tasks/<int:task_id>/restore", methods=["POST"])
 @roles_required("admin", "operator")
 def restore_backup(task_id):
     source_task = db.get_task(task_id)
@@ -541,7 +547,13 @@ def restore_backup(task_id):
     return redirect(url_for("backups.list_backups"))
 
 
-@bp.route("/backups/<int:task_id>/delete", methods=["POST"])
+@bp.route("/backups/<int:task_id>/restore", methods=["POST"])
+@roles_required("admin", "operator")
+def restore_backup_legacy(task_id):
+    return restore_backup(task_id)
+
+
+@bp.route("/tasks/<int:task_id>/delete", methods=["POST"])
 @roles_required("admin")
 def delete_task(task_id):
     return_tab = _safe_tasks_tab(request.form.get("tab"))
@@ -583,7 +595,13 @@ def delete_task(task_id):
     return redirect(target)
 
 
-@bp.route("/backups/<int:task_id>/cancel", methods=["POST"])
+@bp.route("/backups/<int:task_id>/delete", methods=["POST"])
+@roles_required("admin")
+def delete_task_legacy(task_id):
+    return delete_task(task_id)
+
+
+@bp.route("/tasks/<int:task_id>/cancel", methods=["POST"])
 @roles_required("admin", "operator")
 def cancel_task(task_id):
     return_tab = _safe_tasks_tab(request.form.get("tab"))
@@ -601,3 +619,9 @@ def cancel_task(task_id):
         db.create_audit_log(get_current_user()["username"], "task.cancelled", "task", task_id, ip_address=request.remote_addr)
         flash(f"Task #{task_id} cancelled", "success")
     return redirect(target)
+
+
+@bp.route("/backups/<int:task_id>/cancel", methods=["POST"])
+@roles_required("admin", "operator")
+def cancel_task_legacy(task_id):
+    return cancel_task(task_id)

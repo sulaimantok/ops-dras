@@ -47,7 +47,7 @@ def test_topology_empty_state_uses_real_cluster_count_and_exact_nav(app, client)
     assert "No active or unresolved restore routes" in html
     assert "2 configured clusters" in html
     assert 'href="/protection?tab=restore"' in html
-    assert 'href="/backups"' in html
+    assert 'href="/tasks"' in html
 
 
 def test_topology_renders_unverified_and_importing_routes_honestly(app, client):
@@ -111,7 +111,7 @@ def test_topology_renders_unverified_and_importing_routes_honestly(app, client):
     assert "Stage timestamps are not stored separately" in html
     assert "Session test: 2 tests passed" in html
     assert "current browser session only" in html
-    assert f'href="/backups?tab=attention&amp;task={unk_id}"' in html
+    assert f'href="/tasks?tab=attention&amp;task={unk_id}"' in html
     assert f'href="/topology?task={imp_id}"' in html
 
     # Switch to importing route via query param
@@ -120,7 +120,7 @@ def test_topology_renders_unverified_and_importing_routes_honestly(app, client):
     imp_html = resp_imp.data.decode()
     assert "media-assets-01" in imp_html
     assert "Importing" in imp_html
-    assert f'href="/backups?tab=in_progress&amp;task={imp_id}"' in imp_html
+    assert f'href="/tasks?tab=in_progress&amp;task={imp_id}"' in imp_html
     assert "Not yet recorded" in imp_html
 
 
@@ -220,12 +220,12 @@ def test_backups_resolves_cross_page_tasks_20_21_25_and_handles_missing(app, cli
     # Verify Topology lists all 25 and links directly to rank 20, 21, and 25
     topo_html = client.get("/topology").data.decode()
     for target_id in (rank_20_id, rank_21_id, rank_25_id):
-        assert f'href="/backups?tab=attention&amp;task={target_id}"' in client.get(f"/topology?task={target_id}").data.decode()
+        assert f'href="/tasks?tab=attention&amp;task={target_id}"' in client.get(f"/topology?task={target_id}").data.decode()
     assert f"task={rank_25_id}" in topo_html
 
     # Each ranked task opens directly to its own detail panel on the correct page
     for target_id, expected_page in ((rank_20_id, "Page 1 of 2"), (rank_21_id, "Page 2 of 2"), (rank_25_id, "Page 2 of 2")):
-        resp = client.get(f"/backups?tab=attention&task={target_id}")
+        resp = client.get(f"/tasks?tab=attention&task={target_id}")
         assert resp.status_code == 200
         html = resp.data.decode()
         assert expected_page in html
@@ -238,7 +238,7 @@ def test_backups_resolves_cross_page_tasks_20_21_25_and_handles_missing(app, cli
 
     # Absent ID and wrong-tab ID must render explicit unavailable notice and NOT select another incident
     for missing_id in (999999, other_id):
-        resp = client.get(f"/backups?tab=attention&task={missing_id}")
+        resp = client.get(f"/tasks?tab=attention&task={missing_id}")
         assert resp.status_code == 200
         html = resp.data.decode()
         assert f"Task #{missing_id} is unavailable in this tab." in html
@@ -303,7 +303,7 @@ def test_topology_explicit_task_beyond_cap_and_no_routes0_fallback(app, client):
         assert f"Restore task #{bad_id} is unavailable in DR Topology." in html
         assert "restore-cap-25" not in html
         assert 'href="/topology"' in html
-        assert 'href="/backups"' in html
+        assert 'href="/tasks"' in html
 
 
 def test_in_progress_cross_page_resolution_and_single_rank_query(app, client):
@@ -344,7 +344,7 @@ def test_in_progress_cross_page_resolution_and_single_rank_query(app, client):
     with patch("app.db.list_in_progress_tasks", wraps=real_list_ip) as spy:
         for target_id, expected_page in ((rank_20_id, "Page 1 of 2"), (rank_21_id, "Page 2 of 2"), (rank_25_id, "Page 2 of 2")):
             spy.reset_mock()
-            resp = client.get(f"/backups?tab=in_progress&task={target_id}")
+            resp = client.get(f"/tasks?tab=in_progress&task={target_id}")
             assert resp.status_code == 200
             html = resp.data.decode()
             assert expected_page in html
@@ -355,7 +355,7 @@ def test_in_progress_cross_page_resolution_and_single_rank_query(app, client):
 
         # Wrong-tab ID returns unavailable notice with single page fetch (zero scan loop)
         spy.reset_mock()
-        wt_resp = client.get(f"/backups?tab=in_progress&task={wrong_tab_id}")
+        wt_resp = client.get(f"/tasks?tab=in_progress&task={wrong_tab_id}")
         assert wt_resp.status_code == 200
         wt_html = wt_resp.data.decode()
         assert f"Task #{wrong_tab_id} is unavailable in this tab." in wt_html
@@ -363,11 +363,11 @@ def test_in_progress_cross_page_resolution_and_single_rank_query(app, client):
         assert spy.call_count == 1
 
     # Fragment response exposes data-missing-selected-task-id for JS polling guard
-    frag_missing = client.get(f"/backups/fragment?tab=in_progress&task={wrong_tab_id}")
+    frag_missing = client.get(f"/tasks/fragment?tab=in_progress&task={wrong_tab_id}")
     assert frag_missing.status_code == 200
     assert f'data-missing-selected-task-id="{wrong_tab_id}"'.encode() in frag_missing.data
 
     # Overview topology links expose stable focus keys
-    ov_html = client.get("/backups?tab=overview").data.decode()
+    ov_html = client.get("/tasks?tab=overview").data.decode()
     assert f'data-focus-key="overview-topology-{wrong_tab_id}"' in ov_html
     assert f'data-focus-key="overview-topology-{ranked[0]}"' in ov_html

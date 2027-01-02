@@ -42,18 +42,21 @@
   {% set has_shell = current_user is not none %}
   {% if has_shell %}
   {% set ep = request.endpoint or '' %}
+  {% set prot_tab = active_tab|default(request.args.get('tab', 'restore')) if ep.startswith('protection.') else '' %}
   {% if ep.startswith('dashboard.') %}
     {% set nav_group = 'Overview' %}{% set nav_label = 'Dashboard' %}
   {% elif ep.startswith('volumes.') %}
     {% set nav_group = 'Overview' %}{% set nav_label = 'Volume Inventory' %}
+  {% elif ep.startswith('backup_catalog.') %}
+    {% set nav_group = 'Protection' %}{% set nav_label = 'Backups' %}
   {% elif ep.startswith('protection.') %}
-    {% set nav_group = 'Protection' %}{% set nav_label = 'Backup & Recovery' %}
+    {% set nav_group = 'Protection' %}{% set nav_label = 'Create Backup' if prot_tab == 'backup' else 'Recovery' %}
   {% elif ep.startswith('backup_policies.') %}
-    {% set nav_group = 'Protection' %}{% set nav_label = 'Backup Policies' %}
+    {% set nav_group = 'Protection' %}{% set nav_label = 'Policies' %}
   {% elif ep.startswith('topology.') %}
     {% set nav_group = 'Disaster Recovery' %}{% set nav_label = 'DR Topology' %}
   {% elif ep.startswith('backups.') %}
-    {% set nav_group = 'Disaster Recovery' %}{% set nav_label = 'Tasks' %}
+    {% set nav_group = 'Operations' %}{% set nav_label = 'Tasks' %}
   {% elif ep.startswith('clusters.') %}
     {% set nav_group = 'System' %}{% set nav_label = 'Clusters' %}
   {% elif ep.startswith('admin.') %}
@@ -159,15 +162,27 @@
           <div class="nav-group-label">Protection</div>
           <ul class="nav-list">
             <li>
-              <a class="nav-item" href="{{ url_for('protection.index') }}"{% if ep.startswith('protection.') %} aria-current="page"{% endif %} data-tooltip="Backup &amp; Recovery">
-                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/></svg>
-                <span class="nav-item-label">Backup &amp; Recovery</span>
+              <a class="nav-item" href="{{ url_for('backup_catalog.index') }}"{% if ep.startswith('backup_catalog.') %} aria-current="page"{% endif %} data-tooltip="Backups">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6M4 11.5v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg>
+                <span class="nav-item-label">Backups</span>
               </a>
             </li>
             <li>
-              <a class="nav-item" href="{{ url_for('backup_policies.index') }}"{% if ep.startswith('backup_policies.') %} aria-current="page"{% endif %} data-tooltip="Backup Policies">
+              <a class="nav-item" href="{{ url_for('protection.index', tab='backup') }}"{% if ep.startswith('protection.') and prot_tab == 'backup' %} aria-current="page"{% endif %} data-tooltip="Create Backup">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                <span class="nav-item-label">Create Backup</span>
+              </a>
+            </li>
+            <li>
+              <a class="nav-item" href="{{ url_for('protection.index', tab='restore') }}"{% if ep.startswith('protection.') and prot_tab != 'backup' %} aria-current="page"{% endif %} data-tooltip="Recovery">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/></svg>
+                <span class="nav-item-label">Recovery</span>
+              </a>
+            </li>
+            <li>
+              <a class="nav-item" href="{{ url_for('backup_policies.index') }}"{% if ep.startswith('backup_policies.') %} aria-current="page"{% endif %} data-tooltip="Policies">
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3v4M16 3v4M4 10h16M4 5h16v16H4zM8 15h3m2 0h3"/></svg>
-                <span class="nav-item-label">Backup Policies</span>
+                <span class="nav-item-label">Policies</span>
               </a>
             </li>
           </ul>
@@ -182,13 +197,19 @@
                 <span class="nav-item-label">DR Topology</span>
               </a>
             </li>
+          </ul>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-label">Operations</div>
+          <ul class="nav-list">
             <li>
               <a class="nav-item" href="{{ url_for('backups.list_backups') }}"{% if ep.startswith('backups.') %} aria-current="page"{% endif %} data-tooltip="Tasks">
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3L2 21H22zM12 9v5M12 17v.2"/></svg>
                 <span class="nav-item-label">Tasks</span>
                 {% if attention_count and attention_count > 0 %}
                   {% set badge_label = '99+' if attention_count > 99 else attention_count %}
-                  <span class="nav-count" data-count="{{ attention_count }}">{{ badge_label }}<span class="sr-only">{% if attention_count > 99 %} ({{ attention_count }} total){% endif %} task{% if attention_count != 1 %}s{% endif %} needing attention</span></span>
+                  <span class="nav-count" data-count="{{ attention_count }}" title="{{ attention_count }} task{% if attention_count != 1 %}s{% endif %} needing attention">{{ badge_label }}<span class="sr-only">{% if attention_count > 99 %} ({{ attention_count }} total){% endif %} task{% if attention_count != 1 %}s{% endif %} needing attention</span></span>
                 {% endif %}
               </a>
             </li>

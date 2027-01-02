@@ -96,10 +96,12 @@ def test_nav_aria_current_substrings_and_attention_badge_preserved(app, client):
     routes = [
         ("/dashboard", 'href="/dashboard" aria-current="page"', 'data-tooltip="Dashboard"'),
         ("/volumes", 'href="/volumes" aria-current="page"', 'data-tooltip="Volume Inventory"'),
-        ("/protection", 'href="/protection" aria-current="page"', 'data-tooltip="Backup &amp; Recovery"'),
-        ("/backup-policies", 'href="/backup-policies" aria-current="page"', 'data-tooltip="Backup Policies"'),
+        ("/backups", 'href="/backups" aria-current="page"', 'data-tooltip="Backups"'),
+        ("/protection?tab=backup", 'href="/protection?tab=backup" aria-current="page"', 'data-tooltip="Create Backup"'),
+        ("/protection?tab=restore", 'href="/protection?tab=restore" aria-current="page"', 'data-tooltip="Recovery"'),
+        ("/backup-policies", 'href="/backup-policies" aria-current="page"', 'data-tooltip="Policies"'),
         ("/topology", 'href="/topology" aria-current="page"', 'data-tooltip="DR Topology"'),
-        ("/backups", 'href="/backups" aria-current="page"', 'data-tooltip="Tasks"'),
+        ("/tasks", 'href="/tasks" aria-current="page"', 'data-tooltip="Tasks"'),
         ("/clusters", 'href="/clusters" aria-current="page"', 'data-tooltip="Clusters"'),
         ("/admin", 'href="/admin" aria-current="page"', 'data-tooltip="Administration"'),
     ]

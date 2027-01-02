@@ -1,0 +1,195 @@
+{% import "macros/ui.html" as ui %}
+{% if detail_missing %}
+  <aside class="panel-card catalog-detail" id="catalog-detail-panel" aria-label="Backup details">
+    <div class="catalog-detail-head">
+      <div>
+        <h2>Backup details</h2>
+      </div>
+      <a class="btn btn-secondary btn-xs" href="{{ close_detail_href }}" data-catalog-close>Close</a>
+    </div>
+    {{ ui.notice(body='The requested backup task was not found in the catalog.', tone='warning') }}
+  </aside>
+{% elif detail_item %}
+  {% set d = detail_item %}
+  {% set d_vol = d.volume_name or d.volume_id or 'Unnamed volume' %}
+  <aside class="panel-card catalog-detail" id="catalog-detail-panel" data-detail-task-id="{{ d.id }}" aria-labelledby="catalog-detail-title">
+    <div class="catalog-detail-head">
+      <div class="catalog-detail-heading">
+        <span class="muted small">Backup #{{ d.id }}</span>
+        <h2 id="catalog-detail-title">{{ d_vol }}</h2>
+      </div>
+      <a class="btn btn-secondary btn-xs" href="{{ close_detail_href }}" data-catalog-close aria-label="Close backup details">Close</a>
+    </div>
+
+    <div class="catalog-detail-status-row">
+      <span class="catalog-live-slot" data-detail-live-slot="{{ d.id }}">
+        {% if d.db_status == 'recorded' %}
+          {{ ui.status('Recorded (DB)', tone='ok', icon='check', pill=True) }}
+        {% elif d.db_status == 'creating' %}
+          {{ ui.status(d.db_status_label, tone='info', pill=True) }}
+        {% elif d.db_status == 'unverified' %}
+          {{ ui.status('Result unknown', tone='wait', icon='warn', pill=True) }}
+        {% elif d.db_status == 'failed' %}
+          {{ ui.status('Failed', tone='bad', icon='cross', pill=True) }}
+        {% else %}
+          {{ ui.status(d.db_status_label, tone='muted', pill=True) }}
+        {% endif %}
+      </span>
+      <span class="catalog-type-pill{% if d.is_incremental_display %} is-inc{% endif %}">{{ d.type_label }}</span>
+      {% if d.is_last_copy %}
+        <span class="catalog-meta-tag is-warn">Last copy</span>
+      {% endif %}
+      {% if d.retention_policy_name %}
+        <span class="catalog-meta-tag">Policy: {{ d.retention_policy_name }}</span>
+      {% endif %}
+      {% if d.has_active_restore %}
+        <span class="catalog-meta-tag is-info">Restore active</span>
+      {% endif %}
+    </div>
+
+    <div class="catalog-id-box">
+      <div class="catalog-id-main">
+        <span class="catalog-id-label">Backup ID</span>
+        <code id="detail-backup-id-code">{{ d.source_backup_id or 'Not assigned yet' }}</code>
+      </div>
+      {% if d.source_backup_id %}
+        <button
+          type="button"
+          class="btn btn-secondary btn-xs catalog-copy-btn"
+          data-copy="{{ d.source_backup_id }}"
+          data-copy-target="detail-backup-id-code"
+          data-copy-status="detail-copy-status"
+        >Copy ID</button>
+      {% endif %}
+    </div>
+    <p class="small catalog-copy-status" id="detail-copy-status" role="status" aria-live="polite" hidden></p>
+
+    <dl class="catalog-detail-meta">
+      <div>
+        <dt>Volume name</dt>
+        <dd>{{ d_vol }}</dd>
+      </div>
+      <div>
+        <dt>Volume UUID</dt>
+        <dd><code>{{ d.volume_id or '—' }}</code></dd>
+      </div>
+      <div>
+        <dt>Cluster</dt>
+        <dd>{{ d.source_cluster_name or 'Removed cluster' }}</dd>
+      </div>
+      <div>
+        <dt>Type</dt>
+        <dd>{{ d.type_label }}</dd>
+      </div>
+      {% if d.is_incremental_display or d.parent_backup_id %}
+      <div>
+        <dt>Parent backup</dt>
+        <dd>
+          {% if d.parent_task_id %}
+            <a href="{{ url_for('backup_catalog.index', cluster_id=filters.cluster_id, q=filters.q or None, type=filters.type or None, status=filters.status or None, from=filters.from_raw or None, to=filters.to_raw or None, page=(page if page > 1 else None), detail=d.parent_task_id) }}" data-detail-link="{{ d.parent_task_id }}">
+              <code>{{ d.parent_backup_id or ('Task #' ~ d.parent_task_id) }}</code>
+            </a>
+          {% elif d.parent_backup_id %}
+            <code>{{ d.parent_backup_id }}</code>
+          {% else %}
+            —
+          {% endif %}
+        </dd>
+      </div>
+      {% endif %}
+      <div>
+        <dt>Size (GiB)</dt>
+        <dd data-detail-size-slot="{{ d.id }}">—</dd>
+      </div>
+      <div>
+        <dt>Created (UTC)</dt>
+        <dd>{{ d.created_at|fmt_utc if d.created_at else '—' }}</dd>
+      </div>
+      <div>
+        <dt>Finished (UTC)</dt>
+        <dd>{{ d.finished_at|fmt_utc if d.finished_at else '—' }}</dd>
+      </div>
+      <div>
+        <dt>Origin</dt>
+        <dd>{{ d.origin_label }}</dd>
+      </div>
+      <div>
+        <dt>Retention status</dt>
+        <dd>
+          {% if d.retention_state == 'deleted' %}
+            Deleted by retention
+          {% elif d.retention_state == 'deleting' %}
+            Deletion attempted
+          {% elif d.retention_state == 'pending_delete' %}
+            Pending retention delete
+          {% elif d.retention_policy_name %}
+            Managed ({{ d.retention_policy_name }})
+          {% else %}
+            Manual / unprotected
+          {% endif %}
+        </dd>
+      </div>
+      <div>
+        <dt>Live Cinder status</dt>
+        <dd data-detail-checked-slot="{{ d.id }}">
+          {% if d.status == 'succeeded' and d.source_backup_id and not d.retention_state %}
+            Not checked yet
+          {% else %}
+            {{ d.db_status_label }} (DB record)
+          {% endif %}
+        </dd>
+      </div>
+    </dl>
+
+    {% if d.child_backups %}
+      <section class="catalog-children" aria-label="Dependent incremental backups">
+        <h3>Dependent incrementals ({{ d.child_backups|length }})</h3>
+        <ul class="catalog-child-list">
+          {% for child in d.child_backups %}
+            <li>
+              <a
+                href="{{ url_for('backup_catalog.index', cluster_id=filters.cluster_id, q=filters.q or None, type=filters.type or None, status=filters.status or None, from=filters.from_raw or None, to=filters.to_raw or None, page=(page if page > 1 else None), detail=child.id) }}"
+                data-detail-link="{{ child.id }}"
+              >
+                <code>{{ child.source_backup_id or ('Task #' ~ child.id) }}</code>
+                <span class="muted small">{{ (child.finished_at or child.updated_at or child.created_at)|fmt_utc }}</span>
+              </a>
+            </li>
+          {% endfor %}
+        </ul>
+      </section>
+    {% endif %}
+
+    {% if d.message and d.status == 'failed' %}
+      <div class="catalog-error-note">
+        <strong>Recorded message</strong>
+        <p class="small">{{ d.message }}</p>
+      </div>
+    {% endif %}
+
+    <div class="catalog-detail-actions">
+      {% if d.status == 'succeeded' and d.source_backup_id and not d.retention_state %}
+        <a class="btn btn-primary" href="{{ url_for('protection.index', tab='restore', recovery_q=d.source_backup_id) }}">Restore backup</a>
+      {% endif %}
+      <a class="btn btn-secondary" href="{{ url_for('backups.list_backups', tab='attention' if d.status == 'failed' else ('in_progress' if d.status in ('queued', 'running') else 'finished'), task=d.id) }}">Inspect in Tasks</a>
+    </div>
+
+    {% if d.can_remove_history and is_admin %}
+      <div class="catalog-history-box">
+        <p class="muted small"><strong>History cleanup:</strong> Removes only the Ops-DRAS task record; does NOT delete the backup in OpenStack Cinder.</p>
+        <form method="post" action="{{ url_for('backups.delete_task', task_id=d.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button
+            type="submit"
+            class="btn btn-secondary btn-xs"
+            onclick="return confirm('Remove backup task #{{ d.id }} from Ops-DRAS history?\n\nThis removes only the local task record and does NOT delete any backup in OpenStack Cinder.');"
+          >Remove from history</button>
+        </form>
+      </div>
+    {% endif %}
+
+    <p class="muted small catalog-5b-note">
+      Manual OpenStack Cinder backup deletion is planned for Phase 5B with pre-delete dependency and confirmation guards.
+    </p>
+  </aside>
+{% endif %}

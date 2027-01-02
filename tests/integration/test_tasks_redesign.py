@@ -178,16 +178,16 @@ def test_superseded_failed_backup_moves_to_finished_but_restores_stay_in_attenti
         assert sup_fail not in att_ids
         assert {other_cluster_fail, newer_fail, failed_restore, unverified_restore} == att_ids
 
-    att_html = client.get("/backups?tab=attention").data.decode()
+    att_html = client.get("/tasks?tab=attention").data.decode()
     assert "Result unknown" in att_html
     assert "Do not retry blindly" in att_html
     assert "web-standby" in att_html
     assert "overwriting web-target" in att_html
     assert "db-superseded" not in att_html
-    assert f'action="/backups/{failed_restore}/delete"' in att_html
-    assert f'action="/backups/{unverified_restore}/delete"' in att_html
+    assert f'action="/tasks/{failed_restore}/delete"' in att_html
+    assert f'action="/tasks/{unverified_restore}/delete"' in att_html
 
-    fin_html = client.get("/backups?tab=finished&result=failed").data.decode()
+    fin_html = client.get("/tasks?tab=finished&result=failed").data.decode()
     assert "db-superseded" in fin_html
     assert "Failed (superseded)" in fin_html
 
@@ -208,7 +208,7 @@ def test_tasks_tabs_legacy_filters_overview_caps_and_empty_search(client):
                 finished_at=datetime(2026, 12, 21, 10, 4),
             )
 
-    ov_html = client.get("/backups").data.decode()
+    ov_html = client.get("/tasks").data.decode()
     assert "Needs attention (<span id=\"tab-count-attention\">7</span>)" in ov_html
     assert "In progress (<span id=\"tab-count-in-progress\">6</span>)" in ov_html
     assert "Finished (<span id=\"tab-count-finished\">12</span>)" in ov_html
@@ -217,15 +217,15 @@ def test_tasks_tabs_legacy_filters_overview_caps_and_empty_search(client):
     assert "View all 12 finished" in ov_html
     assert "4 min" in ov_html
 
-    legacy_q = client.get("/backups?status=queued&q=queue-3").data.decode()
+    legacy_q = client.get("/tasks?status=queued&q=queue-3").data.decode()
     assert "queue-3" in legacy_q
     assert "queue-0" not in legacy_q
 
-    legacy_s = client.get("/backups?status=succeeded&type=backup&q=ok-5").data.decode()
+    legacy_s = client.get("/tasks?status=succeeded&type=backup&q=ok-5").data.decode()
     assert "ok-5" in legacy_s
     assert "ok-1" not in legacy_s
 
-    empty = client.get("/backups?tab=finished&q=does-not-exist").data.decode()
+    empty = client.get("/tasks?tab=finished&q=does-not-exist").data.decode()
     assert "No matching tasks." in empty
 
     # Tasks link to Protection includes both recovery_q and select
@@ -272,7 +272,7 @@ def test_overwrite_restore_persists_dest_volume_name_and_legacy_falls_back_to_id
     )
     assert resp.status_code == 302
 
-    prog_html = client.get("/backups?tab=in_progress").data.decode()
+    prog_html = client.get("/tasks?tab=in_progress").data.decode()
     assert "overwriting reports-archive" in prog_html
     assert "overwriting vol-legacy-id" in prog_html
     assert "overwriting vol-created-id" not in prog_html
@@ -293,7 +293,7 @@ def test_progress_steps_match_real_worker_stages(client):
         with db.db_cursor() as conn:
             conn.execute(sa_update(tasks_table).where(tasks_table.c.volume_name == "cross-vol").values(id=99))
 
-    html = client.get("/backups?tab=in_progress").data.decode()
+    html = client.get("/tasks?tab=in_progress").data.decode()
     assert '<ol class="steps"' in html
     assert "Export record" in html
     assert "Import record" in html
@@ -309,20 +309,29 @@ def test_progress_steps_match_real_worker_stages(client):
 
 
 def test_fragment_endpoint_auth_and_api_tasks_preserved(client):
-    unauth = client.get("/backups/fragment")
+    unauth = client.get("/tasks/fragment")
     assert unauth.status_code == 401
     assert unauth.get_json()["error"] == "session_expired"
+
+    unauth_legacy = client.get("/backups/fragment")
+    assert unauth_legacy.status_code == 401
+    assert unauth_legacy.get_json()["error"] == "session_expired"
 
     _login(client)
     with client.application.app_context():
         c1 = _create_cluster("region-a")
         _add_task("backup", "frag-vol", "vol-fg", c1, status="queued", stage="queued")
 
-    frag = client.get("/backups/fragment?tab=in_progress")
+    frag = client.get("/tasks/fragment?tab=in_progress")
     assert frag.status_code == 200
     assert frag.headers["Cache-Control"] == "no-store"
     assert b"tasks-fragment-data" in frag.data
     assert b"frag-vol" in frag.data
+
+    frag_legacy = client.get("/backups/fragment?tab=in_progress")
+    assert frag_legacy.status_code == 200
+    assert frag_legacy.headers["Cache-Control"] == "no-store"
+    assert b"tasks-fragment-data" in frag_legacy.data
 
     api = client.get("/api/tasks")
     assert api.status_code == 200
@@ -338,23 +347,23 @@ def test_tasks_role_controls_viewer_operator_admin(app):
         ok_id = _add_task("backup", "ok-vol", "vol-o", c1, status="succeeded", stage="succeeded", backup_id="bkp-role")
 
     viewer = _create_user_client(app, "t-viewer", "viewer")
-    v_html = viewer.get("/backups").data.decode()
-    assert f'/backups/{q_id}/cancel' not in v_html
-    assert f'/backups/{f_id}/delete' not in v_html
+    v_html = viewer.get("/tasks").data.decode()
+    assert f'/tasks/{q_id}/cancel' not in v_html
+    assert f'/tasks/{f_id}/delete' not in v_html
     assert "Restore in Protection" not in v_html
 
     op = _create_user_client(app, "t-op", "operator")
-    o_html = op.get("/backups").data.decode()
-    assert f'/backups/{q_id}/cancel' in o_html
-    assert f'/backups/{f_id}/delete' not in o_html
+    o_html = op.get("/tasks").data.decode()
+    assert f'/tasks/{q_id}/cancel' in o_html
+    assert f'/tasks/{f_id}/delete' not in o_html
     assert f'/protection?recovery_q=bkp-role&amp;select={ok_id}' in o_html
 
     admin = app.test_client()
     _login(admin)
-    a_html = admin.get("/backups").data.decode()
-    assert f'/backups/{q_id}/cancel' in a_html
-    assert f'/backups/{f_id}/delete' in a_html
-    assert f'/backups/{ok_id}/delete' not in a_html
+    a_html = admin.get("/tasks").data.decode()
+    assert f'/tasks/{q_id}/cancel' in a_html
+    assert f'/tasks/{f_id}/delete' in a_html
+    assert f'/tasks/{ok_id}/delete' not in a_html
 
 
 @patch("app.routes.backups.OpenStackClient")
@@ -400,11 +409,11 @@ def test_cleared_idempotency_key_new_volume_restore_not_labelled_overwriting(ope
         # Simulate a later equivalent restore clearing idempotency_key
         set_task_fields(anon_tid, idempotency_key=None)
 
-    fin_html = client.get("/backups?tab=finished").data.decode()
+    fin_html = client.get("/tasks?tab=finished").data.decode()
     assert "overwriting vol-created-old" not in fin_html
     assert "volume vol-created-old" in fin_html
 
-    prog_html = client.get("/backups?tab=in_progress").data.decode()
+    prog_html = client.get("/tasks?tab=in_progress").data.decode()
     assert "overwriting vol-anon" in prog_html
 
 
@@ -421,7 +430,7 @@ def test_result_unknown_without_dest_volume_id_does_not_name_source_volume(clien
             restore_requested_at=datetime(2026, 12, 22, 4, 40),
         )
 
-    att_html = client.get("/backups?tab=attention").data.decode()
+    att_html = client.get("/tasks?tab=attention").data.decode()
     assert "Result unknown" in att_html
     assert "Check volume <strong>src-only-db</strong>" not in att_html
     assert "has not been recorded yet" in att_html
@@ -431,7 +440,7 @@ def test_result_unknown_without_dest_volume_id_does_not_name_source_volume(clien
 
 def test_tasks_live_status_omits_aria_live_region(client):
     _login(client)
-    html = client.get("/backups").data.decode()
+    html = client.get("/tasks").data.decode()
     tag = html.split('id="tasks-live-status"', 1)[1].split(">", 1)[0]
     lead = html.split('id="tasks-live-status"', 1)[0].rsplit("<", 1)[-1]
     full_tag = lead + 'id="tasks-live-status"' + tag

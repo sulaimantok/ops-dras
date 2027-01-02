@@ -24,13 +24,18 @@ def test_attention_count_cached_and_skipped_for_fragment_and_login(client):
         _login(client)
 
         spy.reset_mock()
-        resp_backups = client.get("/backups")
-        assert resp_backups.status_code == 200
+        resp_tasks = client.get("/tasks")
+        assert resp_tasks.status_code == 200
         assert spy.call_count == 1
 
         spy.reset_mock()
-        resp_frag = client.get("/backups/fragment")
+        resp_frag = client.get("/tasks/fragment")
         assert resp_frag.status_code == 200
+        assert spy.call_count == 1
+
+        spy.reset_mock()
+        resp_frag_legacy = client.get("/backups/fragment")
+        assert resp_frag_legacy.status_code == 200
         assert spy.call_count == 1
 
 

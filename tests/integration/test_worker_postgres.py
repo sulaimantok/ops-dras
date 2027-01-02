@@ -179,9 +179,9 @@ def test_restore_submission_from_protection_is_never_replayed(pg_app, failure):
     api.restore_backup.assert_called_once_with("backup", volume_id=None)
     api.wait_for_restore_status.assert_not_called()
 
-    attention = client.get("/backups?tab=attention")
-    assert f'action="/backups/{task_id}/delete"'.encode() not in attention.data
-    rejected = client.post(f"/backups/{task_id}/delete", data=form, follow_redirects=True)
+    attention = client.get("/tasks?tab=attention")
+    assert f'action="/tasks/{task_id}/delete"'.encode() not in attention.data
+    rejected = client.post(f"/tasks/{task_id}/delete", data=form, follow_redirects=True)
     assert b"requires confirmation before retrying" in rejected.data
 
     retry = client.post(url, data=form)
@@ -193,7 +193,7 @@ def test_restore_submission_from_protection_is_never_replayed(pg_app, failure):
     with pg_app.app_context(), db.worker_claim("restore") as task:
         assert task is None
     confirmed = client.post(url, data={**form, "confirmed_retry_task_id": task_id})
-    assert confirmed.location.endswith("/backups")
+    assert confirmed.location.endswith("/tasks")
     with pg_app.app_context(), db.worker_claim("restore") as task:
         assert task["id"] != task_id
 

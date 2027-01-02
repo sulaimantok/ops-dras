@@ -17,7 +17,11 @@ def test_authenticated_pages_render(client):
     token = csrf_token(client)
     client.post("/login", data={"username": "admin", "password": "test-password", "csrf_token": token})
     assert client.get("/dashboard").status_code == 200
-    assert client.get("/backups?status=queued&q=volume").status_code == 200
+    assert client.get("/backups").status_code == 200
+    assert client.get("/tasks?status=queued&q=volume").status_code == 200
+    legacy_resp = client.get("/backups?status=queued&q=volume", follow_redirects=False)
+    assert legacy_resp.status_code == 302
+    assert legacy_resp.headers["Location"].startswith("/tasks?")
     assert client.get("/volumes").status_code == 200
     assert client.get("/clusters").status_code == 200
     assert client.get("/admin").status_code == 200
