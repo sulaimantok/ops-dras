@@ -129,6 +129,15 @@ or `change-me`. Existing deployments that already have an admin account in the
 database keep starting even if `DEFAULT_ADMIN_PASSWORD` is empty or removed after
 initial bootstrap.
 
+Starting in `v0.4.0`, deployments behind Nginx, Caddy, or another reverse proxy
+**must** set `TRUSTED_PROXIES` in `.env` before restarting the web container.
+Because `TRUSTED_PROXIES` defaults to empty (fail-closed), leaving it unset
+behind a proxy causes ops-dras to ignore `X-Forwarded-For` and bucket every
+user under the proxy peer IP, so 5 failed logins (`LOGIN_RATE_LIMIT_ATTEMPTS`)
+lock out **all** users for `LOGIN_RATE_LIMIT_WINDOW` seconds. See
+[HTTPS reverse proxy templates](#https-reverse-proxy-templates) for how to
+identify the exact proxy peer IP(s).
+
 #### Replace a legacy admin password
 
 On every startup, ops-dras checks all accounts with `role = 'admin'` against
@@ -186,10 +195,40 @@ To deploy behind either template:
    `ops-dras.example.internal` and certificate paths with your own, and enable
    the commented `Strict-Transport-Security` header only after HTTPS works
    end-to-end.
-4. For a single-hop proxy, overwrite `X-Forwarded-For` with the peer address
-   (as shown in the templates) because login rate limiting reads the first
-   entry. If another load balancer sits in front of the proxy, configure
-   trusted proxy handling on the proxy before forwarding.
+4. Set `TRUSTED_PROXIES` in `.env` to the exact comma-separated peer IP(s) seen
+   by `ops-dras`:
+   - **Proxy on the host, `ops-dras` in Compose:** use the Compose network
+     gateway IP from `docker network inspect <network>`
+     (`ops-dras-quickstart_default` for quick-start, `<project>_default` for a
+     source deployment).
+   - **Proxy in a container:** use the proxy container's IP on the shared Docker
+     network with `ops-dras`.
+   - **`127.0.0.1`:** use **only** when `ops-dras` itself runs directly on the
+     host without a container.
+   - **Re-check after network recreation:** the gateway or container IP can
+     change when the Docker network is recreated (for example, after
+     `docker compose down`), so re-check it after recreating the network.
+   - **Verify:** log in through the proxy and read **Source IP** in `/admin` —
+     with `TRUSTED_PROXIES` empty it shows the exact peer IP to list; once set
+     correctly it shows the real client IP.
+
+   Keep published port `8080` bound to `127.0.0.1` (or firewalled) when using a
+   reverse proxy so direct callers cannot bypass the proxy and forge
+   `X-Forwarded-For` through the gateway. Docker Compose bridge subnets vary by
+   host (including `192.168.0.0/16` pools), so **never** include broad RFC 1918,
+   client, LAN, or VPN address ranges (and never `0.0.0.0/0` or `::/0`) in
+   `TRUSTED_PROXIES`. By default `TRUSTED_PROXIES` is empty, so ops-dras ignores
+   `X-Forwarded-For` and rate-limits on the direct peer address only (behind a
+   proxy, all logins share one bucket and lock out everyone after 5 failures).
+   When `TRUSTED_PROXIES` matches the peer address, ops-dras peels trusted hops
+   from `X-Forwarded-For` right-to-left and uses the first untrusted valid IP
+   (ignoring spoofed leftmost values). Hops formatted with ports, brackets, or
+   quotes (for example `203.0.113.10:443`, `[2001:db8::1]`, or `"203.0.113.10"`)
+   are rejected and fall back safely to the proxy peer address; the shipped
+   Nginx and Caddy templates emit bare IP literals. For a single-hop proxy,
+   overwrite `X-Forwarded-For` with the peer address (as shown in the
+   templates); behind multiple trusted proxies, append `X-Forwarded-For` and
+   list every proxy hop in `TRUSTED_PROXIES`.
 
 Note: `app/__init__.py` does not currently wrap the WSGI app in Werkzeug
 `ProxyFix`, so `request.scheme` inside Flask reflects `http` behind a plain

@@ -1,6 +1,5 @@
 """Account Center routes: profile, safe raster avatar blob, password change, preferences."""
 import io
-import ipaddress
 import warnings
 
 from flask import (
@@ -21,6 +20,7 @@ from werkzeug.security import check_password_hash
 
 from app import db
 from app.security.auth import get_current_user, login_required
+from app.security.network import get_client_ip
 from config import MIN_ADMIN_PASSWORD_LENGTH
 
 bp = Blueprint("account", __name__, url_prefix="/account")
@@ -46,16 +46,8 @@ AVATAR_COLOR_LABELS = {
 
 
 def _client_ip():
-    """Return a validated IP from remote_addr only (never trust raw X-Forwarded-For)."""
-    raw = (request.remote_addr or "").strip()
-    if not raw:
-        return None
-    try:
-        addr = ipaddress.ip_address(raw)
-    except ValueError:
-        return None
-    text = str(addr)
-    return text if len(text) <= 64 else None
+    """Return a validated client IP respecting TRUSTED_PROXIES."""
+    return get_client_ip()
 
 
 def _avatar_url_for(user):

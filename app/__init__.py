@@ -7,6 +7,7 @@ from app import db as db_module
 from app.formatting import DEFAULT_BACKUP_MODE, format_duration, format_gib, format_utc
 from app.security.auth import get_current_user
 from app.security.csrf import protect as csrf_protect, token as csrf_token
+from app.security.network import parse_trusted_proxies
 from app.version import __version__
 
 
@@ -19,6 +20,7 @@ def create_app(config_object=Config):
     logging.basicConfig(level=logging.INFO)
 
     validate_secret_key(app.config.get("SECRET_KEY"))
+    parse_trusted_proxies(app.config.get("TRUSTED_PROXIES", ""))
     if not app.config["CLUSTER_CREDENTIALS_KEY"]:
         app.logger.warning("CLUSTER_CREDENTIALS_KEY is not configured; saving cluster credentials is disabled")
 
