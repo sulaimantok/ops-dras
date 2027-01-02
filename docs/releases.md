@@ -106,6 +106,10 @@ cross-cluster constraints, database requirements, or verification evidence:
 
 ## v0.4.0 upgrade notes reference
 
+The current release is `v0.4.0` (tag `v0.4.0`, commit `135653f`), with
+multi-arch GHCR images at `ghcr.io/sulaimantok/ops-dras:0.4.0` and
+`docker-compose.quickstart.yml` pinned to `0.4.0`.
+
 Before upgrading to `v0.4.0`, review the mandatory upgrade notes in
 [Prepare for upgrade](deployment.md#prepare-for-upgrade):
 

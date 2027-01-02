@@ -13,7 +13,7 @@
 <p align="center">
   <b>ops-dras: Open-source Disaster Recovery &amp; Migration Platform</b><br>
   Open-source backup, disaster recovery, and workload migration orchestration.<br>
-  Available today in <code>v0.3.0</code>: scheduled OpenStack Cinder backups with incremental-aware retention, cross-cluster restore guards, RBAC, and redacted failure alerts. Merged on <code>main</code> for upcoming <code>v0.4.0</code>: collapsible sidebar, Account Center, Backup Catalog, manual Delete Backup UI and backend, and security hardening. Full VM recovery, broader migration capabilities, multi-platform support, and a Linux agent are planned and not yet available.
+  Available today in <code>v0.4.0</code>: scheduled OpenStack Cinder backups with incremental-aware retention, cross-cluster Backup Catalog and manual Delete Backup, cross-cluster restore guards, collapsible sidebar, Account Center, RBAC, redacted failure alerts, and proxy/redirect hardening. Full VM recovery, broader migration capabilities, multi-platform support, and a Linux agent are planned and not yet available.
 </p>
 
 <p align="center">
@@ -53,7 +53,7 @@ ops-dras does those steps from one page and keeps a record of each run:
   age or count while keeping manual backups and each schedule's newest available
   backup and dependency chain. Redacted failure alerts deliver independently
   over webhook, Slack, or email.
-- **Backup Catalog and manual Delete Backup (on `main`, upcoming `v0.4.0`):**
+- **Backup Catalog and manual Delete Backup:**
   dedicated cross-cluster `/backups` catalog split from `/tasks` with
   server-side filters, sorting, and async live Cinder checks. The catalog
   detail panel provides an admin-only **Delete Backup** modal backed by
@@ -87,8 +87,8 @@ ops-dras does those steps from one page and keeps a record of each run:
 - **Access and Account Center:** admin, operator, and viewer roles, CSRF
   protection, an audit log, collapsible desktop sidebar with per-user
   preference, and Account Center (profile, avatar upload, password change with
-  `session_version` invalidation) merged on `main` for upcoming `v0.4.0`.
-- **Proxy and redirect hardening (on `main`, upcoming `v0.4.0`):**
+  `session_version` invalidation).
+- **Proxy and redirect hardening:**
   `TRUSTED_PROXIES` right-to-left `X-Forwarded-For` validation for login and
   account rate limits, and `allow_redirects=False` on Keystone authentication
   and all Cinder requests so credentials and tokens are never forwarded to
@@ -134,22 +134,23 @@ You need Docker with Compose. This runs the published image on
    `SECRET_KEY` (minimum 32 characters) and, on initial bootstrap when no admin
    account exists, `DEFAULT_ADMIN_PASSWORD` (minimum 12 characters). `init_env.sh`
    generates valid values for a fresh install without `.env`. For an existing
-   installation, see [Prepare for upgrade](docs/deployment.md#prepare-for-upgrade)
-   before editing `.env`.
+   installation, check that `.env` sets `OPS_DRAS_IMAGE_TAG` to your current
+   version before downloading a newer Compose file. Without it, `up -d` upgrades
+   to the new default and migrates the database. Follow
+   [Prepare for upgrade](docs/deployment.md#prepare-for-upgrade) first.
 
-2. Start PostgreSQL, the web app, `worker`, and (when using an image that
-   includes it) `policy-worker`:
+2. Start PostgreSQL, the web app, and `worker`:
 
    ```bash
    docker compose -f docker-compose.quickstart.yml up -d
    ```
 
-   The Compose file pins `ghcr.io/sulaimantok/ops-dras:0.3.0` by default via
-   `OPS_DRAS_IMAGE_TAG` (not `latest`). On images that include
-   `policy_worker.py`, pass `--profile backup-policies` to run `policy-worker`
-   alongside `worker`. Building from source with `docker-compose.yml` starts
-   `postgres`, `ops-dras`, `worker`, and `policy-worker` together. The app runs
-   `alembic upgrade head` before Gunicorn starts.
+   The Compose file pins `ghcr.io/sulaimantok/ops-dras:0.4.0` by default via
+   `OPS_DRAS_IMAGE_TAG` (not `latest`). Pass `--profile backup-policies` to run
+   `policy-worker` alongside `worker`. Building from source with
+   `docker-compose.yml` starts `postgres`, `ops-dras`, `worker`, and
+   `policy-worker` together. The app runs `alembic upgrade head` before
+   Gunicorn starts.
 
 3. Open `http://localhost:8080` and sign in as `admin` with
    `DEFAULT_ADMIN_PASSWORD` from `.env`.
@@ -209,7 +210,7 @@ Recommended sizes and network rules are in
   release also includes overwrite guards, DR Topology, incident monitoring,
   permanent private CA mounting, and Caddy and Nginx HTTPS reverse proxy
   templates.
-- **v0.4.0 (merged on `main`, pending release):** collapsible desktop sidebar
+- **v0.4.0 (released):** collapsible desktop sidebar
   (#32), Account Center with avatar upload and `session_version` invalidation
   (#34), cross-cluster Backup Catalog and `/tasks` split with async live status
   (#35, #38), `TRUSTED_PROXIES` rate-limit hardening (#36), fail-closed manual

@@ -66,7 +66,7 @@ exec 3>"$target"
 created_target=1
 printf '%s\n' \
   '# Image tag used by docker-compose.quickstart.yml' \
-  'OPS_DRAS_IMAGE_TAG=0.3.0' \
+  'OPS_DRAS_IMAGE_TAG=0.4.0' \
   '' \
   '# Flask' \
   "SECRET_KEY=${secret_key}" \
@@ -101,6 +101,9 @@ printf '%s\n' \
   '' \
   '# Optional: host path to a PEM CA bundle for docker-compose.ca.yml' \
   '# OPENSTACK_CA_BUNDLE_HOST_PATH=/absolute/path/to/openstack-ca-bundle.crt' \
+  '' \
+  '# Behind a reverse proxy, set the exact proxy peer IP(s). See docs/deployment.md.' \
+  '# TRUSTED_PROXIES=' \
   >&3
 exec 3>&-
 chmod 600 "$target"
