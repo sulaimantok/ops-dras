@@ -1,9 +1,14 @@
-"""Record the origin and actor of Cinder deletion intents."""
+"""Record the origin and actor of Cinder deletion intents.
+
+Completed manual intents lose origin and actor attribution if downgraded to
+20270102_4b_user_account_center. Downgrading while any manual intent is still
+pending is refused.
+"""
 from alembic import op
 import sqlalchemy as sa
 
 revision = "20270102_5b_delete_intent"
-down_revision = "20270101_08"
+down_revision = "20270102_4b_user_account_center"
 branch_labels = None
 depends_on = None
 
@@ -16,6 +21,15 @@ def upgrade():
 
 
 def downgrade():
+    bind = op.get_bind()
+    pending_manual = bind.execute(sa.text(
+        "SELECT 1 FROM retention_deletions WHERE origin = 'manual' AND deleted_at IS NULL LIMIT 1"
+    )).first()
+    if pending_manual is not None:
+        raise RuntimeError(
+            "Cannot downgrade 20270102_5b_delete_intent while pending manual deletion intents exist. "
+            "Reconcile or clear pending manual intents first."
+        )
     with op.batch_alter_table("retention_deletions") as batch:
         batch.drop_constraint("ck_deletion_origin", type_="check")
         batch.drop_column("actor")

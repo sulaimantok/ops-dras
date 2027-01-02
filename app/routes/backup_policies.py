@@ -11,6 +11,7 @@ from app import db
 from app.db.schema import audit_logs, backup_schedules, clusters, notification_channels, notification_deliveries
 from app.db.schema import retention_policies
 from app.security.auth import get_current_user, login_required, roles_required
+from app.services.backup_safety import lock_cluster_operations, pending_manual_deletion_for_volume
 from app.services.backup_scheduler import cron_expression, next_run, utcnow
 from app.services.failure_notifications import validate_channel
 
@@ -103,6 +104,19 @@ def index():
     )
 
 
+def _save_schedule_locked(action, values):
+    try:
+        with db.db_cursor() as conn:
+            lock_cluster_operations(conn, values["cluster_id"])
+            identifier = conn.scalar(backup_schedules.insert().values(**values).returning(backup_schedules.c.id))
+            _audit(conn, action, backup_schedules, identifier)
+    except IntegrityError:
+        flash("Could not save. Check for a duplicate name or a missing cluster or policy.", "error")
+    else:
+        flash("Changes saved", "success")
+    return redirect(url_for(".index"))
+
+
 @bp.post("/schedules")
 @roles_required("admin", "operator")
 @_postgres_required
@@ -127,7 +141,7 @@ def create_schedule():
     except ValueError as exc:
         flash(str(exc), "error")
         return redirect(url_for(".index"))
-    return _save(backup_schedules, "schedule.created", values)
+    return _save_schedule_locked("schedule.created", values)
 
 
 @bp.post("/schedules/<int:identifier>/state")
@@ -139,13 +153,24 @@ def schedule_state(identifier):
         abort(400, "Choose a schedule state")
     enabled = state == "1"
     with db.db_cursor() as conn:
+        target = conn.execute(select(backup_schedules.c.cluster_id).where(
+            backup_schedules.c.id == identifier,
+        )).first()
+        if target is None:
+            abort(404)
+        # Take the cluster advisory lock before the schedule row lock to match retention.
+        lock_cluster_operations(conn, target.cluster_id)
         schedule = conn.execute(select(backup_schedules).where(
             backup_schedules.c.id == identifier,
         ).with_for_update()).mappings().first()
         if schedule is None:
             abort(404)
+        if schedule["cluster_id"] != target.cluster_id:
+            abort(409, "Schedule cluster changed during update. Try again.")
         if enabled and schedule["cluster_id"] is None:
             flash("The source cluster is no longer available", "error")
+        elif enabled and pending_manual_deletion_for_volume(conn, schedule["cluster_id"], schedule["volume_id"]):
+            flash("Wait for pending manual backup deletion on this volume to finish before enabling the schedule", "error")
         elif schedule["enabled"] != enabled:
             values = {"enabled": enabled}
             if enabled:
@@ -165,7 +190,38 @@ def schedule_retention(identifier):
     except ValueError as exc:
         flash(str(exc), "error")
         return redirect(url_for(".index"))
-    return _save(backup_schedules, "schedule.retention_changed", {"retention_policy_id": policy_id}, identifier)
+    try:
+        with db.db_cursor() as conn:
+            target = conn.execute(select(backup_schedules.c.cluster_id).where(
+                backup_schedules.c.id == identifier,
+            )).first()
+            if target is None:
+                abort(404)
+            lock_cluster_operations(conn, target.cluster_id)
+            schedule = conn.execute(select(backup_schedules).where(
+                backup_schedules.c.id == identifier,
+            ).with_for_update()).mappings().first()
+            if schedule is None:
+                abort(404)
+            if schedule["cluster_id"] != target.cluster_id:
+                abort(409, "Schedule cluster changed during update. Try again.")
+            if policy_id is not None and schedule["cluster_id"] is not None and pending_manual_deletion_for_volume(
+                conn, schedule["cluster_id"], schedule["volume_id"],
+            ):
+                flash(
+                    "Wait for pending manual backup deletion on this volume to finish before attaching a policy",
+                    "error",
+                )
+                return redirect(url_for(".index"))
+            conn.execute(backup_schedules.update().where(backup_schedules.c.id == identifier).values(
+                retention_policy_id=policy_id,
+            ))
+            _audit(conn, "schedule.retention_changed", backup_schedules, identifier)
+    except IntegrityError:
+        flash("Could not save. Check for a duplicate name or a missing cluster or policy.", "error")
+    else:
+        flash("Changes saved", "success")
+    return redirect(url_for(".index"))
 
 
 @bp.post("/retention")

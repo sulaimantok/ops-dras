@@ -9,7 +9,7 @@ from sqlalchemy import exists, func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app import db
-from app.db.schema import backup_schedules, tasks
+from app.db.schema import backup_schedules, retention_deletions, tasks
 from app.services.backup_safety import (
     CLUSTER_OPERATIONS_LOCK as CLUSTER_OPERATIONS_LOCK,
     lock_cluster_operations,
@@ -73,12 +73,18 @@ def enqueue_due(*, now=None):
             other_active.c.status.in_(("queued", "running")),
             other_active.c.schedule_id.is_distinct_from(backup_schedules.c.id),
         ))
+        blocked_by_deletion = exists(select(retention_deletions.c.task_id).where(
+            retention_deletions.c.cluster_id == backup_schedules.c.cluster_id,
+            retention_deletions.c.origin == "manual",
+            retention_deletions.c.deleted_at.is_(None),
+        ))
         schedules = conn.execute(
             select(backup_schedules).where(
                 backup_schedules.c.enabled.is_(True),
                 backup_schedules.c.cluster_id.is_not(None),
                 backup_schedules.c.next_run_at <= now,
                 ~blocked_by_other,
+                ~blocked_by_deletion,
             ).order_by(backup_schedules.c.next_run_at, backup_schedules.c.id)
             .limit(50).with_for_update(skip_locked=True)
         ).mappings().all()

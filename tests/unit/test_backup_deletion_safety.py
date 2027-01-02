@@ -134,22 +134,69 @@ def test_delete_backup_rejects_invalid_uuid_before_network(request):
     request.assert_not_called()
 
 
-def test_remote_absent_requires_404_and_valid_inventory():
+@pytest.mark.parametrize("payload,expected_code", [
+    ({}, "invalid_inventory"),
+    ({"backups": "bad"}, "invalid_inventory"),
+    ({"backups": [], "backups_links": [{"rel": "next", "href": "https://cinder.example/next"}]}, "incomplete_inventory"),
+    ({"backups": [], "backups_links": "bad"}, "incomplete_inventory"),
+    ({"backups": [], "count": 1}, "incomplete_inventory"),
+    ({"backups": [{"id": "b1", "volume_id": "other-vol"}]}, "invalid_inventory"),
+    ({"backups": [{"id": None, "volume_id": "vol-1"}]}, "invalid_inventory"),
+])
+@patch("app.services.openstack.requests.request")
+def test_list_backups_strict_rejects_incomplete_or_malformed_payloads(request, payload, expected_code):
+    response = Mock(status_code=200, url="https://cinder.example/v3/project-id/backups/detail")
+    response.json.return_value = payload
+    request.return_value = response
+
+    client = _authenticated_client()
+    with pytest.raises(OpenStackError) as error:
+        client.list_backups_strict("vol-1")
+    assert error.value.code == expected_code
+
+
+@patch("app.services.openstack.requests.request")
+def test_list_backups_strict_accepts_complete_array_and_previous_link(request):
+    backup_id = str(uuid4())
+    response = Mock(status_code=200, url="https://cinder.example/v3/project-id/backups/detail")
+    response.json.return_value = {
+        "backups": [{"id": backup_id, "volume_id": "vol-1", "status": "available"}],
+        "backups_links": [{"rel": "previous", "href": "https://cinder.example/prev"}],
+        "count": 1,
+    }
+    request.return_value = response
+
+    client = _authenticated_client()
+    assert client.list_backups_strict("vol-1") == [{"id": backup_id, "volume_id": "vol-1", "status": "available"}]
+    assert client.get_scope() == ("https://cinder.example/v3/project-id", "project-id")
+
+
+def test_remote_absent_requires_404_strict_inventory_and_matching_scope():
     backup_id = str(uuid4())
     other_id = str(uuid4())
     volume_id = str(uuid4())
+    scope = ("https://cinder.example/v3/proj-a", "proj-a")
 
     client = Mock()
+    client.get_scope.return_value = scope
     client.get_backup.return_value = {"id": backup_id, "volume_id": volume_id, "status": "deleting"}
-    assert backup_deletion._remote_absent(client, volume_id, backup_id) is False
-    client.list_backups.assert_not_called()
+    assert backup_deletion._remote_absent(client, volume_id, backup_id, expected_scope=scope) is False
+    client.list_backups_strict.assert_not_called()
 
     client = Mock()
+    client.get_scope.return_value = scope
     client.get_backup.side_effect = OpenStackError("down", code="cinder_network")
-    assert backup_deletion._remote_absent(client, volume_id, backup_id) is False
-    client.list_backups.assert_not_called()
+    assert backup_deletion._remote_absent(client, volume_id, backup_id, expected_scope=scope) is False
+    client.list_backups_strict.assert_not_called()
 
     client = Mock()
+    client.get_scope.return_value = ("https://cinder.example/v3/proj-b", "proj-b")
+    client.get_backup.side_effect = OpenStackError("missing", code="cinder_http", http_status=404)
+    assert backup_deletion._remote_absent(client, volume_id, backup_id, expected_scope=scope) is False
+    client.list_backups_strict.assert_not_called()
+
+    client = Mock()
+    client.get_scope.return_value = scope
     client.get_backup.side_effect = OpenStackError("missing", code="cinder_http", http_status=404)
     for bad_inventory in (
         [{"id": backup_id.upper(), "volume_id": volume_id}],
@@ -158,12 +205,12 @@ def test_remote_absent_requires_404_and_valid_inventory():
         [{"id": 123, "volume_id": volume_id}],
         {"backups": []},
     ):
-        client.list_backups.return_value = bad_inventory
-        assert backup_deletion._remote_absent(client, volume_id, backup_id) is False
+        client.list_backups_strict.return_value = bad_inventory
+        assert backup_deletion._remote_absent(client, volume_id, backup_id, expected_scope=scope) is False
 
-    client.list_backups.side_effect = OpenStackError("timeout", code="timeout")
-    assert backup_deletion._remote_absent(client, volume_id, backup_id) is False
+    client.list_backups_strict.side_effect = OpenStackError("incomplete", code="incomplete_inventory")
+    assert backup_deletion._remote_absent(client, volume_id, backup_id, expected_scope=scope) is False
 
-    client.list_backups.side_effect = None
-    client.list_backups.return_value = [{"id": other_id, "volume_id": volume_id}]
-    assert backup_deletion._remote_absent(client, volume_id, backup_id) is True
+    client.list_backups_strict.side_effect = None
+    client.list_backups_strict.return_value = [{"id": other_id, "volume_id": volume_id}]
+    assert backup_deletion._remote_absent(client, volume_id, backup_id, expected_scope=scope) is True

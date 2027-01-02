@@ -1,21 +1,27 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 import secrets
-from threading import Barrier, Event
+from threading import Event
+import time
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config as AlembicConfig
 import pytest
-from sqlalchemy import inspect, select, update
+from sqlalchemy import create_engine, inspect, select, text, update
+from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.exceptions import Conflict
 
 from app import db
-from app.db.schema import audit_logs, backup_schedules, retention_deletions, retention_policies, tasks, users
-from app.services.backup_deletion import delete_backup as service_delete_backup
+from app.db.schema import audit_logs, backup_schedules, clusters, retention_deletions, retention_policies, tasks, users
+from app.services.backup_deletion import (
+    MANUAL_DELETE_SETTLE,
+    clear_pending_manual_delete,
+    delete_backup as service_delete_backup,
+)
 from app.services.backup_retention import inspect_cluster
-from app.services.backup_safety import lock_cluster_operations
+from app.services.backup_scheduler import enqueue_due
 from app.services.openstack import OpenStackError
 from tests.conftest import csrf_token
 
@@ -44,7 +50,7 @@ def _cluster(name="cluster-a"):
         username="user",
         password=secrets.token_urlsafe(12),
         project_name="project",
-        project_id="",
+        project_id="proj-a",
         user_domain="Default",
         project_domain="Default",
         region="RegionOne",
@@ -90,13 +96,31 @@ def _audits(action_prefix="backup.delete."):
         ).mappings().all()
 
 
+def _wait_for_lock_waiter(engine, *, timeout=10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with engine.connect() as conn:
+            found = conn.scalar(text(
+                "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' LIMIT 1"
+            ))
+            if found:
+                return True
+        time.sleep(0.05)
+    return False
+
+
 class FakeManualCinder:
-    def __init__(self, backups, *, delete_mode="immediate", delete_error=None):
+    def __init__(self, backups, *, delete_mode="immediate", delete_error=None, scope=("https://cinder.example/v3/proj-a", "proj-a")):
         self.backups = {key: dict(value) for key, value in backups.items()}
         self.delete_mode = delete_mode
         self.delete_error = delete_error
+        self.scope = scope
         self.deletes = []
         self._deadline = None
+        self.strict_error = None
+
+    def get_scope(self):
+        return self.scope
 
     def get_backup(self, backup_id):
         if backup_id not in self.backups:
@@ -108,6 +132,11 @@ class FakeManualCinder:
         if volume_id:
             items = [item for item in items if item.get("volume_id") == volume_id]
         return [dict(item) for item in items]
+
+    def list_backups_strict(self, volume_id):
+        if self.strict_error is not None:
+            raise self.strict_error
+        return self.list_backups(volume_id)
 
     def delete_backup(self, backup_id):
         self.deletes.append(backup_id)
@@ -130,7 +159,12 @@ def _make_backup(backup_id, *, volume_id=VOLUME, status="available", has_depende
     }
 
 
-def test_sqlite_endpoint_fails_closed_with_503_and_validates_csrf_and_access(app):
+def _call_delete(app, cluster_id, backup_id, actor_id, client):
+    with app.app_context():
+        return service_delete_backup(cluster_id, backup_id, backup_id, actor_id=actor_id, client=client)
+
+
+def test_sqlite_endpoint_fails_closed_with_503_and_validates_auth_csrf_and_audit(app):
     viewer_password = secrets.token_urlsafe(16)
     operator_password = secrets.token_urlsafe(16)
     admin2_password = secrets.token_urlsafe(16)
@@ -146,7 +180,9 @@ def test_sqlite_endpoint_fails_closed_with_503_and_validates_csrf_and_access(app
 
     url = f"/backups/{cluster_id}/{backup_id}/delete"
 
+    # Expired or unauthenticated session returns JSON 401 before CSRF validation
     anon = app.test_client()
+    assert anon.post(url, json={"confirm_backup_id": backup_id}).status_code == 401
     with anon.session_transaction() as sess:
         anon_csrf = sess.setdefault("csrf_token", secrets.token_urlsafe(16))
     resp = anon.post(url, json={"confirm_backup_id": backup_id}, headers={"X-CSRF-Token": anon_csrf})
@@ -178,7 +214,7 @@ def test_sqlite_endpoint_fails_closed_with_503_and_validates_csrf_and_access(app
     admin = app.test_client()
     admin_csrf = _login(admin, "admin", "test-password")
 
-    # CSRF edge cases
+    # CSRF edge cases return JSON 400 and emit blocked audit entries
     assert admin.post(url, json={"confirm_backup_id": backup_id}).status_code == 400
     assert admin.post(
         url,
@@ -196,7 +232,15 @@ def test_sqlite_endpoint_fails_closed_with_503_and_validates_csrf_and_access(app
         headers=[("X-CSRF-Token", admin_csrf), ("X-CSRF-Token", admin_csrf)],
     ).status_code == 400
 
-    # Input validation
+    # Malformed UUID path and malformed JSON return JSON 400 and audit safely
+    bad_path = admin.post(
+        f"/backups/{cluster_id}/not-a-uuid/delete",
+        json={"confirm_backup_id": "not-a-uuid"},
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert bad_path.status_code == 400
+    assert bad_path.get_json() == {"status": "blocked", "reason": "invalid_backup_id"}
+
     assert admin.post(
         url,
         data="{invalid-json",
@@ -225,31 +269,60 @@ def test_sqlite_endpoint_fails_closed_with_503_and_validates_csrf_and_access(app
     openstack_cls.assert_not_called()
 
     with app.app_context():
+        reasons = [row["details"] for row in _audits("backup.delete.blocked")]
+        assert "admin_required" in reasons
+        assert "invalid_csrf" in reasons
+        assert "invalid_backup_id" in reasons
+        assert "invalid_json" in reasons
+        assert all("not-a-uuid" not in (row["resource_id"] or "") for row in _audits("backup.delete.blocked"))
         with db.db_cursor() as conn:
             assert conn.execute(select(retention_deletions)).first() is None
 
 
-def test_migration_upgrade_downgrade_round_trip(tmp_path, monkeypatch):
+def test_migration_downgrade_refused_with_pending_manual_intent(tmp_path, monkeypatch):
     url = f"sqlite:///{tmp_path / 'mig.sqlite3'}"
     monkeypatch.setenv("DATABASE_URL", url)
     alembic = AlembicConfig("alembic.ini")
     command.upgrade(alembic, "20270101_08")
 
-    from sqlalchemy import create_engine
     engine = create_engine(url)
     try:
         cols_before = {col["name"] for col in inspect(engine).get_columns("retention_deletions")}
         assert "origin" not in cols_before
         assert "actor" not in cols_before
 
+        command.upgrade(alembic, "20270102_4b_user_account_center")
+        assert "session_version" in {col["name"] for col in inspect(engine).get_columns("users")}
+
         command.upgrade(alembic, "20270102_5b_delete_intent")
         cols_after = {col["name"] for col in inspect(engine).get_columns("retention_deletions")}
         assert {"origin", "actor"}.issubset(cols_after)
 
-        command.downgrade(alembic, "20270101_08")
+        with engine.begin() as conn:
+            cluster_id = conn.execute(clusters.insert().values(name="c1")).inserted_primary_key[0]
+            task_id = conn.execute(tasks.insert().values(
+                task_type="backup", source_cluster_id=cluster_id, volume_id=VOLUME,
+                source_backup_id=str(uuid4()), status="succeeded", stage="succeeded",
+            )).inserted_primary_key[0]
+            backup_id = str(uuid4())
+            conn.execute(retention_deletions.insert().values(
+                cluster_id=cluster_id, backup_id=backup_id, task_id=task_id,
+                origin="manual", actor="admin", requested_at=NOW, attempted_at=NOW, deleted_at=None,
+            ))
+
+        with pytest.raises(RuntimeError, match="pending manual deletion intents"):
+            command.downgrade(alembic, "20270102_4b_user_account_center")
+
+        with engine.begin() as conn:
+            conn.execute(retention_deletions.update().where(
+                retention_deletions.c.backup_id == backup_id,
+            ).values(deleted_at=NOW))
+
+        command.downgrade(alembic, "20270102_4b_user_account_center")
         cols_down = {col["name"] for col in inspect(engine).get_columns("retention_deletions")}
         assert "origin" not in cols_down
         assert "actor" not in cols_down
+        assert "session_version" in {col["name"] for col in inspect(engine).get_columns("users")}
     finally:
         engine.dispose()
 
@@ -291,7 +364,6 @@ def test_pg_manual_delete_endpoint_verified_gone_and_idempotent_retry(pg_app):
             assert marker["deleted_at"] is not None
         assert [row["action"] for row in _audits()] == ["backup.delete.requested", "backup.delete.succeeded"]
 
-    # Retry is idempotent and does not resend DELETE
     with patch("app.services.backup_deletion.OpenStackClient", return_value=cinder):
         retry = admin.post(
             f"/backups/{cluster_id}/{backup_id}/delete",
@@ -302,45 +374,92 @@ def test_pg_manual_delete_endpoint_verified_gone_and_idempotent_retry(pg_app):
     assert cinder.deletes == [backup_id]
 
 
-def test_pg_async_delete_and_uncertain_outcomes_remain_unverified_until_reconciled(pg_app):
+def test_pg_stale_sibling_and_incomplete_inventory_fail_closed(pg_app):
+    backup_id = str(uuid4())
+    stale_sibling_id = str(uuid4())
+    with pg_app.app_context():
+        cluster_id = _cluster()
+        _backup_task(cluster_id, backup_id, age_days=2)
+        _backup_task(cluster_id, stale_sibling_id, age_days=1)
+        admin_id = db.get_user_by_username("admin")["id"]
+
+        # Only target remains in Cinder while DB still lists stale_sibling_id as succeeded
+        cinder = FakeManualCinder({backup_id: _make_backup(backup_id)})
+        res = service_delete_backup(cluster_id, backup_id, backup_id, actor_id=admin_id, client=cinder)
+        assert (res.status, res.reason, res.http_status) == ("blocked", "last_copy", 409)
+        assert cinder.deletes == []
+
+        # Non-available sibling also cannot prove recoverability
+        cinder.backups[stale_sibling_id] = _make_backup(stale_sibling_id, status="error")
+        res = service_delete_backup(cluster_id, backup_id, backup_id, actor_id=admin_id, client=cinder)
+        assert (res.status, res.reason, res.http_status) == ("blocked", "last_copy", 409)
+        assert cinder.deletes == []
+
+        # Incomplete/paginated inventory during preflight blocks deletion
+        cinder.backups[stale_sibling_id] = _make_backup(stale_sibling_id)
+        cinder.strict_error = OpenStackError("incomplete", code="incomplete_inventory")
+        res = service_delete_backup(cluster_id, backup_id, backup_id, actor_id=admin_id, client=cinder)
+        assert (res.status, res.reason, res.http_status) == ("blocked", "live_status_unknown", 409)
+        assert cinder.deletes == []
+
+
+def test_pg_async_delete_ambiguous_503_and_aborted_intent_audit(pg_app):
     backup_id = str(uuid4())
     sibling_id = str(uuid4())
     with pg_app.app_context():
         cluster_id = _cluster()
-        _backup_task(cluster_id, backup_id, age_days=2)
+        task_id = _backup_task(cluster_id, backup_id, age_days=2)
         _backup_task(cluster_id, sibling_id, age_days=1)
         admin_id = db.get_user_by_username("admin")["id"]
 
-        cinder = FakeManualCinder(
-            {backup_id: _make_backup(backup_id), sibling_id: _make_backup(sibling_id)},
-            delete_mode="async",
-        )
-        result = service_delete_backup(cluster_id, backup_id, backup_id, actor_id=admin_id, client=cinder)
-        assert (result.status, result.reason, result.http_status) == ("unverified", "result_unknown", 202)
-        assert cinder.deletes == [backup_id]
+        # Ambiguous 503 on DELETE returns 202 even if target vanishes immediately afterward
+        class VanishOn503Cinder(FakeManualCinder):
+            def delete_backup(self, target_id):
+                self.deletes.append(target_id)
+                self.backups.pop(target_id, None)
+                raise OpenStackError("unavailable", code="cinder_http", http_status=503)
 
+        vanish = VanishOn503Cinder({
+            backup_id: _make_backup(backup_id),
+            sibling_id: _make_backup(sibling_id),
+        })
+        res = service_delete_backup(cluster_id, backup_id, backup_id, actor_id=admin_id, client=vanish)
+        assert (res.status, res.reason, res.http_status) == ("unverified", "result_unknown", 202)
+        assert vanish.deletes == [backup_id]
         with db.db_cursor() as conn:
-            marker = conn.execute(select(retention_deletions)).mappings().one()
-            assert marker["origin"] == "manual"
-            assert marker["deleted_at"] is None
+            assert conn.scalar(select(retention_deletions.c.deleted_at)) is None
 
-        # Retry while still deleting never resends DELETE
-        retry = service_delete_backup(cluster_id, backup_id, backup_id, actor_id=admin_id, client=cinder)
-        assert (retry.status, retry.reason, retry.http_status) == ("unverified", "result_unknown", 202)
-        assert cinder.deletes == [backup_id]
+        # Follow-up retry reconciles absence without resending DELETE
+        reconciled = service_delete_backup(cluster_id, backup_id, backup_id, actor_id=admin_id, client=vanish)
+        assert (reconciled.status, reconciled.reason, reconciled.http_status) == ("deleted", "verified_absent", 200)
+        assert vanish.deletes == [backup_id]
 
-        # Once Cinder finishes deleting, retention reconciliation marks it deleted without resending DELETE
-        del cinder.backups[backup_id]
-        assert inspect_cluster(cluster_id, now=NOW, apply=False, client=cinder) == 0
+        # Simulate process abort after requested intent commit (no prior unverified audit row)
         with db.db_cursor() as conn:
-            marker = conn.execute(select(retention_deletions)).mappings().one()
-            assert marker["deleted_at"] is not None
-        assert cinder.deletes == [backup_id]
-        assert [row["action"] for row in _audits()] == [
-            "backup.delete.requested",
-            "backup.delete.unverified",
-            "backup.delete.succeeded",
-        ]
+            conn.execute(retention_deletions.delete())
+            conn.execute(audit_logs.delete())
+            conn.execute(retention_deletions.insert().values(
+                cluster_id=cluster_id, backup_id=backup_id, task_id=task_id,
+                origin="manual", actor="admin", requested_at=NOW, attempted_at=NOW, deleted_at=None,
+            ))
+        still_present = FakeManualCinder({
+            backup_id: _make_backup(backup_id, status="deleting"),
+            sibling_id: _make_backup(sibling_id),
+        })
+        first_check = service_delete_backup(cluster_id, backup_id, backup_id, actor_id=admin_id, client=still_present)
+        second_check = service_delete_backup(cluster_id, backup_id, backup_id, actor_id=admin_id, client=still_present)
+        assert first_check.http_status == 202
+        assert second_check.http_status == 202
+        assert still_present.deletes == []
+        # First check records unverified idempotently once
+        assert [row["action"] for row in _audits("backup.delete.unverified")] == ["backup.delete.unverified"]
+
+        # Retention reconciliation marks deleted once Cinder removes the backup
+        del still_present.backups[backup_id]
+        assert inspect_cluster(cluster_id, now=NOW, apply=False, client=still_present) == 0
+        with db.db_cursor() as conn:
+            assert conn.scalar(select(retention_deletions.c.deleted_at)) is not None
+        assert still_present.deletes == []
 
 
 @pytest.mark.parametrize("error", [
@@ -396,7 +515,7 @@ def test_pg_definitive_rejections_clear_intent_and_audit_rejected(pg_app, http_s
         assert audits[1]["details"] == f"http_{http_status}"
 
 
-def test_pg_404_delete_requires_inventory_confirmation(pg_app):
+def test_pg_404_delete_requires_strict_inventory_confirmation(pg_app):
     backup_id = str(uuid4())
     sibling_id = str(uuid4())
     with pg_app.app_context():
@@ -409,15 +528,27 @@ def test_pg_404_delete_requires_inventory_confirmation(pg_app):
             {backup_id: _make_backup(backup_id), sibling_id: _make_backup(sibling_id)},
             delete_error=OpenStackError("not found", code="cinder_http", http_status=404),
         )
+        cinder.strict_error = OpenStackError("incomplete", code="incomplete_inventory")
+        # Pass preflight with valid inventory first by clearing strict_error only after preflight
+        calls = {"count": 0}
+        orig_strict = cinder.list_backups_strict
+
+        def strict_after_first(volume_id):
+            calls["count"] += 1
+            if calls["count"] > 1:
+                raise OpenStackError("incomplete", code="incomplete_inventory")
+            return [cinder.backups[backup_id], cinder.backups[sibling_id]]
+
+        cinder.list_backups_strict = strict_after_first
         cinder.get_backup = Mock(side_effect=[
             _make_backup(backup_id),
             OpenStackError("not found", code="cinder_http", http_status=404),
         ])
-        cinder.list_backups = Mock(side_effect=OpenStackError("down", code="cinder_network"))
         result = service_delete_backup(cluster_id, backup_id, backup_id, actor_id=admin_id, client=cinder)
         assert (result.status, result.reason, result.http_status) == ("unverified", "result_unknown", 202)
         with db.db_cursor() as conn:
             assert conn.scalar(select(retention_deletions.c.deleted_at)) is None
+        cinder.list_backups_strict = orig_strict
 
 
 def test_pg_guards_block_cross_cluster_protected_last_copy_restore_and_dependents(pg_app):
@@ -433,26 +564,21 @@ def test_pg_guards_block_cross_cluster_protected_last_copy_restore_and_dependent
             sibling_id: _make_backup(sibling_id),
         })
 
-        # Cross-cluster scoping: backup not recorded in cluster_b
         _backup_task(cluster_a, backup_id, age_days=2)
         res = service_delete_backup(cluster_b, backup_id, backup_id, actor_id=admin_id, client=cinder)
         assert (res.reason, res.http_status) == ("backup_not_recorded", 409)
 
-        # Last copy for (cluster_a, VOLUME)
         res = service_delete_backup(cluster_a, backup_id, backup_id, actor_id=admin_id, client=cinder)
         assert (res.reason, res.http_status) == ("last_copy", 409)
 
-        # Add sibling copy on same cluster/volume
         sibling_task = _backup_task(cluster_a, sibling_id, age_days=1)
 
-        # Active/unverified restore targeting the backup blocks deletion even when destination is cluster_b
         restore_id = _restore_task(cluster_a, backup_id, dest_cluster_id=cluster_b, status="failed", stage="unverified")
         res = service_delete_backup(cluster_a, backup_id, backup_id, actor_id=admin_id, client=cinder)
         assert (res.reason, res.http_status) == ("restore_in_progress", 409)
         with db.db_cursor() as conn:
             conn.execute(update(tasks).where(tasks.c.id == restore_id).values(status="succeeded", stage="succeeded"))
 
-        # Active schedule or retention policy protects every copy of that volume, including manual copies
         with db.db_cursor() as conn:
             policy_id = conn.scalar(retention_policies.insert().values(
                 name="pol", max_copies=2,
@@ -477,7 +603,7 @@ def test_pg_guards_block_cross_cluster_protected_last_copy_restore_and_dependent
                 enabled=False, retention_policy_id=None,
             ))
 
-        # Pending child deletion (deleted_at IS NULL) must STILL block deleting its parent
+        # Pending child deletion marker blocks the cluster before the dependent check
         child_task = _backup_task(cluster_a, child_id, parent_backup_id=backup_id, age_days=0)
         with db.db_cursor() as conn:
             conn.execute(retention_deletions.insert().values(
@@ -487,30 +613,28 @@ def test_pg_guards_block_cross_cluster_protected_last_copy_restore_and_dependent
         res = service_delete_backup(cluster_a, backup_id, backup_id, actor_id=admin_id, client=cinder)
         assert (res.reason, res.http_status) == ("deletion_pending", 409)
 
-        # Even if child marker has deleted_at set on another backup, wait — test direct dependent_backup guard:
+        # Removing the child marker exercises the direct DB dependent_backup guard
         with db.db_cursor() as conn:
             conn.execute(retention_deletions.delete().where(retention_deletions.c.backup_id == child_id))
         res = service_delete_backup(cluster_a, backup_id, backup_id, actor_id=admin_id, client=cinder)
         assert (res.reason, res.http_status) == ("dependent_backup", 409)
 
-        # Mark child deleted_at -> DB dependent check passes; live has_dependent_backups must still be False
+        # Inserting a confirmed deleted_at marker clears the DB dependency check so live flags run
         with db.db_cursor() as conn:
             conn.execute(retention_deletions.insert().values(
                 cluster_id=cluster_a, backup_id=child_id, task_id=child_task, origin="manual", actor="admin",
                 requested_at=NOW, attempted_at=NOW, deleted_at=NOW,
             ))
-        # Live malformed/missing dependency flag still blocks
         cinder.backups[backup_id].pop("has_dependent_backups")
         res = service_delete_backup(cluster_a, backup_id, backup_id, actor_id=admin_id, client=cinder)
         assert (res.reason, res.http_status) == ("live_backup_not_safe", 409)
 
-        # Wrong ID returned by Cinder blocks
         cinder.backups[backup_id] = _make_backup(backup_id)
         cinder.backups[backup_id]["id"] = sibling_id
         res = service_delete_backup(cluster_a, backup_id, backup_id, actor_id=admin_id, client=cinder)
         assert (res.reason, res.http_status) == ("live_backup_not_safe", 409)
 
-        # Pending sibling deletion means target is treated as last copy
+        # A confirmed deleted sibling marker leaves the target as the last copy in DB
         cinder.backups[backup_id] = _make_backup(backup_id)
         with db.db_cursor() as conn:
             conn.execute(retention_deletions.insert().values(
@@ -523,107 +647,319 @@ def test_pg_guards_block_cross_cluster_protected_last_copy_restore_and_dependent
         assert cinder.deletes == []
 
 
-def test_pg_advisory_lock_serializes_delete_and_blocks_task_admission(pg_app):
+def test_pg_schedule_activation_and_policy_attach_serialize_with_manual_delete(pg_app):
     backup_id = str(uuid4())
     sibling_id = str(uuid4())
-    entered = Event()
-    released = Event()
-
-    with pg_app.app_context():
-        cluster_id = _cluster()
-        task_id = _backup_task(cluster_id, backup_id, age_days=2)
-        _backup_task(cluster_id, sibling_id, age_days=1)
-        admin_id = db.get_user_by_username("admin")["id"]
-
-    def hold_lock():
-        with pg_app.app_context():
-            with db.db_cursor() as conn:
-                assert lock_cluster_operations(conn, cluster_id, wait=False) is True
-                entered.set()
-                assert released.wait(10)
-
-    cinder = FakeManualCinder({
-        backup_id: _make_backup(backup_id),
-        sibling_id: _make_backup(sibling_id),
-    })
-
-    with ThreadPoolExecutor(2) as pool:
-        holder = pool.submit(hold_lock)
-        assert entered.wait(10)
-        try:
-            with pg_app.app_context():
-                res = service_delete_backup(cluster_id, backup_id, backup_id, actor_id=admin_id, client=cinder)
-                assert (res.status, res.reason, res.http_status) == ("blocked", "cluster_busy", 409)
-        finally:
-            released.set()
-        holder.result()
-    assert cinder.deletes == []
-
-    # Concurrent manual delete requests serialize so only one sends DELETE
-    delete_entered = Event()
-    delete_release = Event()
-
-    class BlockingCinder(FakeManualCinder):
-        def delete_backup(self, target_id):
-            delete_entered.set()
-            assert delete_release.wait(10)
-            super().delete_backup(target_id)
-
-    blocking = BlockingCinder({
-        backup_id: _make_backup(backup_id),
-        sibling_id: _make_backup(sibling_id),
-    })
-    barrier = Barrier(2)
-
-    def attempt():
-        with pg_app.app_context():
-            barrier.wait(timeout=10)
-            return service_delete_backup(cluster_id, backup_id, backup_id, actor_id=admin_id, client=blocking)
-
-    with ThreadPoolExecutor(2) as pool:
-        f1 = pool.submit(attempt)
-        f2 = pool.submit(attempt)
-        assert delete_entered.wait(10)
-        delete_release.set()
-        results = sorted((r.http_status, r.reason) for r in (f1.result(), f2.result()))
-
-    assert results == [(200, "verified_absent"), (409, "cluster_busy")]
-    assert blocking.deletes == [backup_id]
-
-    # Manual marker blocks both restore admission (even if attempted_at were NULL) and backup creation
-    with pg_app.app_context():
-        with db.db_cursor() as conn:
-            conn.execute(retention_deletions.update().where(
-                retention_deletions.c.task_id == task_id,
-            ).values(attempted_at=None, deleted_at=None))
-        with pytest.raises(Conflict, match="deleted"):
-            db.create_task(
-                task_type="restore", volume_id=VOLUME, source_backup_id=backup_id,
-                source_cluster_id=cluster_id, dest_cluster_id=cluster_id,
-                created_by="admin", status="queued", idempotency_key=f"restore:{uuid4().hex}",
-            )
-        with pytest.raises(Conflict, match="deletion is pending"):
-            db.create_task(
-                task_type="backup", volume_id=OTHER_VOLUME,
-                source_cluster_id=cluster_id, created_by="admin", status="queued",
-                idempotency_key=f"backup:{uuid4().hex}",
-            )
-        with db.db_cursor() as conn:
-            marker = conn.execute(select(retention_deletions)).mappings().one()
-            assert marker["origin"] == "manual"
-            assert marker["deleted_at"] is None
-
-
-def test_pg_role_downgrade_while_locked_blocks_manual_delete(pg_app):
-    backup_id = str(uuid4())
-    sibling_id = str(uuid4())
-    locked = Event()
-    release = Event()
+    preflight_entered = Event()
+    preflight_release = Event()
 
     with pg_app.app_context():
         cluster_id = _cluster()
         _backup_task(cluster_id, backup_id, age_days=2)
         _backup_task(cluster_id, sibling_id, age_days=1)
+        admin_id = db.get_user_by_username("admin")["id"]
+        with db.db_cursor() as conn:
+            policy_id = conn.scalar(retention_policies.insert().values(
+                name="pol", max_copies=2,
+            ).returning(retention_policies.c.id))
+            sched_id = conn.scalar(backup_schedules.insert().values(
+                name="sched", cluster_id=cluster_id, volume_id=VOLUME, volume_name="db-data",
+                cron_utc="0 * * * *", backup_mode="automatic", enabled=False, next_run_at=NOW,
+                retention_policy_id=None,
+            ).returning(backup_schedules.c.id))
+
+    class SlowPreflightCinder(FakeManualCinder):
+        def get_backup(self, target_id):
+            if not preflight_entered.is_set():
+                preflight_entered.set()
+                assert preflight_release.wait(10)
+            return super().get_backup(target_id)
+
+    cinder = SlowPreflightCinder(
+        {backup_id: _make_backup(backup_id), sibling_id: _make_backup(sibling_id)},
+        delete_mode="async",
+    )
+    engine = pg_app.extensions["ops_dras_db_engine"]
+
+    def activate_schedule():
+        client = pg_app.test_client()
+        csrf = _login(client, "admin", "test-password")
+        return client.post(
+            f"/backup-policies/schedules/{sched_id}/state",
+            data={"enabled": "1", "csrf_token": csrf},
+            follow_redirects=True,
+        )
+
+    def attach_policy():
+        client = pg_app.test_client()
+        csrf = _login(client, "admin", "test-password")
+        return client.post(
+            f"/backup-policies/schedules/{sched_id}/retention",
+            data={"policy_id": str(policy_id), "csrf_token": csrf},
+            follow_redirects=True,
+        )
+
+    with ThreadPoolExecutor(3) as pool:
+        deleter = pool.submit(_call_delete, pg_app, cluster_id, backup_id, admin_id, cinder)
+        assert preflight_entered.wait(10)
+        activator = pool.submit(activate_schedule)
+        attacher = pool.submit(attach_policy)
+        assert _wait_for_lock_waiter(engine)
+        preflight_release.set()
+        del_result = deleter.result()
+        act_resp = activator.result()
+        pol_resp = attacher.result()
+
+    assert del_result.http_status == 202
+    assert b"pending manual backup deletion" in act_resp.data
+    assert b"pending manual backup deletion" in pol_resp.data
+    with pg_app.app_context():
+        with db.db_cursor() as conn:
+            sched = conn.execute(select(backup_schedules).where(backup_schedules.c.id == sched_id)).mappings().one()
+            assert sched["enabled"] is False
+            assert sched["retention_policy_id"] is None
+
+
+def test_pg_cluster_delete_and_scope_update_blocked_while_deletion_pending(pg_app):
+    backup_id = str(uuid4())
+    sibling_id = str(uuid4())
+    with pg_app.app_context():
+        cluster_id = _cluster()
+        task_id = _backup_task(cluster_id, backup_id, age_days=2)
+        _backup_task(cluster_id, sibling_id, age_days=1)
+        with db.db_cursor() as conn:
+            conn.execute(retention_deletions.insert().values(
+                cluster_id=cluster_id, backup_id=backup_id, task_id=task_id,
+                origin="manual", actor="admin", requested_at=NOW, attempted_at=NOW, deleted_at=None,
+            ))
+
+        with pytest.raises(Conflict, match="pending"):
+            db.delete_cluster(cluster_id)
+        with pytest.raises(Conflict, match="endpoint, project, region"):
+            db.update_cluster(cluster_id, project_id="proj-b")
+        with pytest.raises(Conflict, match="endpoint, project, region"):
+            db.update_cluster(cluster_id, auth_url="https://other.example/v3")
+        with pytest.raises(Conflict, match="endpoint, project, region"):
+            db.update_cluster(cluster_id, region="RegionTwo")
+
+        # Non-scope metadata updates remain allowed so operators can rotate credentials
+        db.update_cluster(cluster_id, name="cluster-a-renamed", password=secrets.token_urlsafe(12))
+        assert db.get_cluster(cluster_id)["name"] == "cluster-a-renamed"
+
+    admin = pg_app.test_client()
+    csrf = _login(admin, "admin", "test-password")
+    del_resp = admin.post(f"/clusters/{cluster_id}/delete", data={"csrf_token": csrf}, follow_redirects=True)
+    assert b"pending reconciliation" in del_resp.data
+    with pg_app.app_context():
+        assert db.get_cluster(cluster_id) is not None
+        with db.db_cursor() as conn:
+            assert conn.scalar(select(retention_deletions.c.backup_id)) == backup_id
+
+
+def test_pg_session_drop_before_intent_commit_sends_no_delete(pg_app):
+    backup_id = str(uuid4())
+    sibling_id = str(uuid4())
+    with pg_app.app_context():
+        cluster_id = _cluster()
+        _backup_task(cluster_id, backup_id, age_days=2)
+        _backup_task(cluster_id, sibling_id, age_days=1)
+        admin_id = db.get_user_by_username("admin")["id"]
+
+    engine = pg_app.extensions["ops_dras_db_engine"]
+
+    class KillSessionCinder(FakeManualCinder):
+        def list_backups_strict(self, volume_id):
+            with engine.begin() as killer:
+                killer.execute(text(
+                    "SELECT pg_terminate_backend(l.pid) "
+                    "FROM pg_locks l "
+                    "WHERE l.locktype = 'advisory' "
+                    "AND l.classid = :lock_key "
+                    "AND l.objid = :cluster_id "
+                    "AND l.pid <> pg_backend_pid()"
+                ), {"lock_key": 0x4F445250, "cluster_id": cluster_id})
+            return super().list_backups_strict(volume_id)
+
+    cinder = KillSessionCinder({
+        backup_id: _make_backup(backup_id),
+        sibling_id: _make_backup(sibling_id),
+    })
+
+    with pg_app.app_context():
+        with pytest.raises(SQLAlchemyError):
+            service_delete_backup(cluster_id, backup_id, backup_id, actor_id=admin_id, client=cinder)
+        assert cinder.deletes == []
+        with db.db_cursor() as conn:
+            assert conn.execute(select(retention_deletions)).first() is None
+        # Restore admission succeeds because no intent was committed
+        restore_id, created = db.create_task(
+            task_type="restore", volume_id=VOLUME, source_backup_id=backup_id,
+            source_cluster_id=cluster_id, dest_cluster_id=cluster_id,
+            created_by="admin", status="queued", idempotency_key=f"restore:{uuid4().hex}",
+        )
+        assert created is True
+        assert restore_id is not None
+
+
+def test_pg_scheduler_limit_50_not_starved_and_operator_clear_recovery(pg_app):
+    backup_id = str(uuid4())
+    sibling_id = str(uuid4())
+    with pg_app.app_context():
+        blocked_cluster = _cluster("blocked-cluster")
+        healthy_cluster = _cluster("healthy-cluster")
+        task_id = _backup_task(blocked_cluster, backup_id, age_days=2)
+        _backup_task(blocked_cluster, sibling_id, age_days=1)
+        admin_id = db.get_user_by_username("admin")["id"]
+
+        with db.db_cursor() as conn:
+            conn.execute(retention_deletions.insert().values(
+                cluster_id=blocked_cluster, backup_id=backup_id, task_id=task_id,
+                origin="manual", actor="admin",
+                requested_at=NOW, attempted_at=NOW, deleted_at=None,
+            ))
+            for idx in range(55):
+                conn.execute(backup_schedules.insert().values(
+                    name=f"blocked-{idx}", cluster_id=blocked_cluster, volume_id=VOLUME, volume_name="vol",
+                    cron_utc="0 * * * *", backup_mode="automatic", enabled=True,
+                    next_run_at=NOW - timedelta(hours=2),
+                ))
+            conn.execute(backup_schedules.insert().values(
+                name="healthy-1", cluster_id=healthy_cluster, volume_id=OTHER_VOLUME, volume_name="vol-ok",
+                cron_utc="0 * * * *", backup_mode="automatic", enabled=True,
+                next_run_at=NOW - timedelta(minutes=10),
+            ))
+
+        assert enqueue_due(now=NOW) == 1
+        with db.db_cursor() as conn:
+            queued = conn.execute(select(tasks).where(tasks.c.status == "queued")).mappings().all()
+            assert [row["source_cluster_id"] for row in queued] == [healthy_cluster]
+
+        # Clear recovery rejects before settle window
+        cinder = FakeManualCinder({backup_id: _make_backup(backup_id), sibling_id: _make_backup(sibling_id)})
+        too_early = clear_pending_manual_delete(
+            blocked_cluster, backup_id, backup_id, actor_id=admin_id, client=cinder,
+            now=NOW + MANUAL_DELETE_SETTLE - timedelta(seconds=1),
+        )
+        assert (too_early.status, too_early.reason, too_early.http_status) == ("blocked", "settle_period_active", 409)
+
+        # Clear recovery rejects when backup is still deleting
+        cinder.backups[backup_id]["status"] = "deleting"
+        deleting = clear_pending_manual_delete(
+            blocked_cluster, backup_id, backup_id, actor_id=admin_id, client=cinder,
+            now=NOW + MANUAL_DELETE_SETTLE,
+        )
+        assert (deleting.status, deleting.reason, deleting.http_status) == ("blocked", "backup_not_available", 409)
+
+        # Clear recovery withdraws marker once backup is confirmed available after settle window
+        cinder.backups[backup_id]["status"] = "available"
+        cleared = clear_pending_manual_delete(
+            blocked_cluster, backup_id, backup_id, actor_id=admin_id, client=cinder,
+            now=NOW + MANUAL_DELETE_SETTLE,
+        )
+        assert (cleared.status, cleared.reason, cleared.http_status) == ("cleared", "verified_available", 200)
+        assert cinder.deletes == []
+        with db.db_cursor() as conn:
+            assert conn.execute(select(retention_deletions)).first() is None
+        assert any(row["action"] == "backup.delete.cleared" for row in _audits())
+
+
+def test_pg_retention_marker_does_not_block_manual_backup_admission(pg_app):
+    retention_backup_id = str(uuid4())
+    manual_backup_id = str(uuid4())
+    with pg_app.app_context():
+        cluster_id = _cluster()
+        ret_task_id = _backup_task(cluster_id, retention_backup_id, age_days=2)
+        man_task_id = _backup_task(cluster_id, manual_backup_id, volume_id=OTHER_VOLUME, age_days=1)
+
+        with db.db_cursor() as conn:
+            conn.execute(retention_deletions.insert().values(
+                cluster_id=cluster_id, backup_id=retention_backup_id, task_id=ret_task_id,
+                origin="retention", actor="retention", requested_at=NOW, attempted_at=NOW, deleted_at=None,
+            ))
+
+        # Old retention marker must not block new manual backups on unrelated volumes
+        queued_id, created = db.create_task(
+            task_type="backup", volume_id=OTHER_VOLUME,
+            source_cluster_id=cluster_id, created_by="admin", status="queued",
+            idempotency_key=f"backup:{uuid4().hex}",
+        )
+        assert created is True
+        assert queued_id is not None
+
+        # Manual marker blocks POST /volumes/backup via flash redirect instead of unhandled 409
+        with db.db_cursor() as conn:
+            conn.execute(retention_deletions.insert().values(
+                cluster_id=cluster_id, backup_id=manual_backup_id, task_id=man_task_id,
+                origin="manual", actor="admin", requested_at=NOW, attempted_at=NOW, deleted_at=None,
+            ))
+    admin = pg_app.test_client()
+    csrf = _login(admin, "admin", "test-password")
+    with patch("app.routes.volumes.OpenStackClient") as client_cls:
+        client_cls.return_value.list_volumes.return_value = []
+        resp = admin.post(
+            "/volumes/backup",
+            data={"cluster_id": str(cluster_id), "volume_id": OTHER_VOLUME, "csrf_token": csrf},
+            follow_redirects=True,
+        )
+    assert resp.status_code == 200
+    assert b"backup deletion is pending" in resp.data
+
+
+def test_pg_deterministic_contention_and_role_downgrade(pg_app):
+    backup_id = str(uuid4())
+    sibling_id = str(uuid4())
+    delete_entered = Event()
+    delete_release = Event()
+    marker_visible_during_delete = Event()
+
+    with pg_app.app_context():
+        cluster_id = _cluster()
+        _backup_task(cluster_id, backup_id, age_days=2)
+        _backup_task(cluster_id, sibling_id, age_days=1)
+        admin_id = db.get_user_by_username("admin")["id"]
+
+    engine = pg_app.extensions["ops_dras_db_engine"]
+
+    class HoldingDeleteCinder(FakeManualCinder):
+        def delete_backup(self, target_id):
+            delete_entered.set()
+            assert delete_release.wait(10)
+            super().delete_backup(target_id)
+
+    cinder = HoldingDeleteCinder({
+        backup_id: _make_backup(backup_id),
+        sibling_id: _make_backup(sibling_id),
+    })
+
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(_call_delete, pg_app, cluster_id, backup_id, admin_id, cinder)
+        assert delete_entered.wait(10)
+        # Verify committed manual marker is visible while DELETE is still in flight
+        with pg_app.app_context():
+            with db.db_cursor() as conn:
+                marker = conn.execute(select(retention_deletions)).mappings().first()
+                assert marker is not None and marker["origin"] == "manual" and marker["deleted_at"] is None
+                marker_visible_during_delete.set()
+        second = pool.submit(_call_delete, pg_app, cluster_id, backup_id, admin_id, cinder)
+        second_res = second.result()
+        assert second_res.http_status == 202
+        assert cinder.deletes == [] or cinder.deletes == [backup_id]
+        delete_release.set()
+        first_res = first.result()
+
+    assert marker_visible_during_delete.is_set()
+    assert first_res.http_status == 200
+    assert cinder.deletes == [backup_id]
+
+    # Deterministic role downgrade lock-wait proof using pg_stat_activity
+    backup_id2 = str(uuid4())
+    sibling_id2 = str(uuid4())
+    locked = Event()
+    release = Event()
+    with pg_app.app_context():
+        cluster2 = _cluster("cluster-role")
+        _backup_task(cluster2, backup_id2, age_days=2)
+        _backup_task(cluster2, sibling_id2, age_days=1)
         admin2_id = db.create_user("admin2", secrets.token_urlsafe(16), "admin")
 
     def downgrade_and_hold():
@@ -633,24 +969,18 @@ def test_pg_role_downgrade_while_locked_blocks_manual_delete(pg_app):
                 locked.set()
                 assert release.wait(10)
 
-    cinder = FakeManualCinder({
-        backup_id: _make_backup(backup_id),
-        sibling_id: _make_backup(sibling_id),
+    cinder2 = FakeManualCinder({
+        backup_id2: _make_backup(backup_id2),
+        sibling_id2: _make_backup(sibling_id2),
     })
     with ThreadPoolExecutor(2) as pool:
         downgrader = pool.submit(downgrade_and_hold)
         assert locked.wait(10)
-        deleter = pool.submit(
-            lambda: _call_delete(pg_app, cluster_id, backup_id, admin2_id, cinder),
-        )
+        deleter = pool.submit(_call_delete, pg_app, cluster2, backup_id2, admin2_id, cinder2)
+        assert _wait_for_lock_waiter(engine)
         release.set()
         downgrader.result()
         result = deleter.result()
 
     assert (result.status, result.reason, result.http_status) == ("blocked", "admin_required", 403)
-    assert cinder.deletes == []
-
-
-def _call_delete(app, cluster_id, backup_id, actor_id, client):
-    with app.app_context():
-        return service_delete_backup(cluster_id, backup_id, backup_id, actor_id=actor_id, client=client)
+    assert cinder2.deletes == []

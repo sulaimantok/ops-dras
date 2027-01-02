@@ -54,10 +54,12 @@ ops-dras does those steps from one page and keeps a record of each run:
   backup and dependency chain. Redacted failure alerts deliver independently
   over webhook, Slack, or email.
 - **Manual Delete Backup API (backend only):** admin-only
-  `POST /backups/<cluster_id>/<backup_id>/delete` requires PostgreSQL, exact
-  `confirm_backup_id` matching, CSRF (form field or `X-CSRF-Token`), the shared
-  cluster advisory lock, and fail-closed safety guards. No UI button ships yet.
-  Task history removal (`POST /backups/<task_id>/delete`) stays local only.
+  `POST /backups/<cluster_id>/<backup_id>/delete` (and `/delete/clear` for
+  verified operator recovery) requires PostgreSQL, exact `confirm_backup_id`
+  matching, CSRF (form field or `X-CSRF-Token`), the shared cluster advisory
+  lock, live sibling availability proof, strict inventory confirmation, and
+  fail-closed safety guards. No UI button ships yet. Task history removal
+  (`POST /backups/<task_id>/delete`) stays local only.
 - **Restores:** choose a recovery point and destination in the Protection
   workspace. The restore plan shows source, target, and preflight status before
   submission.
@@ -195,9 +197,9 @@ Recommended sizes and network rules are in
   includes overwrite guards, DR Topology, incident monitoring, permanent private
   CA mounting, and Caddy and Nginx HTTPS reverse proxy templates.
 - **v0.4.0 (planned, not yet released):** Phase 4A to 5B: collapsible desktop
-  sidebar, Account Center, Backup Catalog split with async live status, and
-  manual Delete Backup. The Phase 5B backend API is implemented for review; its
-  UI and the remaining Phase 4A to 5A work are still pending.
+  sidebar and Account Center (merged on `main` via #32 and #34), Backup Catalog
+  split with async live status (pending), and manual Delete Backup (Phase 5B
+  backend API implemented for review; UI pending).
 - **v0.5.0 (planned, not yet released):** automatic rebuild of a whole
   boot-from-volume VM with its root and data disks, ports, and security groups.
   The VM is left `SHUTOFF` with no floating IP. A boot drill on an isolated

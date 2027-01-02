@@ -42,11 +42,34 @@ def cluster_busy(conn, cluster_id, *, strict_unverified=True):
     ).limit(1)) is not None
 
 
-def pending_deletion(conn, cluster_id):
+def pending_deletion(conn, cluster_id, *, include_retention=False):
+    scope = (
+        or_(retention_deletions.c.origin == "manual", retention_deletions.c.attempted_at.is_not(None))
+        if include_retention
+        else retention_deletions.c.origin == "manual"
+    )
     return conn.scalar(select(retention_deletions.c.task_id).where(
         retention_deletions.c.cluster_id == cluster_id,
         retention_deletions.c.deleted_at.is_(None),
-        or_(retention_deletions.c.origin == "manual", retention_deletions.c.attempted_at.is_not(None)),
+        scope,
+    ).limit(1)) is not None
+
+
+def has_pending_deletion_for_cluster(conn, cluster_id):
+    return conn.scalar(select(retention_deletions.c.task_id).where(
+        retention_deletions.c.cluster_id == cluster_id,
+        retention_deletions.c.deleted_at.is_(None),
+    ).limit(1)) is not None
+
+
+def pending_manual_deletion_for_volume(conn, cluster_id, volume_id):
+    return conn.scalar(select(retention_deletions.c.task_id).join(
+        tasks, tasks.c.id == retention_deletions.c.task_id,
+    ).where(
+        retention_deletions.c.cluster_id == cluster_id,
+        retention_deletions.c.origin == "manual",
+        retention_deletions.c.deleted_at.is_(None),
+        tasks.c.volume_id == volume_id,
     ).limit(1)) is not None
 
 

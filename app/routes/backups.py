@@ -8,7 +8,10 @@ from app import db
 from app.db.schema import tasks as tasks_table
 from app.formatting import format_duration
 from app.security.auth import get_current_user, login_required, roles_required
-from app.services.backup_deletion import delete_backup as manual_delete_backup
+from app.services.backup_deletion import (
+    clear_pending_manual_delete,
+    delete_backup as manual_delete_backup,
+)
 from app.services.openstack import OpenStackClient, OpenStackError, parse_size_gib
 
 bp = Blueprint("backups", __name__)
@@ -554,17 +557,44 @@ def restore_backup_legacy(task_id):
     return restore_backup(task_id)
 
 
-@bp.route("/backups/<int:cluster_id>/<uuid:backup_id>/delete", methods=["POST"])
-@roles_required("admin")
-def delete_backup(cluster_id, backup_id):
+def _parse_confirm_backup_id(cluster_id):
     if request.is_json:
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
-            return jsonify({"status": "blocked", "reason": "invalid_json"}), 400
-        confirm_backup_id = payload.get("confirm_backup_id")
-    else:
-        confirm_backup_id = request.form.get("confirm_backup_id")
+            user = get_current_user()
+            db.create_audit_log(
+                user["username"] if user else "anonymous",
+                "backup.delete.blocked", "backup", f"{cluster_id}/invalid",
+                "invalid_json", request.remote_addr,
+            )
+            return None, (jsonify({"status": "blocked", "reason": "invalid_json"}), 400)
+        return payload.get("confirm_backup_id"), None
+    return request.form.get("confirm_backup_id"), None
+
+
+@bp.route("/backups/<int:cluster_id>/<backup_id>/delete", methods=["POST"])
+@roles_required("admin")
+def delete_backup(cluster_id, backup_id):
+    confirm_backup_id, error = _parse_confirm_backup_id(cluster_id)
+    if error is not None:
+        return error
     result = manual_delete_backup(
+        cluster_id,
+        str(backup_id),
+        confirm_backup_id,
+        actor_id=get_current_user()["id"],
+        ip_address=request.remote_addr,
+    )
+    return jsonify({"status": result.status, "reason": result.reason}), result.http_status
+
+
+@bp.route("/backups/<int:cluster_id>/<backup_id>/delete/clear", methods=["POST"])
+@roles_required("admin")
+def clear_manual_delete(cluster_id, backup_id):
+    confirm_backup_id, error = _parse_confirm_backup_id(cluster_id)
+    if error is not None:
+        return error
+    result = clear_pending_manual_delete(
         cluster_id,
         str(backup_id),
         confirm_backup_id,

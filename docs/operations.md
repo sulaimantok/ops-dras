@@ -144,48 +144,81 @@ instead.
 
 ### Manual Delete Backup API (backend only)
 
-No UI control calls this endpoint yet. It is distinct from `Remove from history`
-(`POST /backups/<task_id>/delete`), which deletes only local task rows.
+No UI control calls these endpoints yet. They are distinct from
+`Remove from history` (`POST /backups/<task_id>/delete`), which deletes only
+local task rows.
 
-- **Route:** `POST /backups/<int:cluster_id>/<uuid:backup_id>/delete`
-- **Access:** admin role verified live from PostgreSQL (`users` row share lock).
-  Accepts `confirm_backup_id` as form data or JSON, with CSRF via the
-  `csrf_token` form field or the `X-CSRF-Token` header.
-- **Database requirement:** PostgreSQL only. On SQLite, the endpoint fails
+- **Routes:**
+  - `POST /backups/<int:cluster_id>/<uuid:backup_id>/delete` (non-UUID backup ID
+    path segments return JSON `400 invalid_backup_id`)
+  - `POST /backups/<int:cluster_id>/<uuid:backup_id>/delete/clear` (operator
+    recovery: withdraws a stuck manual intent only after the 1-minute settle
+    period and live Cinder confirmation that the backup is `available`; never
+    resends `DELETE`)
+- **Access & ordering:** unauthenticated or expired sessions return JSON `401`
+  (`{"error": "session_expired"}`) before CSRF validation. Authenticated
+  requests enforce CSRF via the `csrf_token` form field or `X-CSRF-Token`
+  header (`400 invalid_csrf`), then verify the live PostgreSQL admin role with
+  a `users` row share lock (`403 admin_required`).
+- **Database requirement:** PostgreSQL only. On SQLite, both endpoints fail
   closed with HTTP `503` (`locking_unavailable`) without contacting OpenStack.
 - **JSON responses:**
   - `200`: `{"status": "deleted", "reason": "verified_absent"}` (only after
-    `get_backup()` returns `404` and a valid `list_backups(volume_id)` omits the ID)
+    `get_backup()` returns `404` and a complete, non-paginated
+    `list_backups_strict(volume_id)` response from the same endpoint/project
+    scope omits the ID), or `{"status": "cleared", "reason": "verified_available"}`
+    on `/delete/clear`
   - `202`: `{"status": "unverified", "reason": "result_unknown"}` (asynchronous
     delete still in progress, timeout, `5xx`, redirect, or unexpected failure;
-    intent stays recorded and retries reconcile without resending `DELETE`)
+    ambiguous `DELETE` failures always return `202` on the initial request, and
+    retries reconcile without resending `DELETE`)
   - `400`: invalid or missing CSRF token, malformed JSON, invalid cluster or
     backup ID, or `confirm_backup_id` mismatch
-  - `401`: unauthenticated session (`{"error": "session_expired"}`)
+  - `401`: unauthenticated or expired session (`{"error": "session_expired"}`)
   - `403`: non-admin role (`{"status": "blocked", "reason": "admin_required"}`)
   - `409`: safety guard blocked (`backup_not_recorded`, `backup_not_verified`,
     `volume_unknown`, `restore_in_progress`, `cluster_busy`, `deletion_pending`,
     `retention_protected`, `policy_protected`, `last_copy`, `dependent_backup`,
-    `cluster_not_found`, `live_status_unknown`, `live_backup_not_safe`) or
-    definitive Cinder rejection (`remote_rejected`)
+    `cluster_not_found`, `live_status_unknown`, `live_backup_not_safe`,
+    `no_pending_manual_delete`, `settle_period_active`, `backup_not_available`)
+    or definitive Cinder rejection (`remote_rejected`)
   - `503`: PostgreSQL advisory locking unavailable (`locking_unavailable`)
 - **Guards (fail closed):** blocks queued, running, or unverified tasks on the
   cluster; active, queued, or unverified restores referencing the backup; any
   pending deletion on the cluster; backups on a volume with an enabled schedule
-  or attached retention policy; the last surviving succeeded copy for
-  `(source_cluster_id, volume_id)`; any local child task whose deletion is not
-  confirmed (`deleted_at IS NOT NULL`); and any live Cinder response where
-  `status != "available"`, `id` or `volume_id` mismatches, or
-  `has_dependent_backups` is not strictly `False`.
-- **Audit trail:** logs `backup.delete.requested`, `backup.delete.blocked`,
-  `backup.delete.succeeded`, `backup.delete.rejected`, and
-  `backup.delete.unverified` with static reason codes and no credentials.
-- **Admission interaction:** while a manual deletion intent is pending on a
-  cluster (`deleted_at IS NULL`), new backup admission and scheduled backup
-  enqueueing pause on that cluster, and restore admission refuses the target
-  backup without withdrawing the manual marker. Pending manual intents remain
-  unverified until Cinder confirms absence; `policy-worker` reconciles them
-  without resending `DELETE`.
+  or attached retention policy; the last surviving copy for
+  `(source_cluster_id, volume_id)`, requiring at least one other succeeded DB
+  backup to also be confirmed `available` in Cinder via strict inventory; any
+  local child task whose deletion is not confirmed (`deleted_at IS NOT NULL`);
+  and any live Cinder response where `status != "available"`, `id` or
+  `volume_id` mismatches, or `has_dependent_backups` is not strictly `False`.
+- **Intent durability & serialization:** the manual deletion intent and
+  `backup.delete.requested` audit event commit on the exact PostgreSQL
+  transaction holding `CLUSTER_OPERATIONS_LOCK` before HTTP `DELETE` is sent.
+  A dropped session rolls back without sending `DELETE`. Schedule creation,
+  schedule activation, retention policy attachment, cluster deletion, and
+  OpenStack scope changes (`auth_url`, `auth_method`, `username`,
+  `app_cred_id`, `project_name`, `project_id`, `user_domain`, `project_domain`,
+  `region`) all acquire the same cluster advisory lock and refuse conflicting
+  mutations while deletion intents are pending. Non-scope cluster updates such
+  as `name` or credential password rotation remain allowed.
+- **Audit trail:** logs `backup.delete.requested`, `backup.delete.blocked`
+  (including `invalid_csrf`, `admin_required`, `invalid_json`, and
+  `invalid_backup_id`), `backup.delete.succeeded`, `backup.delete.rejected`,
+  `backup.delete.unverified` (recorded idempotently once per pending intent),
+  and `backup.delete.cleared` with static reason codes and no credentials.
+- **Admission & scheduler interaction:** while a manual deletion intent is
+  pending on a cluster (`deleted_at IS NULL`), manual backup admission pauses
+  (flashing the conflict message on `/volumes/backup`), scheduled backup scans
+  filter that cluster before `LIMIT 50` so other clusters are not starved, and
+  restore admission refuses the target backup without withdrawing the manual
+  marker. Existing retention intents do not block unrelated manual backup
+  admission. `policy-worker` reconciles pending manual intents without
+  resending `DELETE` and logs a warning after the settle period.
+- **Migration rollback:** downgrading `20270102_5b_delete_intent` to
+  `20270102_4b_user_account_center` is refused while any pending manual deletion
+  intent exists. Completed manual intents lose `origin` and `actor` attribution
+  after downgrade.
 
 ### Notification destinations
 

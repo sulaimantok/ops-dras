@@ -252,9 +252,15 @@ def inspect_cluster(cluster_id, *, now=None, apply=False, client=None):
         for intent in pending:
             backup_id = intent["backup_id"]
             if intent["origin"] == "manual":
-                from app.services.backup_deletion import reconcile_intent
+                from app.services.backup_deletion import MANUAL_DELETE_SETTLE, reconcile_intent
                 if not reconcile_intent(conn, intent, client, now):
                     manual_pending = True
+                    reference_at = intent["attempted_at"] or intent["requested_at"]
+                    if now - reference_at >= MANUAL_DELETE_SETTLE:
+                        logger.warning(
+                            "Manual deletion intent still pending for cluster %s backup %s",
+                            cluster_id, backup_id,
+                        )
                 continue
             if backup_id in details and _reconcile(
                 conn, intent, details[backup_id], candidates, now, apply, inventory.get(intent["volume_id"]),

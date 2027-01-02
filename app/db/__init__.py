@@ -38,6 +38,10 @@ CLUSTER_FIELDS = [
     "app_cred_id", "app_cred_secret", "project_name", "project_id",
     "user_domain", "project_domain", "region", "verify_ssl",
 ]
+CLUSTER_SCOPE_FIELDS = (
+    "auth_url", "auth_method", "username", "app_cred_id",
+    "project_name", "project_id", "user_domain", "project_domain", "region",
+)
 
 
 def _engine():
@@ -523,17 +527,49 @@ def create_cluster(**fields):
         return result.inserted_primary_key[0]
 
 
+def _scope_value(field, value):
+    text_val = (value or "").strip() if isinstance(value, str) else ""
+    return text_val.rstrip("/") if field == "auth_url" else text_val
+
+
 def update_cluster(cluster_id, **fields):
+    from app.services.backup_safety import has_pending_deletion_for_cluster, lock_cluster_operations
+
     values = {field: value for field, value in fields.items() if field in CLUSTER_FIELDS}
     if not values:
         return
     values = _encrypt_cluster_fields(values)
     with db_cursor() as conn:
+        lock_cluster_operations(conn, cluster_id)
+        existing = conn.execute(select(clusters).where(clusters.c.id == cluster_id)).mappings().first()
+        if existing is None:
+            return
+        scope_changed = any(
+            field in values and _scope_value(field, values[field]) != _scope_value(field, existing[field])
+            for field in CLUSTER_SCOPE_FIELDS
+        )
+        if scope_changed and has_pending_deletion_for_cluster(conn, cluster_id):
+            raise Conflict(
+                "Cluster endpoint, project, region, or identity cannot be changed while a backup deletion is pending."
+            )
         conn.execute(update(clusters).where(clusters.c.id == cluster_id).values(**values, updated_at=text("CURRENT_TIMESTAMP")))
 
 
 def delete_cluster(cluster_id):
+    from app.services.backup_safety import has_pending_deletion_for_cluster, lock_cluster_operations
+
     with db_cursor() as conn:
+        lock_cluster_operations(conn, cluster_id)
+        active = conn.execute(
+            select(tasks.c.id).where(
+                tasks.c.status.in_(["queued", "running"]),
+                (tasks.c.source_cluster_id == cluster_id) | (tasks.c.dest_cluster_id == cluster_id),
+            ).limit(1)
+        ).first()
+        if active is not None:
+            raise Conflict("Cluster cannot be deleted while it is used by an active task.")
+        if has_pending_deletion_for_cluster(conn, cluster_id):
+            raise Conflict("Cluster cannot be deleted while a backup deletion is pending reconciliation.")
         conn.execute(clusters.delete().where(clusters.c.id == cluster_id))
 
 

@@ -67,14 +67,17 @@ Solid arrows show functionality that exists today. Dashed arrows show planned Op
 
 ### v0.4.0 (planned, not yet released): Phase 4A to 5B
 
-- Phase 4A: collapsible desktop sidebar and tooltip rail.
-- Phase 4B: Account Center profile, avatar, password change, and session invalidation.
-- Phase 5A: Backup Catalog split from Tasks with server-side filters and async live status.
-- Phase 5B: manual Delete Backup (`POST /backups/<cluster_id>/<backup_id>/delete`,
-  migration `20270102_5b_delete_intent`). The backend API is implemented for review
-  with shared `OpenStackClient.delete_backup()`, shared advisory locking and leaf
-  guards, durable intent rows, fail-closed checks, and absence-verified
-  reconciliation. The Backup Catalog UI and Delete Backup modal remain pending.
+- Phase 4A: collapsible desktop sidebar and tooltip rail (merged on `main` via #32).
+- Phase 4B: Account Center profile, avatar, password change, and session invalidation (merged on `main` via #34).
+- Phase 5A: Backup Catalog split from Tasks with server-side filters and async live status (pending).
+- Phase 5B: manual Delete Backup (`POST /backups/<cluster_id>/<backup_id>/delete`
+  and `/delete/clear`, migration `20270102_5b_delete_intent` from
+  `20270102_4b_user_account_center`). The backend API
+  is implemented for review with shared `OpenStackClient.delete_backup()`,
+  strict inventory verification, live sibling proof, shared advisory locking
+  across policy/cluster mutations, single-transaction intent commit, downgrade
+  guard, and absence-verified reconciliation. The Backup Catalog UI and Delete
+  Backup modal remain pending.
 
 ### v0.5.0 (planned, not yet released): OpenStack VM Recovery and Timed DR Drills
 

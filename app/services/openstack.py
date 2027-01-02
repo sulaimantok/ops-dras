@@ -437,10 +437,42 @@ class OpenStackClient:
         finally:
             self._deadline = previous_deadline
 
+    def get_scope(self):
+        """Return the resolved (cinder_endpoint, project_id) scope for this client."""
+        endpoint = self._cinder_endpoint.rstrip("/") if isinstance(self._cinder_endpoint, str) else ""
+        return (endpoint, self.project_id or "")
+
     def list_backups(self, volume_id=None):
         params = {"volume_id": volume_id} if volume_id else None
         resp = self._request("GET", "/backups/detail", params=params)
         return self._json(resp, resp.url).get("backups", [])
+
+    def list_backups_strict(self, volume_id):
+        """Return a verified, non-paginated backup list for one volume."""
+        params = {"volume_id": volume_id}
+        resp = self._request("GET", "/backups/detail", params=params)
+        payload = self._json(resp, resp.url)
+        if not isinstance(payload, dict) or not isinstance(payload.get("backups"), list):
+            raise OpenStackError("OpenStack returned an invalid backup list", code="invalid_inventory")
+        links = payload.get("backups_links")
+        if links is not None:
+            if not isinstance(links, list) or any(
+                not isinstance(link, dict) or link.get("rel") == "next" for link in links
+            ):
+                raise OpenStackError("OpenStack backup inventory is incomplete", code="incomplete_inventory")
+        backups = payload["backups"]
+        count = payload.get("count")
+        if isinstance(count, int) and not isinstance(count, bool) and count > len(backups):
+            raise OpenStackError("OpenStack backup inventory is incomplete", code="incomplete_inventory")
+        for item in backups:
+            if (
+                not isinstance(item, dict)
+                or not isinstance(item.get("id"), str)
+                or not item["id"]
+                or item.get("volume_id") != volume_id
+            ):
+                raise OpenStackError("OpenStack returned an invalid backup entry", code="invalid_inventory")
+        return backups
 
     def create_backup(self, volume_id, name=None, description=None, force=True, incremental=False):
         body = {

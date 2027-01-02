@@ -1780,7 +1780,11 @@ def test_restore_fails_when_cluster_missing(openstack_client, app, missing_side)
             max_attempts=3,
             created_by="admin",
         )
-        db.delete_cluster(source_id if missing_side == "source" else dest_id)
+        missing_id = source_id if missing_side == "source" else dest_id
+        # Remove the cluster row directly to simulate a vanished cluster on an already queued task.
+        from app.db.schema import clusters
+        with db.db_cursor() as conn:
+            conn.execute(clusters.delete().where(clusters.c.id == missing_id))
         task = db.claim_next_task()
 
     process_task(app, task)
