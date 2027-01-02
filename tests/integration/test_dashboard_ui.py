@@ -102,7 +102,7 @@ def test_dashboard_separates_unverified_from_failed_and_renders_activity(app, cl
     assert "Result unknown" in html
     assert "Importing" in html
     assert "Excl. result unknown" in html
-    assert 'href="/backups?tab=attention"' in html
+    assert 'href="/tasks?tab=attention"' in html
     assert "badge-" not in html
     assert "table-scroll" not in html
     assert "8 most recent recorded tasks" in html

@@ -505,7 +505,7 @@ def test_protection_tabs_no_js_and_removes_decorative_chrome(openstack_client, c
     assert "reports-archive" in n_html
     assert "None found in ops-dras" in n_html
     assert "Type volume ID vol-ok to continue" in n_html
-    assert 'action="/backups/' in n_html
+    assert 'action="/tasks/' in n_html
 
     backup = client.get(f"/protection?tab=backup&cluster_id={src_id}")
     b_html = backup.data.decode()
@@ -558,16 +558,19 @@ def test_shared_p2_active_nav_utc_filter_default_backup_mode_and_flash_roles(
     _login(client)
     with client.application.app_context():
         cluster_id = _create_cluster("region-a")
-        _create_backup(
+        bk_id = _create_backup(
             cluster_id, "db-primary", backup_id="bkp-ts", finished_at=datetime(2026, 12, 21, 23, 15),
         )
 
     nav_checks = [
         ("/dashboard", 'href="/dashboard" aria-current="page"'),
         ("/volumes", 'href="/volumes" aria-current="page"'),
-        ("/protection", 'href="/protection" aria-current="page"'),
-        ("/topology", 'href="/topology" aria-current="page"'),
         ("/backups", 'href="/backups" aria-current="page"'),
+        ("/protection?tab=backup", 'href="/protection?tab=backup" aria-current="page"'),
+        ("/protection?tab=restore", 'href="/protection?tab=restore" aria-current="page"'),
+        ("/backup-policies", 'href="/backup-policies" aria-current="page"'),
+        ("/topology", 'href="/topology" aria-current="page"'),
+        ("/tasks", 'href="/tasks" aria-current="page"'),
         ("/clusters", 'href="/clusters" aria-current="page"'),
         ("/admin", 'href="/admin" aria-current="page"'),
     ]
@@ -577,7 +580,8 @@ def test_shared_p2_active_nav_utc_filter_default_backup_mode_and_flash_roles(
         assert expected in resp.data.decode()
 
     assert "21 Dec 23:15 UTC" in client.get("/dashboard").data.decode()
-    assert "21 Dec 23:15 UTC" in client.get("/backups").data.decode()
+    assert "21 Dec 23:15 UTC" in client.get("/tasks").data.decode()
+    assert "21 Dec 23:15 UTC" in client.get(f"/backups?detail={bk_id}").data.decode()
     assert "UTC" in client.get("/admin").data.decode()
 
     openstack_client.return_value.list_volumes.return_value = [
@@ -674,7 +678,7 @@ def test_stage2_target_mode_validation_and_redirects_to_protection(openstack_cli
         follow_redirects=False,
     )
     assert ok_resp.status_code == 302
-    assert ok_resp.headers["Location"].endswith("/backups")
+    assert ok_resp.headers["Location"].endswith("/tasks")
 
 
 @patch("app.routes.protection.OpenStackClient")

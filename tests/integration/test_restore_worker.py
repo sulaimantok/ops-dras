@@ -877,7 +877,7 @@ def test_restore_resumed_with_volume_in_use_marks_unverified_without_claiming_fa
 
     token = csrf_token(client)
     client.post("/login", data={"username": "admin", "password": "test-password", "csrf_token": token})
-    page = client.get("/backups")
+    page = client.get("/tasks")
     assert page.status_code == 200
     assert b"unverified" in page.data
     assert b"restore_volume_in_use" in page.data
@@ -1595,12 +1595,12 @@ def test_cancel_rejected_when_restore_already_accepted_and_blocks_duplicates(cli
         assert db.cancel_task(task_id) is False
         assert db.get_task(task_id)["status"] == "queued"
 
-    page = client.get("/backups")
+    page = client.get("/tasks")
     assert page.status_code == 200
     assert b"Cancel queued task" not in page.data
 
-    page_token = csrf_token(client, "/backups")
-    resp = client.post(f"/backups/{task_id}/cancel", data={"csrf_token": page_token}, follow_redirects=True)
+    page_token = csrf_token(client, "/tasks")
+    resp = client.post(f"/tasks/{task_id}/cancel", data={"csrf_token": page_token}, follow_redirects=True)
     assert resp.status_code == 200
     assert b"already accepted" in resp.data.lower()
 
@@ -1713,7 +1713,7 @@ def test_waiting_restore_stage_visible_in_tasks_page_and_api(client):
             message="Waiting for restore of volume vol-dest-1 (volume=restoring-backup, backup=restoring)",
         )
 
-    page = client.get("/backups")
+    page = client.get("/tasks")
     assert page.status_code == 200
     assert b"waiting_restore" in page.data
 

@@ -1,0 +1,240 @@
+{% extends "base.html" %}
+{% import "macros/ui.html" as ui %}
+{% block title %}Backups - ops-dras{% endblock %}
+{% block content %}
+{% set per_page_param = per_page if per_page != 20 else None %}
+{% set close_detail_href = url_for('backup_catalog.index', cluster_id=filters.cluster_id, q=filters.q or None, type=filters.type or None, status=filters.status or None, from=filters.from_raw or None, to=filters.to_raw or None, page=(page if page > 1 else None), per_page=per_page_param) %}
+<div class="page-head catalog-page-head">
+  <div>
+    <h1>Backups</h1>
+    <p class="muted small">Cross-cluster Cinder backup catalog. No initial cluster or volume selection required. All times in UTC.</p>
+  </div>
+  <div class="catalog-head-actions">
+    <a class="btn btn-primary" href="{{ url_for('protection.index', tab='backup') }}">Create backup</a>
+  </div>
+</div>
+
+<div class="catalog-live-bar" id="catalog-live-bar" data-live-ids="{{ live_task_ids }}" data-timeout-sec="{{ recovery_timeout }}">
+  <div class="catalog-live-summary">
+    <span class="catalog-live-dot" id="catalog-live-dot" aria-hidden="true"></span>
+    <span id="catalog-live-text" role="status" aria-live="polite">
+      {% if live_task_ids %}
+        Showing database-recorded status &middot; Checking live Cinder status&hellip;
+      {% else %}
+        Showing database-recorded status
+      {% endif %}
+    </span>
+  </div>
+  <div class="catalog-live-controls">
+    <button
+      type="button"
+      class="btn btn-secondary btn-xs"
+      id="catalog-refresh-btn"
+      {% if not live_task_ids %}disabled{% endif %}
+    >Refresh status</button>
+  </div>
+</div>
+
+<div id="catalog-partial-banner" class="catalog-partial-banner" role="alert" aria-live="assertive" hidden></div>
+
+{% for warn in filters.warnings %}
+  {{ ui.notice(body=warn, tone='warning') }}
+{% endfor %}
+
+{% if filters.status in ('available', 'not_checked') %}
+  <p class="muted small catalog-filter-note">
+    {% if filters.status == 'not_checked' %}
+      Showing recorded succeeded backups; live Cinder reachability is verified asynchronously per page.
+    {% else %}
+      Filtering by recorded succeeded backups first; live Cinder status is overlaid asynchronously for the current page.
+    {% endif %}
+  </p>
+{% endif %}
+
+<form method="get" action="{{ url_for('backup_catalog.index') }}" class="panel-card catalog-filters" id="catalog-filter-form" aria-label="Backup catalog filters">
+  {% if filters.detail_id %}
+    <input type="hidden" name="detail" value="{{ filters.detail_id }}">
+  {% endif %}
+  {% if per_page_param %}
+    <input type="hidden" name="per_page" value="{{ per_page_param }}">
+  {% endif %}
+  <div class="catalog-filter-grid">
+    {{ ui.field('catalog-q', 'Search volume or backup ID', name='q', type='search', value=filters.q, placeholder='Name, UUID, or backup ID', extra_class='catalog-filter-search') }}
+
+    <div class="field">
+      <label class="f" for="catalog-cluster">Cluster</label>
+      <select id="catalog-cluster" name="cluster_id">
+        <option value="">All clusters ({{ clusters|length }})</option>
+        {% for c in clusters %}
+          <option value="{{ c.id }}"{{ ' selected' if filters.cluster_id == c.id else '' }}>{{ c.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="field">
+      <label class="f" for="catalog-type">Type</label>
+      <select id="catalog-type" name="type">
+        <option value="">All types</option>
+        <option value="full"{{ ' selected' if filters.type == 'full' else '' }}>Full</option>
+        <option value="incremental"{{ ' selected' if filters.type == 'incremental' else '' }}>Incremental</option>
+      </select>
+    </div>
+
+    <div class="field">
+      <label class="f" for="catalog-status">Status</label>
+      <select id="catalog-status" name="status">
+        <option value="">All statuses</option>
+        <option value="available"{{ ' selected' if filters.status == 'available' else '' }}>Available (recorded)</option>
+        <option value="creating"{{ ' selected' if filters.status == 'creating' else '' }}>Creating / Queued</option>
+        <option value="failed"{{ ' selected' if filters.status == 'failed' else '' }}>Failed</option>
+        <option value="unverified"{{ ' selected' if filters.status == 'unverified' else '' }}>Result unknown</option>
+        <option value="not_checked"{{ ' selected' if filters.status == 'not_checked' else '' }}>Not checked (live)</option>
+        <option value="cancelled"{{ ' selected' if filters.status == 'cancelled' else '' }}>Cancelled</option>
+      </select>
+    </div>
+
+    <div class="field">
+      <label class="f" for="catalog-from">From (UTC)</label>
+      <input id="catalog-from" type="date" name="from" value="{{ filters.from_raw }}" min="0001-01-01" max="9999-12-31">
+    </div>
+
+    <div class="field">
+      <label class="f" for="catalog-to">To (UTC)</label>
+      <input id="catalog-to" type="date" name="to" value="{{ filters.to_raw }}" min="0001-01-01" max="9999-12-31">
+    </div>
+  </div>
+
+  <div class="catalog-filter-foot">
+    <p class="muted small catalog-result-count">
+      {% set start_idx = ((page - 1) * per_page) + 1 if total > 0 else 0 %}
+      {% set end_idx = ((page - 1) * per_page) + items|length if total > 0 else 0 %}
+      {% if total == 0 %}
+        0 matching backups
+      {% elif total <= per_page %}
+        {{ total }} matching backup{{ '' if total == 1 else 's' }}
+      {% else %}
+        Showing {{ start_idx }}&ndash;{{ end_idx }} of {{ total }} matching backups
+      {% endif %}
+    </p>
+    <div class="catalog-filter-actions">
+      {{ ui.button('Apply', variant='secondary', type='submit', extra_class='btn-xs') }}
+      {% if has_filters %}
+        <a class="btn btn-secondary btn-xs" href="{{ url_for('backup_catalog.index') }}">Clear filters</a>
+      {% endif %}
+    </div>
+  </div>
+</form>
+
+<div class="catalog-layout{% if detail_item or detail_missing %} has-detail{% endif %}" id="catalog-layout">
+  <section class="catalog-list-section" aria-label="Backup catalog list">
+    {% if not items %}
+      {% if has_filters %}
+        {{ ui.empty_state('No backups match the current filters.', action_label='Clear filters', action_href=url_for('backup_catalog.index')) }}
+      {% else %}
+        {{ ui.empty_state('No backups recorded yet. Create your first backup to populate the catalog.', action_label='Create Backup', action_href=url_for('protection.index', tab='backup')) }}
+      {% endif %}
+    {% else %}
+      <div class="catalog-table-card">
+        <table class="catalog-table">
+          <thead>
+            <tr>
+              <th>Volume / Backup</th>
+              <th>Cluster</th>
+              <th>Type &amp; Chain</th>
+              <th class="col-size">Size</th>
+              <th class="col-date">Created (UTC)</th>
+              <th class="col-origin">Origin</th>
+              <th>Status</th>
+              <th class="col-action"><span class="sr-only">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in items %}
+              {% set vol_label = item.volume_name or item.volume_id or 'Unnamed volume' %}
+              {% set is_selected = (detail_item and detail_item.id == item.id) %}
+              {% set detail_href = url_for('backup_catalog.index', cluster_id=filters.cluster_id, q=filters.q or None, type=filters.type or None, status=filters.status or None, from=filters.from_raw or None, to=filters.to_raw or None, page=(page if page > 1 else None), per_page=per_page_param, detail=item.id) %}
+              <tr
+                class="catalog-row{% if is_selected %} is-selected{% endif %}"
+                data-task-id="{{ item.id }}"
+                data-backup-id="{{ item.source_backup_id or '' }}"
+                data-db-status="{{ item.db_status }}"
+                data-recorded-label="{{ 'Recorded' if item.db_status == 'recorded' else item.db_status_label }}"
+                data-recorded-tone="{{ item.db_status_tone }}"
+                data-deletion-state="{{ item.retention_state or '' }}"
+              >
+                <td class="col-primary">
+                  <div class="catalog-vol-wrap">
+                    <a href="{{ detail_href }}" class="catalog-vol-link" data-detail-link="{{ item.id }}">{{ vol_label }}</a>
+                    <div class="catalog-sub-row">
+                      <code class="catalog-id-short">{{ item.source_backup_id or ('task-' ~ item.id) }}</code>
+                      {% if item.schedule_id %}
+                        <span class="catalog-meta-tag is-warn">Policy</span>
+                      {% endif %}
+                      {% if item.has_active_restore %}
+                        <span class="catalog-meta-tag is-info">Restore active</span>
+                      {% endif %}
+                    </div>
+                  </div>
+                </td>
+                <td class="col-cluster" data-label="Cluster">{{ item.source_cluster_name or 'Removed cluster' }}</td>
+                <td data-label="Type &amp; Chain">
+                  <div class="catalog-chain-wrap">
+                    <span class="catalog-type-pill{% if item.is_incremental_display %} is-inc{% endif %}">{{ item.type_label }}</span>
+                    {% if item.is_incremental_display and item.parent_backup_id %}
+                      <span class="muted small catalog-chain-sub">parent: <code>{{ item.parent_backup_id[:16] }}{% if item.parent_backup_id|length > 16 %}&hellip;{% endif %}</code></span>
+                    {% elif not item.is_incremental_display and item.child_count > 0 %}
+                      <span class="muted small catalog-chain-sub">{{ item.child_count }} dependent{{ '' if item.child_count == 1 else 's' }}</span>
+                    {% endif %}
+                  </div>
+                </td>
+                <td class="col-size" data-label="Size" data-size-slot="{{ item.id }}">—</td>
+                <td class="col-date" data-label="Created (UTC)">{{ item.created_at|fmt_utc if item.created_at else '—' }}</td>
+                <td data-label="Origin" class="col-origin">{{ item.origin_label }}</td>
+                <td data-label="Status" data-status-slot="{{ item.id }}">
+                  {% if item.db_status == 'recorded' %}
+                    {{ ui.status('Recorded', tone='ok', icon='check', pill=True) }}
+                  {% elif item.db_status == 'creating' %}
+                    {{ ui.status(item.db_status_label, tone='info', pill=True) }}
+                  {% elif item.db_status == 'unverified' %}
+                    {{ ui.status('Result unknown', tone='wait', icon='warn', pill=True) }}
+                  {% elif item.db_status == 'failed' %}
+                    {{ ui.status('Failed', tone='bad', icon='cross', pill=True) }}
+                  {% else %}
+                    {{ ui.status(item.db_status_label, tone='muted', pill=True) }}
+                  {% endif %}
+                </td>
+                <td class="col-action">
+                  <div class="catalog-row-actions">
+                    <a class="btn btn-secondary btn-xs" href="{{ detail_href }}" data-detail-link="{{ item.id }}">Details</a>
+                  </div>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      {% if pages > 1 %}
+        <nav class="pagination" aria-label="Backup catalog pages">
+          {% if page > 1 %}
+            {{ ui.button('Previous', variant='secondary', href=url_for('backup_catalog.index', cluster_id=filters.cluster_id, q=filters.q or None, type=filters.type or None, status=filters.status or None, from=filters.from_raw or None, to=filters.to_raw or None, page=page - 1, per_page=per_page_param)) }}
+          {% endif %}
+          <span class="muted small">Page {{ page }} of {{ pages }}</span>
+          {% if page < pages %}
+            {{ ui.button('Next', variant='secondary', href=url_for('backup_catalog.index', cluster_id=filters.cluster_id, q=filters.q or None, type=filters.type or None, status=filters.status or None, from=filters.from_raw or None, to=filters.to_raw or None, page=page + 1, per_page=per_page_param)) }}
+          {% endif %}
+        </nav>
+      {% endif %}
+    {% endif %}
+  </section>
+
+  <div id="catalog-detail-host" class="catalog-detail-host">
+    {% if detail_item or detail_missing %}
+      {% include "partials/backup_catalog_detail.html" %}
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/backup_catalog.js') }}"></script>
+{% endblock %}

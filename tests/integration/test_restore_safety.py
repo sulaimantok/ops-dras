@@ -140,7 +140,7 @@ def test_restore_overwrite_with_exact_confirmation_succeeds_and_audits_volume_id
     )
 
     assert resp.status_code == 302
-    assert resp.headers["Location"].endswith("/backups")
+    assert resp.headers["Location"].endswith("/tasks")
     openstack_client.return_value.get_volume.assert_called_once_with("vol-target")
     with client.application.app_context():
         restores = db.list_tasks(task_type="restore")
@@ -221,7 +221,7 @@ def test_restore_role_enforcement_viewer_denied_operator_allowed(openstack_clien
         },
     )
     assert op_resp.status_code == 302
-    assert op_resp.headers["Location"].endswith("/backups")
+    assert op_resp.headers["Location"].endswith("/tasks")
     with app.app_context():
         assert db.count_tasks(task_type="restore") == 1
 
@@ -246,15 +246,15 @@ def test_tasks_page_removes_restore_form_and_links_to_protection_filtered_by_bac
 
     admin = app.test_client()
     _login(admin)
-    resp = admin.get("/backups")
+    resp = admin.get("/tasks")
     assert resp.status_code == 200
     html = resp.data.decode()
-    assert not re.search(r'<form[^>]+action="/backups/\d+/restore"', html)
+    assert not re.search(r'<form[^>]+action="/(?:backups|tasks)/\d+/restore"', html)
     assert "/protection?recovery_q=bkp-unique-123" in html
 
     viewer = _create_user_client(app, "viewer-ro", "viewer")
-    viewer_html = viewer.get("/backups").data.decode()
-    assert not re.search(r'<form[^>]+action="/backups/\d+/restore"', viewer_html)
+    viewer_html = viewer.get("/tasks").data.decode()
+    assert not re.search(r'<form[^>]+action="/(?:backups|tasks)/\d+/restore"', viewer_html)
     assert "/protection?recovery_q=bkp-unique-123" not in viewer_html
 
 
@@ -507,14 +507,14 @@ def test_delete_succeeded_backup_rejected_by_server_and_hidden_in_ui(app):
 
     admin = app.test_client()
     _login(admin)
-    html = admin.get("/backups").data.decode()
-    assert f'action="/backups/{ok_backup}/delete"' not in html
-    assert f'action="/backups/{failed_backup}/delete"' in html
-    assert f'action="/backups/{cancelled_backup}/delete"' in html
-    assert f'action="/backups/{ok_restore}/delete"' in html
+    html = admin.get("/tasks").data.decode()
+    assert f'action="/tasks/{ok_backup}/delete"' not in html
+    assert f'action="/tasks/{failed_backup}/delete"' in html
+    assert f'action="/tasks/{cancelled_backup}/delete"' in html
+    assert f'action="/tasks/{ok_restore}/delete"' in html
 
-    token = csrf_token(admin, "/backups")
-    reject_resp = admin.post(f"/backups/{ok_backup}/delete", data={"csrf_token": token}, follow_redirects=True)
+    token = csrf_token(admin, "/tasks")
+    reject_resp = admin.post(f"/tasks/{ok_backup}/delete", data={"csrf_token": token}, follow_redirects=True)
     assert reject_resp.status_code == 200
     assert b"recovery point" in reject_resp.data.lower()
     with app.app_context():
@@ -527,8 +527,8 @@ def test_delete_succeeded_backup_rejected_by_server_and_hidden_in_ui(app):
         )
 
     for deletable_id in (failed_backup, cancelled_backup, ok_restore):
-        t = csrf_token(admin, "/backups")
-        r = admin.post(f"/backups/{deletable_id}/delete", data={"csrf_token": t}, follow_redirects=False)
+        t = csrf_token(admin, "/tasks")
+        r = admin.post(f"/tasks/{deletable_id}/delete", data={"csrf_token": t}, follow_redirects=False)
         assert r.status_code == 302
         with app.app_context():
             assert db.get_task(deletable_id) is None

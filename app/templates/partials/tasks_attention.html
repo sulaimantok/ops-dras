@@ -79,7 +79,12 @@
             {% if t.is_unverified %}
               <div class="inc-alert is-warn">
                 <strong>Result unknown: manual OpenStack check required</strong>
-                {% if t.dest_volume_label %}
+                {% if t.task_type == 'backup' %}
+                  <p>
+                    Do not retry blindly. Check the backup in Cinder on <strong>{{ t.source_cluster_name or 'the source cluster' }}</strong> before starting another backup.
+                    {% if t.message %} {{ t.message }}{% endif %}
+                  </p>
+                {% elif t.dest_volume_label %}
                   <p>
                     Do not retry blindly. Check volume <strong>{{ t.dest_volume_label }}</strong> in OpenStack first.
                     {% if t.message %} {{ t.message }}{% endif %}
@@ -213,7 +218,12 @@
             </p>
 
             {% if t.is_unverified %}
-              {% if t.dest_volume_label %}
+              {% if t.task_type == 'backup' %}
+                <p>
+                  Do not retry blindly. Check the backup in Cinder on <strong>{{ t.source_cluster_name or 'the source cluster' }}</strong> before starting another backup.
+                  {% if t.message %} {{ t.message }}{% endif %}
+                </p>
+              {% elif t.dest_volume_label %}
                 <p>
                   Do not retry blindly. Check volume <strong>{{ t.dest_volume_label }}</strong> in OpenStack first.
                   {% if t.message %} {{ t.message }}{% endif %}

@@ -32,10 +32,13 @@ def create_app(config_object=Config):
             request.accept_mimetypes.best == "application/json"
         ):
             return jsonify({"error": "request_too_large"}), 413
-        flash("Upload is too large (maximum 2 MiB photo).", "error")
-        if request.path.startswith("/account/avatar") and get_current_user():
-            from app.routes.account import render_account
-            return render_account("photo", status=413)
+        if request.path.startswith("/account/avatar"):
+            flash("Upload is too large (maximum 2 MiB photo).", "error")
+            if get_current_user():
+                from app.routes.account import render_account
+                return render_account("photo", status=413)
+            return "Upload is too large (maximum 2 MiB photo).", 413
+        flash("Request body is too large.", "error")
         return "Request body is too large (maximum 3 MiB).", 413
     app.jinja_env.filters["fmt_utc"] = format_utc
     app.jinja_env.filters["fmt_gib"] = format_gib
@@ -45,7 +48,11 @@ def create_app(config_object=Config):
         if not current_user:
             return 0
         endpoint = request.endpoint or ""
-        if endpoint in ("static", "backups.list_backups_fragment") or endpoint.startswith("api."):
+        if endpoint in (
+            "static",
+            "backups.list_backups_fragment",
+            "backups.list_backups_fragment_legacy",
+        ) or endpoint.startswith("api."):
             return 0
         cached = getattr(g, "attention_count", None)
         if cached is not None:
@@ -74,6 +81,7 @@ def create_app(config_object=Config):
     from app.routes.account import bp as account_bp
     from app.routes.volumes import bp as volumes_bp
     from app.routes.backups import bp as backups_bp
+    from app.routes.backup_catalog import bp as backup_catalog_bp
     from app.routes.clusters import bp as clusters_bp
     from app.routes.api import bp as api_bp
     from app.routes.dashboard import bp as dashboard_bp
@@ -86,6 +94,7 @@ def create_app(config_object=Config):
     app.register_blueprint(account_bp)
     app.register_blueprint(volumes_bp)
     app.register_blueprint(backups_bp)
+    app.register_blueprint(backup_catalog_bp)
     app.register_blueprint(clusters_bp)
     app.register_blueprint(api_bp)
     app.register_blueprint(dashboard_bp)

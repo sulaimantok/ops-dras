@@ -1,4 +1,4 @@
-// Poll /backups/fragment every 4 seconds and swap server-rendered task regions.
+// Poll /tasks/fragment every 4 seconds and swap server-rendered task regions.
 // Preserves filter inputs, open <details>, active keyboard focus, selected incident,
 // queue scroll position, localStorage verification checklists, and sidebar badge count.
 (function () {
@@ -184,17 +184,20 @@
   function syncSidebarAttentionBadge(rawCount) {
     const num = Number.parseInt(rawCount, 10);
     if (Number.isNaN(num)) return;
-    const tasksLink = document.querySelector('#main-nav a.nav-item[href="/backups"]');
+    const tasksLink = document.querySelector('#main-nav a.nav-item[href="/tasks"]');
     if (!tasksLink) return;
     const existing = tasksLink.querySelector(".nav-count");
     if (num > 0) {
       const badge = existing || document.createElement("span");
       badge.className = "nav-count";
+      badge.dataset.count = String(num);
+      badge.title = num === 1 ? "1 task needing attention" : `${num} tasks needing attention`;
       badge.replaceChildren();
-      badge.appendChild(document.createTextNode(String(num)));
+      const label = num > 99 ? "99+" : String(num);
+      badge.appendChild(document.createTextNode(label));
       const sr = document.createElement("span");
       sr.className = "sr-only";
-      sr.textContent = num === 1 ? " task needing attention" : " tasks needing attention";
+      sr.textContent = (num > 99 ? ` (${num} total)` : "") + (num === 1 ? " task needing attention" : " tasks needing attention");
       badge.appendChild(sr);
       if (!existing) tasksLink.appendChild(badge);
     } else if (existing) {
@@ -309,7 +312,7 @@
     controller = new AbortController();
 
     try {
-      const resp = await fetch(`/backups/fragment${window.location.search}`, {
+      const resp = await fetch(`/tasks/fragment${window.location.search}`, {
         signal: controller.signal,
         headers: { Accept: "text/html" },
         cache: "no-store",

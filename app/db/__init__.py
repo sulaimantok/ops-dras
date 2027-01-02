@@ -16,8 +16,17 @@ from sqlalchemy.engine import make_url
 from werkzeug.exceptions import Conflict
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from config import INSECURE_ADMIN_PASSWORDS, validate_default_admin_password
-from app.db.schema import audit_logs, clusters, metadata, retention_deletions, tasks, users
+from config import INSECURE_ADMIN_PASSWORDS, MIN_ADMIN_PASSWORD_LENGTH, validate_default_admin_password
+from app.db.schema import (
+    audit_logs,
+    backup_schedules,
+    clusters,
+    metadata,
+    retention_deletions,
+    retention_policies,
+    tasks,
+    users,
+)
 from app.security.credentials import CredentialCipher
 from app.security.redaction import redact_error
 
@@ -358,6 +367,18 @@ def clear_user_avatar(user_id):
         return result.rowcount == 1
 
 
+def validate_password(password, label="Password"):
+    """Validate password strength: >= 12 non-whitespace chars and not a placeholder."""
+    if not isinstance(password, str) or not password.strip():
+        raise ValueError(f"{label} must be at least {MIN_ADMIN_PASSWORD_LENGTH} non-whitespace characters")
+    stripped = password.strip()
+    if stripped.lower() in INSECURE_ADMIN_PASSWORDS:
+        raise ValueError(f"{label} cannot use a common or example placeholder value")
+    if len(stripped) < MIN_ADMIN_PASSWORD_LENGTH:
+        raise ValueError(f"{label} must be at least {MIN_ADMIN_PASSWORD_LENGTH} non-whitespace characters")
+    return password
+
+
 def update_user_password(
     user_id,
     *,
@@ -366,10 +387,7 @@ def update_user_password(
     audit_actor=None,
     audit_ip=None,
 ):
-    if not isinstance(new_password, str) or not new_password.strip() or len(new_password) < 12:
-        raise ValueError("Password must be at least 12 non-whitespace characters")
-    if new_password.strip().lower() in INSECURE_ADMIN_PASSWORDS:
-        raise ValueError("Password cannot use a common or example placeholder value")
+    validate_password(new_password, label="Password")
     password_hash = generate_password_hash(new_password)
     where_clauses = [users.c.id == user_id]
     if expected_session_version is not None:
@@ -441,8 +459,7 @@ def create_user(username, password, role="viewer"):
     username = username.strip()
     if not username or len(username) > 255:
         raise ValueError("Username is required and must be 255 characters or fewer")
-    if len(password) < 12:
-        raise ValueError("Password must be at least 12 characters")
+    validate_password(password, label="Password")
     if role not in {"admin", "operator", "viewer"}:
         raise ValueError("Invalid role")
     with db_cursor() as conn:
@@ -464,6 +481,32 @@ def list_clusters():
     with db_cursor() as conn:
         rows = conn.execute(select(clusters).order_by(clusters.c.name.asc())).mappings()
         return [_decrypt_cluster(row) for row in rows]
+
+
+def list_cluster_summaries():
+    """Return cluster metadata (id, name, region) without decrypting stored secrets."""
+    with db_cursor() as conn:
+        rows = conn.execute(
+            select(clusters.c.id, clusters.c.name, clusters.c.region).order_by(clusters.c.name.asc())
+        ).mappings()
+        return [dict(row) for row in rows]
+
+
+def list_clusters_tolerant():
+    """Return (decrypted_by_id, decrypt_errors_by_id) so one bad secret never crashes callers."""
+    decrypted = {}
+    errors = {}
+    with db_cursor() as conn:
+        rows = conn.execute(select(clusters).order_by(clusters.c.name.asc())).mappings().all()
+    for row in rows:
+        cid = row["id"]
+        cname = row["name"]
+        try:
+            decrypted[cid] = _decrypt_cluster(row)
+        except Exception:  # noqa: BLE001
+            logger.warning("Failed to decrypt credentials for cluster %s (id=%s)", cname, cid)
+            errors[cid] = f"{cname} credentials could not be decrypted. Check CLUSTER_CREDENTIALS_KEY or update the cluster."
+    return decrypted, errors
 
 
 def get_cluster(cluster_id):
@@ -899,6 +942,396 @@ def _retention_started():
         retention_deletions.c.cluster_id == tasks.c.source_cluster_id,
         retention_deletions.c.backup_id == tasks.c.source_backup_id,
     ))
+
+
+def _backup_catalog_filters(
+    query,
+    *,
+    conn,
+    cluster_id=None,
+    search=None,
+    backup_type=None,
+    task_status=None,
+    date_from=None,
+    date_to=None,
+):
+    query = query.where(tasks.c.task_type == "backup")
+    if cluster_id:
+        query = query.where(tasks.c.source_cluster_id == cluster_id)
+    if search:
+        pattern = f"%{_escape_like(search)}%"
+        query = query.where(or_(
+            tasks.c.volume_name.ilike(pattern, escape="\\"),
+            tasks.c.volume_id.ilike(pattern, escape="\\"),
+            tasks.c.source_backup_id.ilike(pattern, escape="\\"),
+        ))
+    if backup_type == "incremental":
+        query = query.where(or_(
+            tasks.c.is_incremental.is_(True),
+            and_(tasks.c.is_incremental.is_(None), tasks.c.backup_mode == "incremental"),
+        ))
+    elif backup_type == "full":
+        query = query.where(or_(
+            tasks.c.is_incremental.is_(False),
+            and_(tasks.c.is_incremental.is_(None), tasks.c.backup_mode != "incremental"),
+        ))
+    if task_status == "creating":
+        query = query.where(tasks.c.status.in_(["queued", "running"]))
+    elif task_status == "failed":
+        query = query.where(tasks.c.status == "failed", tasks.c.stage != "unverified")
+    elif task_status == "unverified":
+        query = query.where(tasks.c.status == "failed", tasks.c.stage == "unverified")
+    elif task_status in {"available", "not_checked"}:
+        query = query.where(
+            tasks.c.status == "succeeded",
+            tasks.c.source_backup_id.is_not(None),
+            tasks.c.source_backup_id != "",
+            ~_retention_started(),
+        )
+    elif task_status == "cancelled":
+        query = query.where(tasks.c.status == "cancelled")
+
+    start_date = _normalize_utc_date(date_from)
+    end_date = _normalize_utc_date(date_to)
+    if start_date is not None or end_date is not None:
+        query = query.where(
+            _utc_date_range_filter(
+                conn,
+                tasks.c.created_at,
+                start_date if start_date is not None else date.min,
+                end_date if end_date is not None else date.max,
+            )
+        )
+    return query
+
+
+def _enrich_catalog_row(row):
+    item = _public_task(row)
+    if item.get("is_incremental") is None:
+        is_inc = (item.get("backup_mode") or "").lower() == "incremental"
+    else:
+        is_inc = bool(item["is_incremental"])
+    item["is_incremental_display"] = is_inc
+    item["type_label"] = "Incremental" if is_inc else "Full"
+    item["child_count"] = int(item.get("child_count") or 0)
+    item["has_active_restore"] = bool(item.get("has_active_restore"))
+    if item.get("retention_deleted_at") is not None:
+        item["retention_state"] = "deleted"
+    elif item.get("retention_attempted_at") is not None:
+        item["retention_state"] = "deleting"
+    elif item.get("retention_requested_at") is not None:
+        item["retention_state"] = "pending_delete"
+    else:
+        item["retention_state"] = None
+    item["origin_label"] = (
+        f"Policy: {item['schedule_name']}"
+        if item.get("schedule_name")
+        else ("Scheduled" if item.get("schedule_id") else "Manual")
+    )
+    item["can_remove_history"] = (
+        item.get("status") not in ("queued", "running")
+        and not (item.get("task_type") == "backup" and item.get("status") == "succeeded")
+    )
+    # Initial DB-recorded status (overlaid asynchronously by /api/backups/live-status)
+    status = item.get("status")
+    stage = item.get("stage")
+    if item["retention_state"] == "deleted":
+        item["db_status"] = "deleted"
+        item["db_status_label"] = "Deleted by retention"
+        item["db_status_tone"] = "muted"
+    elif status in ("queued", "running"):
+        item["db_status"] = "creating"
+        item["db_status_label"] = "Queued" if status == "queued" else "Creating"
+        item["db_status_tone"] = "info"
+    elif status == "failed" and stage == "unverified":
+        item["db_status"] = "unverified"
+        item["db_status_label"] = "Result unknown"
+        item["db_status_tone"] = "wait"
+    elif status == "failed":
+        item["db_status"] = "failed"
+        item["db_status_label"] = "Failed"
+        item["db_status_tone"] = "bad"
+    elif status == "cancelled":
+        item["db_status"] = "cancelled"
+        item["db_status_label"] = "Cancelled"
+        item["db_status_tone"] = "muted"
+    elif status == "succeeded" and item.get("source_backup_id"):
+        item["db_status"] = "recorded"
+        item["db_status_label"] = "Recorded"
+        item["db_status_tone"] = "ok"
+    else:
+        item["db_status"] = "recorded"
+        item["db_status_label"] = (status or "unknown").title()
+        item["db_status_tone"] = "muted"
+    return item
+
+
+def _backup_catalog_base_select():
+    source = clusters.alias("source_cluster")
+    child = tasks.alias("child_inc")
+    child_rd = retention_deletions.alias("child_rd")
+    parent = tasks.alias("parent_bk")
+    active_restore = tasks.alias("active_restore")
+    rd = retention_deletions.alias("rd")
+    sched = backup_schedules.alias("sched")
+    rp = retention_policies.alias("rp")
+
+    child_active_clause = and_(
+        child.c.task_type == "backup",
+        child.c.source_cluster_id == tasks.c.source_cluster_id,
+        child.c.parent_backup_id == tasks.c.source_backup_id,
+        tasks.c.source_backup_id.is_not(None),
+        tasks.c.source_backup_id != "",
+        or_(
+            child.c.status.in_(["queued", "running", "succeeded"]),
+            and_(child.c.status == "failed", child.c.stage == "unverified"),
+        ),
+        ~exists(
+            select(1).where(
+                child_rd.c.cluster_id == child.c.source_cluster_id,
+                child_rd.c.backup_id == child.c.source_backup_id,
+                child_rd.c.deleted_at.is_not(None),
+            )
+        ),
+    )
+    child_count_subq = (
+        select(func.count())
+        .select_from(child)
+        .where(child_active_clause)
+        .correlate(tasks)
+        .scalar_subquery()
+    )
+    parent_task_id_subq = (
+        select(parent.c.id)
+        .select_from(parent)
+        .where(
+            parent.c.task_type == "backup",
+            parent.c.source_cluster_id == tasks.c.source_cluster_id,
+            parent.c.source_backup_id == tasks.c.parent_backup_id,
+            tasks.c.parent_backup_id.is_not(None),
+            tasks.c.parent_backup_id != "",
+        )
+        .correlate(tasks)
+        .order_by(parent.c.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    has_active_restore_expr = exists(
+        select(1).where(
+            active_restore.c.task_type == "restore",
+            active_restore.c.source_cluster_id == tasks.c.source_cluster_id,
+            active_restore.c.source_backup_id == tasks.c.source_backup_id,
+            tasks.c.source_backup_id.is_not(None),
+            tasks.c.source_backup_id != "",
+            or_(
+                active_restore.c.status.in_(["queued", "running"]),
+                and_(
+                    active_restore.c.status == "failed",
+                    active_restore.c.stage == "unverified",
+                    active_restore.c.idempotency_key.is_not(None),
+                ),
+            ),
+        )
+    )
+    return (
+        select(
+            tasks,
+            source.c.name.label("source_cluster_name"),
+            sched.c.name.label("schedule_name"),
+            sched.c.retention_policy_id.label("retention_policy_id"),
+            rp.c.name.label("retention_policy_name"),
+            rd.c.requested_at.label("retention_requested_at"),
+            rd.c.attempted_at.label("retention_attempted_at"),
+            rd.c.deleted_at.label("retention_deleted_at"),
+            child_count_subq.label("child_count"),
+            parent_task_id_subq.label("parent_task_id"),
+            has_active_restore_expr.label("has_active_restore"),
+        )
+        .select_from(
+            tasks
+            .outerjoin(source, source.c.id == tasks.c.source_cluster_id)
+            .outerjoin(sched, sched.c.id == tasks.c.schedule_id)
+            .outerjoin(rp, rp.c.id == sched.c.retention_policy_id)
+            .outerjoin(
+                rd,
+                and_(
+                    rd.c.cluster_id == tasks.c.source_cluster_id,
+                    rd.c.backup_id == tasks.c.source_backup_id,
+                ),
+            )
+        )
+    )
+
+
+def count_backup_catalog(
+    cluster_id=None,
+    search=None,
+    backup_type=None,
+    task_status=None,
+    date_from=None,
+    date_to=None,
+):
+    with db_cursor() as conn:
+        query = _backup_catalog_filters(
+            select(func.count()).select_from(tasks),
+            conn=conn,
+            cluster_id=cluster_id,
+            search=search,
+            backup_type=backup_type,
+            task_status=task_status,
+            date_from=date_from,
+            date_to=date_to,
+        )
+        return int(conn.execute(query).scalar_one())
+
+
+def list_backup_catalog(
+    limit=20,
+    offset=0,
+    cluster_id=None,
+    search=None,
+    backup_type=None,
+    task_status=None,
+    date_from=None,
+    date_to=None,
+):
+    with db_cursor() as conn:
+        query = _backup_catalog_filters(
+            _backup_catalog_base_select(),
+            conn=conn,
+            cluster_id=cluster_id,
+            search=search,
+            backup_type=backup_type,
+            task_status=task_status,
+            date_from=date_from,
+            date_to=date_to,
+        )
+        rows = conn.execute(
+            query.order_by(tasks.c.created_at.desc(), tasks.c.id.desc()).limit(limit).offset(offset)
+        ).mappings()
+        return [_enrich_catalog_row(row) for row in rows]
+
+
+_MAX_PG_INT32 = 2_147_483_647
+
+
+def get_backup_catalog_detail(task_id):
+    if isinstance(task_id, bool) or not isinstance(task_id, int) or not (1 <= task_id <= _MAX_PG_INT32):
+        return None
+    ts_expr = func.coalesce(tasks.c.finished_at, tasks.c.updated_at, tasks.c.created_at)
+    child_rd = retention_deletions.alias("child_rd")
+    with db_cursor() as conn:
+        row = conn.execute(
+            _backup_catalog_base_select()
+            .where(tasks.c.task_type == "backup", tasks.c.id == task_id)
+        ).mappings().first()
+        if not row:
+            return None
+        item = _enrich_catalog_row(row)
+
+        children = []
+        if item.get("source_backup_id") and item.get("source_cluster_id"):
+            child_rows = conn.execute(
+                select(
+                    tasks.c.id,
+                    tasks.c.source_backup_id,
+                    tasks.c.volume_name,
+                    tasks.c.status,
+                    tasks.c.stage,
+                    tasks.c.finished_at,
+                    tasks.c.updated_at,
+                    tasks.c.created_at,
+                )
+                .where(
+                    tasks.c.task_type == "backup",
+                    tasks.c.source_cluster_id == item["source_cluster_id"],
+                    tasks.c.parent_backup_id == item["source_backup_id"],
+                    or_(
+                        tasks.c.status.in_(["queued", "running", "succeeded"]),
+                        and_(tasks.c.status == "failed", tasks.c.stage == "unverified"),
+                    ),
+                    ~exists(
+                        select(1).where(
+                            child_rd.c.cluster_id == tasks.c.source_cluster_id,
+                            child_rd.c.backup_id == tasks.c.source_backup_id,
+                            child_rd.c.deleted_at.is_not(None),
+                        )
+                    ),
+                )
+                .order_by(ts_expr.asc(), tasks.c.id.asc())
+            ).mappings()
+            children = [dict(c) for c in child_rows]
+        item["child_backups"] = children
+
+        is_last_copy = False
+        if (
+            item.get("status") == "succeeded"
+            and item.get("source_backup_id")
+            and item.get("source_cluster_id")
+            and item.get("volume_id")
+            and not item.get("retention_state")
+        ):
+            surviving = conn.execute(
+                select(func.count())
+                .select_from(tasks)
+                .where(
+                    tasks.c.task_type == "backup",
+                    tasks.c.status == "succeeded",
+                    tasks.c.source_cluster_id == item["source_cluster_id"],
+                    tasks.c.volume_id == item["volume_id"],
+                    tasks.c.source_backup_id.is_not(None),
+                    tasks.c.source_backup_id != "",
+                    ~_retention_started(),
+                )
+            ).scalar_one()
+            is_last_copy = int(surviving) <= 1
+        item["is_last_copy"] = is_last_copy
+        return item
+
+
+def list_backup_catalog_by_ids(task_ids):
+    """Resolve backup task IDs to authoritative (cluster_id, backup_id) records for live checks."""
+    unique_ids = []
+    seen = set()
+    for raw in task_ids:
+        if isinstance(raw, bool) or not isinstance(raw, int) or not (1 <= raw <= _MAX_PG_INT32):
+            continue
+        if raw not in seen:
+            seen.add(raw)
+            unique_ids.append(raw)
+        if len(unique_ids) >= 100:
+            break
+    if not unique_ids:
+        return []
+    source = clusters.alias("source_cluster")
+    rd = retention_deletions.alias("rd")
+    with db_cursor() as conn:
+        rows = conn.execute(
+            select(
+                tasks.c.id,
+                tasks.c.source_cluster_id,
+                tasks.c.source_backup_id,
+                tasks.c.status,
+                tasks.c.stage,
+                source.c.name.label("source_cluster_name"),
+                rd.c.requested_at.label("deletion_requested_at"),
+                rd.c.attempted_at.label("deletion_attempted_at"),
+                rd.c.deleted_at.label("deletion_deleted_at"),
+            )
+            .select_from(
+                tasks
+                .outerjoin(source, source.c.id == tasks.c.source_cluster_id)
+                .outerjoin(
+                    rd,
+                    and_(
+                        rd.c.cluster_id == tasks.c.source_cluster_id,
+                        rd.c.backup_id == tasks.c.source_backup_id,
+                    ),
+                )
+            )
+            .where(tasks.c.task_type == "backup", tasks.c.id.in_(unique_ids))
+        ).mappings()
+        return [dict(r) for r in rows]
 
 
 def count_recovery_points(search=None, cluster_id=None, utc_date=None):

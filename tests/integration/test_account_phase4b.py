@@ -225,7 +225,7 @@ def test_avatar_upload_resizes_strips_and_rejects_unsafe(app, client):
         assert served.status_code == 200
         assert served.headers["Content-Type"] in ("image/webp", "image/png")
         assert served.headers["X-Content-Type-Options"] == "nosniff"
-        assert "private" in served.headers["Cache-Control"]
+        assert served.headers["Cache-Control"] == "private, no-store"
         assert len(served.data) <= 128 * 1024
         with Image.open(io.BytesIO(served.data)) as decoded:
             assert decoded.size == (256, 256)
@@ -424,7 +424,7 @@ def test_sidebar_p3_semantics_and_99_plus_badge(client):
     assert '<button type="button" class="sidebar-user" id="sidebar-account-trigger"' in html
     assert '<button type="button" class="account-trigger" id="account-trigger"' in html
     assert 'id="account-menu" role="menu"' in html
-    assert 'data-count="142">99+<span class="sr-only"> (142 total) tasks needing attention</span>' in html
+    assert 'data-count="142" title="142 tasks needing attention">99+<span class="sr-only"> (142 total) tasks needing attention</span>' in html
     assert 'href="/account?tab=profile"' in html
     assert 'href="/account?tab=photo"' in html
     assert 'href="/account?tab=password"' in html

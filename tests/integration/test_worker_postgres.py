@@ -145,7 +145,7 @@ def test_restore_submission_from_protection_is_never_replayed(pg_app, failure):
         "username": "admin", "password": "test-password", "csrf_token": csrf_token(client),
     })
     url = f"/backups/{source_task_id}/restore"
-    form = {"dest_cluster_id": cluster, "target_mode": "new", "csrf_token": csrf_token(client, "/backups")}
+    form = {"dest_cluster_id": cluster, "target_mode": "new", "csrf_token": csrf_token(client, "/tasks")}
     assert client.post(url, data=form).status_code == 302
 
     api = Mock()
@@ -179,9 +179,9 @@ def test_restore_submission_from_protection_is_never_replayed(pg_app, failure):
     api.restore_backup.assert_called_once_with("backup", volume_id=None)
     api.wait_for_restore_status.assert_not_called()
 
-    attention = client.get("/backups?tab=attention")
-    assert f'action="/backups/{task_id}/delete"'.encode() not in attention.data
-    rejected = client.post(f"/backups/{task_id}/delete", data=form, follow_redirects=True)
+    attention = client.get("/tasks?tab=attention")
+    assert f'action="/tasks/{task_id}/delete"'.encode() not in attention.data
+    rejected = client.post(f"/tasks/{task_id}/delete", data=form, follow_redirects=True)
     assert b"requires confirmation before retrying" in rejected.data
 
     retry = client.post(url, data=form)
@@ -193,7 +193,7 @@ def test_restore_submission_from_protection_is_never_replayed(pg_app, failure):
     with pg_app.app_context(), db.worker_claim("restore") as task:
         assert task is None
     confirmed = client.post(url, data={**form, "confirmed_retry_task_id": task_id})
-    assert confirmed.location.endswith("/backups")
+    assert confirmed.location.endswith("/tasks")
     with pg_app.app_context(), db.worker_claim("restore") as task:
         assert task["id"] != task_id
 
@@ -213,7 +213,7 @@ def test_overwrite_retry_keeps_target_and_audits_only_the_consumed_confirmation(
         "username": "admin", "password": "test-password", "csrf_token": csrf_token(client),
     })
     url = f"/backups/{source_id}/restore"
-    form = {"dest_cluster_id": cluster, "csrf_token": csrf_token(client, "/backups")}
+    form = {"dest_cluster_id": cluster, "csrf_token": csrf_token(client, "/tasks")}
     overwrite = {
         **form, "target_mode": "existing", "dest_volume_id": "target-volume",
         "confirm_overwrite_volume_id": "target-volume",

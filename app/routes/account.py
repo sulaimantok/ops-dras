@@ -21,7 +21,7 @@ from werkzeug.security import check_password_hash
 
 from app import db
 from app.security.auth import get_current_user, login_required
-from config import INSECURE_ADMIN_PASSWORDS, MIN_ADMIN_PASSWORD_LENGTH
+from config import MIN_ADMIN_PASSWORD_LENGTH
 
 bp = Blueprint("account", __name__, url_prefix="/account")
 
@@ -236,7 +236,7 @@ def get_avatar(user_id):
         abort(404)
     response = Response(bytes(record["avatar_blob"]), mimetype=mime)
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Cache-Control"] = "private, max-age=300"
+    response.headers["Cache-Control"] = "private, no-store"
     return response
 
 
@@ -275,12 +275,10 @@ def change_password():
         flash("Current password is incorrect.", "error")
         return _render_account("password", status=400)
 
-    if not new_password.strip() or len(new_password) < MIN_ADMIN_PASSWORD_LENGTH:
-        flash(f"New password must be at least {MIN_ADMIN_PASSWORD_LENGTH} non-whitespace characters.", "error")
-        return _render_account("password", status=400)
-
-    if new_password.strip().lower() in INSECURE_ADMIN_PASSWORDS:
-        flash("New password cannot use a common or example placeholder value.", "error")
+    try:
+        db.validate_password(new_password, label="New password")
+    except ValueError as exc:
+        flash(str(exc), "error")
         return _render_account("password", status=400)
 
     if new_password != confirm_password:
@@ -304,7 +302,7 @@ def change_password():
         flash(str(exc), "error")
         return _render_account("password", status=400)
     if new_sv is None:
-        flash("Your password was changed in another session. Please try again.", "error")
+        flash("Your password was changed in another session. Reload this page or sign in again.", "error")
         return _render_account("password", status=409)
     session["sv"] = new_sv
     flash("Password updated. Other signed-in sessions have been signed out.", "success")

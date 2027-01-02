@@ -43,8 +43,8 @@ def _unauthenticated_response():
     endpoint = request.endpoint or ""
     if (
         request.path.startswith("/api/")
-        or endpoint == "backups.list_backups_fragment"
-        or request.path == "/backups/fragment"
+        or endpoint in {"backups.list_backups_fragment", "backups.list_backups_fragment_legacy"}
+        or request.path in {"/tasks/fragment", "/backups/fragment"}
     ):
         return jsonify({"error": "session_expired"}), 401
     return redirect(url_for("auth.login", next=request.path))
