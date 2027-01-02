@@ -129,6 +129,15 @@ or `change-me`. Existing deployments that already have an admin account in the
 database keep starting even if `DEFAULT_ADMIN_PASSWORD` is empty or removed after
 initial bootstrap.
 
+Starting in `v0.4.0`, deployments behind Nginx, Caddy, or another reverse proxy
+**must** set `TRUSTED_PROXIES` in `.env` before restarting the web container.
+Because `TRUSTED_PROXIES` defaults to empty (fail-closed), leaving it unset
+behind a proxy causes ops-dras to ignore `X-Forwarded-For` and bucket every
+user under the proxy peer IP, so 5 failed logins (`LOGIN_RATE_LIMIT_ATTEMPTS`)
+lock out **all** users for `LOGIN_RATE_LIMIT_WINDOW` seconds. See
+[HTTPS reverse proxy templates](#https-reverse-proxy-templates) for how to
+identify the exact proxy peer IP(s).
+
 #### Replace a legacy admin password
 
 On every startup, ops-dras checks all accounts with `role = 'admin'` against
@@ -186,16 +195,24 @@ To deploy behind either template:
    `ops-dras.example.internal` and certificate paths with your own, and enable
    the commented `Strict-Transport-Security` header only after HTTPS works
    end-to-end.
-4. Set `TRUSTED_PROXIES` in `.env` to the comma-separated IPs or CIDR ranges of
-   your reverse proxies (for example, `TRUSTED_PROXIES=172.16.0.0/12,127.0.0.1`).
-   By default `TRUSTED_PROXIES` is empty, so ops-dras ignores `X-Forwarded-For`
-   and rate-limits on the direct peer address only. When `TRUSTED_PROXIES` is
-   set and the peer address is inside that allowlist, ops-dras peels trusted
-   hops from `X-Forwarded-For` right-to-left and uses the first untrusted valid
-   IP (ignoring spoofed leftmost values). For a single-hop proxy, overwrite
-   `X-Forwarded-For` with the peer address (as shown in the templates); behind
-   multiple trusted proxies, append `X-Forwarded-For` and include every proxy
-   hop in `TRUSTED_PROXIES`.
+4. Set `TRUSTED_PROXIES` in `.env` to the exact comma-separated peer IP(s) or
+   narrow CIDR(s) seen by `ops-dras` (for example, `127.0.0.1` for a host
+   proxy, or the proxy container/bridge gateway IP shown by
+   `docker network inspect <network>`). Docker Compose bridge subnets vary by
+   host (including `192.168.0.0/16` pools), so **never** paste broad RFC 1918,
+   client, LAN, or VPN address ranges (and never `0.0.0.0/0` or `::/0`) into
+   `TRUSTED_PROXIES`. By default `TRUSTED_PROXIES` is empty, so ops-dras ignores
+   `X-Forwarded-For` and rate-limits on the direct peer address only (behind a
+   proxy, all logins share one bucket and lock out everyone after 5 failures).
+   When `TRUSTED_PROXIES` matches the peer address, ops-dras peels trusted hops
+   from `X-Forwarded-For` right-to-left and uses the first untrusted valid IP
+   (ignoring spoofed leftmost values). Hops formatted with ports, brackets, or
+   quotes (for example `203.0.113.10:443`, `[2001:db8::1]`, or `"203.0.113.10"`)
+   are rejected and fall back safely to the proxy peer address; the shipped
+   Nginx and Caddy templates emit bare IP literals. For a single-hop proxy,
+   overwrite `X-Forwarded-For` with the peer address (as shown in the
+   templates); behind multiple trusted proxies, append `X-Forwarded-For` and
+   list every proxy hop in `TRUSTED_PROXIES`.
 
 Note: `app/__init__.py` does not currently wrap the WSGI app in Werkzeug
 `ProxyFix`, so `request.scheme` inside Flask reflects `http` behind a plain

@@ -1,9 +1,11 @@
 """Client IP resolution and trusted-proxy validation helpers."""
 from functools import lru_cache
 import ipaddress
+import logging
 
 from flask import current_app, request
 
+logger = logging.getLogger(__name__)
 MAX_IP_LENGTH = 64
 
 
@@ -63,6 +65,11 @@ def parse_trusted_proxies(raw):
             network = ipaddress.IPv4Network(
                 (network.network_address.ipv4_mapped, mapped_prefixlen),
                 strict=False,
+            )
+        if network.prefixlen == 0:
+            logger.warning(
+                "TRUSTED_PROXIES includes %s (prefixlen 0), which trusts X-Forwarded-For from every peer IP.",
+                network,
             )
         networks.append(network)
     return tuple(networks)

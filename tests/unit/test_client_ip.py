@@ -1,8 +1,10 @@
 import ipaddress
+import logging
 
 import pytest
+from werkzeug.datastructures import Headers
 
-from app.security.network import parse_trusted_proxies, resolve_client_ip
+from app.security.network import get_client_ip, parse_trusted_proxies, resolve_client_ip
 
 
 def test_parse_trusted_proxies_empty_and_whitespace():
@@ -40,6 +42,22 @@ def test_parse_trusted_proxies_rejects_invalid_entries(raw):
 def test_parse_trusted_proxies_normalizes_ipv4_mapped_ipv6():
     assert parse_trusted_proxies("::ffff:10.0.0.1") == (ipaddress.ip_network("10.0.0.1/32"),)
     assert parse_trusted_proxies("::ffff:10.0.0.0/104") == (ipaddress.ip_network("10.0.0.0/8"),)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("0.0.0.0/0", "0.0.0.0/0"),
+        ("::/0", "::/0"),
+        ("::ffff:0:0/96", "0.0.0.0/0"),
+    ],
+)
+def test_parse_trusted_proxies_warns_on_prefixlen_zero(caplog, raw, expected):
+    parse_trusted_proxies.cache_clear()
+    with caplog.at_level(logging.WARNING, logger="app.security.network"):
+        networks = parse_trusted_proxies(raw)
+    assert networks == (ipaddress.ip_network(expected),)
+    assert any(expected in rec.message and "prefixlen 0" in rec.message for rec in caplog.records)
 
 
 def test_empty_trusted_proxies_ignores_xff():
@@ -104,6 +122,9 @@ def test_all_hops_trusted_falls_back_to_remote_addr():
         "198.51.100.20, not-an-ip",
         "198.51.100.20, ",
         "198.51.100.20, 2001:db8::1%eth0",
+        "198.51.100.20:443",
+        "[2001:db8::1]",
+        '"198.51.100.20"',
     ],
 )
 def test_malformed_or_oversized_xff_falls_back_to_remote_addr(spoofed_xff):
@@ -139,3 +160,17 @@ def test_ipv6_canonicalization_and_ipv4_mapped_matching():
 @pytest.mark.parametrize("remote_addr", [None, "", "not-an-ip", "x" * 100, "fe80::1%en0"])
 def test_invalid_remote_addr_returns_none(remote_addr):
     assert resolve_client_ip(remote_addr, x_forwarded_for="198.51.100.20", trusted_proxies="10.0.0.1") is None
+
+
+def test_get_client_ip_joins_separate_xff_header_entries(app, monkeypatch):
+    app.config["TRUSTED_PROXIES"] = "10.0.0.1"
+    multi_headers = Headers(
+        [
+            ("X-Forwarded-For", "1.2.3.4"),
+            ("X-Forwarded-For", "198.51.100.20"),
+        ]
+    )
+    with app.test_request_context("/login", environ_base={"REMOTE_ADDR": "10.0.0.1"}) as ctx:
+        monkeypatch.setattr(ctx.request, "headers", multi_headers)
+        assert ctx.request.headers.getlist("X-Forwarded-For") == ["1.2.3.4", "198.51.100.20"]
+        assert get_client_ip() == "198.51.100.20"

@@ -23,12 +23,13 @@ ops-dras.example.internal {
 	}
 
 	# Single-hop default: {remote_host} overwrites any client-supplied
-	# X-Forwarded-For header. Set TRUSTED_PROXIES in .env to Caddy's IP/CIDR
-	# (for example, 127.0.0.1,172.16.0.0/12) so ops-dras reads the forwarded
-	# client IP instead of sharing one rate-limit bucket across all users.
-	# Behind another trusted load balancer, configure Caddy's trusted_proxies
-	# globally and remove the X-Forwarded-For override below so Caddy appends
-	# cleanly and ops-dras peels trusted hops right-to-left.
+	# X-Forwarded-For header. Set TRUSTED_PROXIES in .env to the exact peer
+	# IP(s) ops-dras sees (e.g. 127.0.0.1 or the proxy container/gateway IP
+	# from `docker network inspect <network>`) so users behind Caddy do not
+	# share one login rate-limit bucket. Never include client, LAN, or VPN
+	# ranges. Behind another trusted load balancer, configure Caddy's
+	# trusted_proxies globally and remove the X-Forwarded-For override below
+	# so Caddy appends cleanly and ops-dras peels trusted hops right-to-left.
 	reverse_proxy 127.0.0.1:8080 {
 		header_up X-Forwarded-Proto {scheme}
 		header_up X-Forwarded-For {remote_host}
