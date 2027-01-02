@@ -6,15 +6,410 @@ talks to the Identity and Block Storage HTTP APIs directly with `requests`,
 since the app only needs a handful of calls (auth, list volumes, create
 backup, export/import record, restore).
 """
+import atexit
+from collections import OrderedDict
+import hashlib
+from http import cookiejar
+import json
 import logging
 import os
+import threading
 import time
 from urllib.parse import urlsplit
 from uuid import UUID
 
 import requests
+from requests.adapters import HTTPAdapter
 
 logger = logging.getLogger(__name__)
+
+MAX_POOL_SESSIONS_TOTAL = 24
+MAX_IDLE_SESSIONS_PER_KEY = 6
+SESSION_IDLE_TTL_SECONDS = 300.0
+SESSION_ACQUIRE_TIMEOUT_SECONDS = 5.0
+POOL_CONNECTIONS = 4
+POOL_MAXSIZE = 8
+
+
+class _PoolEntry:
+    __slots__ = ("key", "session", "last_used", "generation", "retired")
+
+    def __init__(self, key, session, last_used, generation):
+        self.key = key
+        self.session = session
+        self.last_used = last_used
+        self.generation = generation
+        self.retired = False
+
+
+class _LeasedResponse:
+    """Wrap a streaming Response so its session lease releases strictly when closed."""
+
+    def __init__(self, response, release_fn):
+        self._response = response
+        self._release_fn = release_fn
+        self._released = False
+
+    def close(self):
+        try:
+            if hasattr(self._response, "close"):
+                return self._response.close()
+            return None
+        finally:
+            if not self._released:
+                self._released = True
+                self._release_fn(evict=True)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
+
+    def __getattr__(self, name):
+        return getattr(self._response, name)
+
+
+_pool_cond = threading.Condition(threading.Lock())
+_idle_order = OrderedDict()
+_idle_by_key = {}
+_in_use_sessions = {}
+_creating_sessions = 0
+_pool_generation = 0
+_pool_metrics = {
+    "hits": 0,
+    "misses": 0,
+    "evictions": 0,
+    "expired": 0,
+    "closed": 0,
+    "exhausted": 0,
+    "peak_total": 0,
+}
+
+
+def _reset_pool_after_fork():
+    """Discard inherited parent socket references in a forked child without closing parent FDs."""
+    global _pool_cond, _creating_sessions, _pool_generation
+    _pool_cond = threading.Condition(threading.Lock())
+    _idle_order.clear()
+    _idle_by_key.clear()
+    _in_use_sessions.clear()
+    _creating_sessions = 0
+    _pool_generation += 1
+    for metric in _pool_metrics:
+        _pool_metrics[metric] = 0
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_pool_after_fork)
+
+
+class _RejectAllCookies(cookiejar.CookiePolicy):
+    netscape = True
+    rfc2965 = False
+    hide_cookie2 = False
+
+    def set_ok(self, cookie, request):
+        return False
+
+    def return_ok(self, cookie, request):
+        return False
+
+    def domain_return_ok(self, domain, request):
+        return False
+
+    def path_return_ok(self, path, request):
+        return False
+
+
+def _new_isolated_session():
+    session = requests.Session()
+    # Never inherit ambient proxies, .netrc, or REQUESTS_CA_BUNDLE overrides.
+    session.trust_env = False
+    session.cookies.set_policy(_RejectAllCookies())
+    adapter = HTTPAdapter(
+        pool_connections=POOL_CONNECTIONS,
+        pool_maxsize=POOL_MAXSIZE,
+        max_retries=0,
+        pool_block=True,
+    )
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
+
+
+def _ca_stat_signature(verify):
+    if not isinstance(verify, str):
+        return None
+    try:
+        st = os.stat(verify)
+    except OSError:
+        return ("missing",)
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _safe_close_session(session):
+    try:
+        session.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _close_sessions(sessions):
+    for session in sessions:
+        _safe_close_session(session)
+
+
+def _remove_idle_entry_locked(entry):
+    _idle_order.pop(id(entry.session), None)
+    bucket = _idle_by_key.get(entry.key)
+    if bucket is not None:
+        try:
+            bucket.remove(entry)
+        except ValueError:
+            pass
+        if not bucket:
+            del _idle_by_key[entry.key]
+
+
+def _prune_expired_locked(now):
+    if SESSION_IDLE_TTL_SECONDS <= 0:
+        expired = list(_idle_order.values())
+        _idle_order.clear()
+        _idle_by_key.clear()
+        _pool_metrics["expired"] += len(expired)
+        _pool_metrics["closed"] += len(expired)
+        return [entry.session for entry in expired]
+
+    to_close = []
+    while _idle_order:
+        _sid, oldest = next(iter(_idle_order.items()))
+        if now - oldest.last_used < SESSION_IDLE_TTL_SECONDS:
+            break
+        _remove_idle_entry_locked(oldest)
+        to_close.append(oldest.session)
+    if to_close:
+        _pool_metrics["expired"] += len(to_close)
+        _pool_metrics["closed"] += len(to_close)
+    return to_close
+
+
+def _total_slots_locked():
+    return len(_idle_order) + len(_in_use_sessions) + _creating_sessions
+
+
+def _record_peak_locked():
+    total = _total_slots_locked()
+    if total > _pool_metrics["peak_total"]:
+        _pool_metrics["peak_total"] = total
+
+
+def _acquire_session(key, *, deadline=None):
+    """Lease an exclusive requests.Session within the atomic total (active + idle) cap."""
+    global _creating_sessions
+    wait_deadline = deadline if deadline is not None else (time.monotonic() + SESSION_ACQUIRE_TIMEOUT_SECONDS)
+    to_close = []
+    entry = None
+    gen = 0
+    exhausted = False
+
+    with _pool_cond:
+        while True:
+            now = time.monotonic()
+            to_close.extend(_prune_expired_locked(now))
+            bucket = _idle_by_key.get(key)
+            if bucket:
+                entry = bucket.pop()
+                if not bucket:
+                    del _idle_by_key[key]
+                _idle_order.pop(id(entry.session), None)
+                _in_use_sessions[id(entry.session)] = entry
+                _pool_metrics["hits"] += 1
+                _record_peak_locked()
+                break
+
+            if _total_slots_locked() < MAX_POOL_SESSIONS_TOTAL:
+                _creating_sessions += 1
+                gen = _pool_generation
+                _pool_metrics["misses"] += 1
+                _record_peak_locked()
+                break
+
+            if _idle_order:
+                _sid, old = _idle_order.popitem(last=False)
+                old_bucket = _idle_by_key.get(old.key)
+                if old_bucket is not None:
+                    try:
+                        old_bucket.remove(old)
+                    except ValueError:
+                        pass
+                    if not old_bucket:
+                        del _idle_by_key[old.key]
+                to_close.append(old.session)
+                _pool_metrics["evictions"] += 1
+                _pool_metrics["closed"] += 1
+                _creating_sessions += 1
+                gen = _pool_generation
+                _pool_metrics["misses"] += 1
+                _record_peak_locked()
+                break
+
+            remaining = wait_deadline - time.monotonic()
+            if remaining <= 0:
+                _pool_metrics["exhausted"] += 1
+                exhausted = True
+                break
+            _pool_cond.wait(timeout=remaining)
+
+    if to_close:
+        _close_sessions(to_close)
+
+    if entry is not None:
+        return entry
+
+    if exhausted:
+        raise OpenStackError(
+            "Connection pool capacity reached; try again shortly.",
+            code="pool_exhausted",
+            retryable=True,
+        )
+
+    # Create Session/HTTPAdapter outside the lock so TLS setup never blocks other threads.
+    try:
+        session = _new_isolated_session()
+    except BaseException:
+        with _pool_cond:
+            _creating_sessions -= 1
+            _pool_cond.notify_all()
+        raise
+
+    now = time.monotonic()
+    with _pool_cond:
+        _creating_sessions -= 1
+        entry = _PoolEntry(key, session, now, gen)
+        if _pool_generation != gen:
+            entry.retired = True
+        _in_use_sessions[id(session)] = entry
+        _record_peak_locked()
+    return entry
+
+
+def _release_session(entry, *, evict=False):
+    """Return a leased session or close it outside the lock; never blocks waiting for a slot."""
+    now = time.monotonic()
+    to_close = []
+    with _pool_cond:
+        _in_use_sessions.pop(id(entry.session), None)
+        to_close.extend(_prune_expired_locked(now))
+        keep = (
+            not evict
+            and not entry.retired
+            and entry.generation == _pool_generation
+            and MAX_IDLE_SESSIONS_PER_KEY > 0
+            and MAX_POOL_SESSIONS_TOTAL > 0
+        )
+        if not keep:
+            to_close.append(entry.session)
+            _pool_metrics["closed"] += 1
+        else:
+            bucket = _idle_by_key.get(entry.key)
+            while bucket and len(bucket) >= MAX_IDLE_SESSIONS_PER_KEY:
+                old = bucket.pop(0)
+                _idle_order.pop(id(old.session), None)
+                to_close.append(old.session)
+                _pool_metrics["evictions"] += 1
+                _pool_metrics["closed"] += 1
+            while _total_slots_locked() >= MAX_POOL_SESSIONS_TOTAL and _idle_order:
+                _sid, old = _idle_order.popitem(last=False)
+                old_bucket = _idle_by_key.get(old.key)
+                if old_bucket is not None:
+                    try:
+                        old_bucket.remove(old)
+                    except ValueError:
+                        pass
+                    if not old_bucket:
+                        del _idle_by_key[old.key]
+                to_close.append(old.session)
+                _pool_metrics["evictions"] += 1
+                _pool_metrics["closed"] += 1
+            if _total_slots_locked() < MAX_POOL_SESSIONS_TOTAL:
+                entry.last_used = now
+                _idle_by_key.setdefault(entry.key, []).append(entry)
+                _idle_order[id(entry.session)] = entry
+                _record_peak_locked()
+            else:
+                to_close.append(entry.session)
+                _pool_metrics["closed"] += 1
+        _pool_cond.notify_all()
+
+    if to_close:
+        _close_sessions(to_close)
+
+
+def prune_idle_sessions():
+    """Close idle pooled sessions past SESSION_IDLE_TTL_SECONDS without touching active leases."""
+    now = time.monotonic()
+    with _pool_cond:
+        to_close = _prune_expired_locked(now)
+        if to_close:
+            _pool_cond.notify_all()
+    if to_close:
+        _close_sessions(to_close)
+    return len(to_close)
+
+
+def close_thread_pools():
+    """Backwards-compatible hook; sessions use a process-wide lease pool with TTL pruning."""
+    return prune_idle_sessions()
+
+
+def clear_connection_pools():
+    """Close all idle sessions immediately and retire active leases to close on release."""
+    global _pool_generation
+    with _pool_cond:
+        _pool_generation += 1
+        idle_sessions = [entry.session for entry in _idle_order.values()]
+        _idle_order.clear()
+        _idle_by_key.clear()
+        for entry in _in_use_sessions.values():
+            entry.retired = True
+        for metric in _pool_metrics:
+            _pool_metrics[metric] = 0
+        _pool_cond.notify_all()
+    if idle_sessions:
+        _close_sessions(idle_sessions)
+
+
+def get_pool_stats():
+    """Return non-secret process-wide connection pool metrics."""
+    with _pool_cond:
+        idle_count = len(_idle_order)
+        in_use_count = len(_in_use_sessions)
+        creating_count = _creating_sessions
+        return {
+            "idle_sessions": idle_count,
+            "in_use_sessions": in_use_count,
+            "creating_sessions": creating_count,
+            "active_sessions": idle_count + in_use_count + creating_count,
+            "total_sessions": idle_count + in_use_count + creating_count,
+            "idle_keys": len(_idle_by_key),
+            "max_total": MAX_POOL_SESSIONS_TOTAL,
+            "max_idle_per_key": MAX_IDLE_SESSIONS_PER_KEY,
+            "idle_ttl_seconds": SESSION_IDLE_TTL_SECONDS,
+            "pool_connections": POOL_CONNECTIONS,
+            "pool_maxsize": POOL_MAXSIZE,
+            "hits": _pool_metrics["hits"],
+            "misses": _pool_metrics["misses"],
+            "evictions": _pool_metrics["evictions"],
+            "expired": _pool_metrics["expired"],
+            "closed": _pool_metrics["closed"],
+            "exhausted": _pool_metrics["exhausted"],
+            "peak_total": _pool_metrics["peak_total"],
+        }
+
+
+atexit.register(clear_connection_pools)
 
 
 class OpenStackError(Exception):
@@ -80,6 +475,8 @@ def friendly_cluster_error(cluster_name, exc):
         )
     elif code in {"timeout", "keystone_network", "cinder_network"}:
         summary = f"{cluster_name} is not responding. Check the cluster in Clusters or try again."
+    elif code == "pool_exhausted":
+        summary = f"{cluster_name} is busy right now. Try again shortly."
     elif code == "keystone_auth" and status is not None and 300 <= status < 400:
         summary = (
             f"Keystone redirected the authentication request on {cluster_name} (HTTP {status}). "
@@ -171,6 +568,71 @@ class OpenStackClient:
         self._token = None
         self._cinder_endpoint = None
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
+
+    def close(self):
+        """Release transient auth state; sockets remain managed by the bounded thread pool."""
+        self._token = None
+        self._cinder_endpoint = None
+
+    def _pool_key(self, verify):
+        """Digest credential + TLS CA context so distinct tenants/CAs never share sockets."""
+        material = [
+            self.auth_url,
+            self.auth_method,
+            self.username,
+            self.password,
+            self.app_cred_id,
+            self.app_cred_secret,
+            self.project_name,
+            self.project_id,
+            self.user_domain,
+            self.project_domain,
+            self.region or "",
+            bool(self.verify_ssl),
+            verify if isinstance(verify, str) else bool(verify),
+            _ca_stat_signature(verify),
+        ]
+        encoded = json.dumps(material, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    def _send_leased(self, method, url, verify, **kwargs):
+        # Always force redirects off on every outbound request.
+        kwargs["allow_redirects"] = False
+        kwargs["verify"] = verify
+        pool_key = self._pool_key(verify)
+        entry = _acquire_session(pool_key, deadline=self._deadline)
+        released = False
+
+        def release_fn(*, evict=False):
+            nonlocal released
+            if not released:
+                released = True
+                _release_session(entry, evict=evict)
+
+        try:
+            resp = entry.session.request(method, url, **kwargs)
+            return resp, release_fn
+        except (requests.exceptions.SSLError, requests.exceptions.Timeout, requests.exceptions.ConnectionError):
+            release_fn(evict=True)
+            raise
+        except OSError:
+            release_fn(evict=isinstance(verify, str))
+            raise
+        except BaseException:
+            release_fn(evict=True)
+            raise
+
+    def _send(self, method, url, verify, **kwargs):
+        resp, release_fn = self._send_leased(method, url, verify, **kwargs)
+        release_fn(evict=False)
+        return resp
+
     def _resolve_verify(self):
         if not self.verify_ssl:
             return False
@@ -243,12 +705,12 @@ class OpenStackClient:
         timeout = self._effective_timeout(cap=self._auth_timeout)
         verify = self._resolve_verify()
         try:
-            resp = requests.post(
+            resp = self._send(
+                "POST",
                 url,
+                verify=verify,
                 json=self._build_auth_payload(),
                 timeout=timeout,
-                verify=verify,
-                allow_redirects=False,
             )
         except requests.exceptions.SSLError:
             raise OpenStackError(
@@ -271,22 +733,26 @@ class OpenStackClient:
                 code="keystone_network", retryable=False,
             ) from None
 
-        if 300 <= resp.status_code < 400:
-            raise OpenStackError(
-                f"Keystone redirected the authentication request (HTTP {resp.status_code}). "
-                "Replace the Auth URL in Clusters with the final address.",
-                code="keystone_auth", http_status=resp.status_code,
-                retryable=False,
-            )
-        if resp.status_code != 201:
-            raise OpenStackError(
-                f"Keystone authentication failed (HTTP {resp.status_code})",
-                code="keystone_auth", http_status=resp.status_code,
-                retryable=resp.status_code == 429 or resp.status_code >= 500,
-            )
+        try:
+            if 300 <= resp.status_code < 400:
+                raise OpenStackError(
+                    f"Keystone redirected the authentication request (HTTP {resp.status_code}). "
+                    "Replace the Auth URL in Clusters with the final address.",
+                    code="keystone_auth", http_status=resp.status_code,
+                    retryable=False,
+                )
+            if resp.status_code != 201:
+                raise OpenStackError(
+                    f"Keystone authentication failed (HTTP {resp.status_code})",
+                    code="keystone_auth", http_status=resp.status_code,
+                    retryable=resp.status_code == 429 or resp.status_code >= 500,
+                )
 
-        token = resp.headers.get("X-Subject-Token")
-        payload = self._json(resp, url)
+            token = resp.headers.get("X-Subject-Token")
+            payload = self._json(resp, url)
+        finally:
+            if hasattr(resp, "close"):
+                resp.close()
         if not isinstance(payload, dict) or not isinstance(payload.get("token"), dict):
             raise OpenStackError(
                 "Keystone authentication response is missing the token payload",
@@ -411,11 +877,13 @@ class OpenStackClient:
         headers = self._headers()
         timeout = self._effective_timeout()
         verify = self._resolve_verify()
+        is_stream = bool(kwargs.get("stream", False))
         try:
-            resp = requests.request(
-                method, url, headers=headers, timeout=timeout,
-                verify=verify, allow_redirects=False, **kwargs,
+            resp, release_fn = self._send_leased(
+                method, url, verify=verify, headers=headers, timeout=timeout, **kwargs,
             )
+        except OpenStackError:
+            raise
         except requests.exceptions.SSLError:
             raise OpenStackError(
                 "TLS verification failed for Cinder",
@@ -438,14 +906,22 @@ class OpenStackClient:
             ) from None
 
         if resp.status_code == 401 and retry_on_401:
+            try:
+                if hasattr(resp, "close"):
+                    resp.close()
+            finally:
+                release_fn(evict=is_stream)
             self._token = None
             self._cinder_endpoint = None
             return self._request(
                 method, path, retry_on_401=False, reject_redirects=reject_redirects, **kwargs,
             )
         if reject_redirects and 300 <= resp.status_code < 400:
-            if kwargs.get("stream"):
-                resp.close()
+            try:
+                if hasattr(resp, "close"):
+                    resp.close()
+            finally:
+                release_fn(evict=is_stream)
             raise OpenStackError(
                 f"Cinder redirected the request (HTTP {resp.status_code}). "
                 "Check the block-storage endpoint in the service catalog.",
@@ -453,13 +929,19 @@ class OpenStackClient:
                 retryable=False,
             )
         if resp.status_code >= 400:
-            if kwargs.get("stream"):
-                resp.close()
+            try:
+                if hasattr(resp, "close"):
+                    resp.close()
+            finally:
+                release_fn(evict=is_stream)
             raise OpenStackError(
                 f"Cinder rejected the request (HTTP {resp.status_code})",
                 code="cinder_http", http_status=resp.status_code,
                 retryable=resp.status_code == 429 or resp.status_code >= 500,
             )
+        if is_stream:
+            return _LeasedResponse(resp, release_fn)
+        release_fn(evict=False)
         return resp
 
     # ------------------------------------------------------------------

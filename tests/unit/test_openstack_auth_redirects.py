@@ -88,7 +88,7 @@ def _auth_success_response(token="issued-tok-123"):
 
 @pytest.mark.parametrize("status_code", REDIRECT_STATUSES)
 @pytest.mark.parametrize("auth_method", ["password", "application_credential"])
-@patch("app.services.openstack.requests.post")
+@patch("requests.Session.request")
 def test_keystone_auth_rejects_redirects_without_leaking_secrets(post, auth_method, status_code, caplog):
     caplog.set_level(logging.DEBUG)
     post.return_value = _redirect_response(status_code)
@@ -191,7 +191,7 @@ def test_keystone_auth_loopback_never_follows_redirect(status_code, caplog):
 
 
 @pytest.mark.parametrize("auth_method", ["password", "application_credential"])
-@patch("app.services.openstack.requests.post")
+@patch("requests.Session.request")
 def test_keystone_auth_201_succeeds_with_redirects_disabled(post, auth_method):
     post.return_value = _auth_success_response("tok-ok-201")
     client = OpenStackClient(_cluster_cfg(auth_method=auth_method))
@@ -218,7 +218,7 @@ def test_keystone_auth_201_succeeds_with_redirects_disabled(post, auth_method):
         lambda c: c.import_record("svc", "url"),
     ],
 )
-@patch("app.services.openstack.requests.request")
+@patch("requests.Session.request")
 def test_cinder_requests_disable_and_reject_redirects(request, operation, status_code, caplog):
     caplog.set_level(logging.DEBUG)
     resp = _redirect_response(status_code)
@@ -243,11 +243,9 @@ def test_cinder_requests_disable_and_reject_redirects(request, operation, status
         assert forbidden not in caplog.text
 
 
-@patch("app.services.openstack.requests.request")
-@patch("app.services.openstack.requests.post")
-def test_inspect_connection_rejects_cinder_redirect(post, request):
-    post.return_value = _auth_success_response("tok-inspect")
-    request.return_value = _redirect_response(307)
+@patch("requests.Session.request")
+def test_inspect_connection_rejects_cinder_redirect(session_request):
+    session_request.side_effect = [_auth_success_response("tok-inspect"), _redirect_response(307)]
     client = OpenStackClient(_cluster_cfg())
 
     with pytest.raises(OpenStackError) as error:
@@ -256,11 +254,11 @@ def test_inspect_connection_rejects_cinder_redirect(post, request):
     assert error.value.code == "cinder_redirect"
     assert error.value.http_status == 307
     assert error.value.retryable is False
-    assert post.call_args.kwargs["allow_redirects"] is False
-    assert request.call_args.kwargs["allow_redirects"] is False
+    assert session_request.call_count == 2
+    assert all(c.kwargs["allow_redirects"] is False for c in session_request.call_args_list)
 
 
-@patch("app.services.openstack.requests.request")
+@patch("requests.Session.request")
 def test_internal_request_overrides_allow_redirects_true_and_closes_stream(request):
     resp = _redirect_response(308)
     request.return_value = resp
@@ -276,12 +274,10 @@ def test_internal_request_overrides_allow_redirects_true_and_closes_stream(reque
     resp.close.assert_called_once()
 
 
-@patch("app.services.openstack.requests.request")
-@patch("app.services.openstack.requests.post")
-def test_401_retry_keeps_redirects_disabled_and_rejects_redirect(post, request):
+@patch("requests.Session.request")
+def test_401_retry_keeps_redirects_disabled_and_rejects_redirect(session_request):
     expired = Mock(status_code=401, url="https://cinder.example/v3/project-id/volumes/detail", text="expired")
-    post.return_value = _auth_success_response("tok-refreshed")
-    request.side_effect = [expired, _redirect_response(307)]
+    session_request.side_effect = [expired, _auth_success_response("tok-refreshed"), _redirect_response(307)]
     client = _authenticated_client()
 
     with pytest.raises(OpenStackError) as error:
@@ -289,14 +285,12 @@ def test_401_retry_keeps_redirects_disabled_and_rejects_redirect(post, request):
 
     assert error.value.code == "cinder_redirect"
     assert error.value.http_status == 307
-    assert post.call_count == 1
-    assert post.call_args.kwargs["allow_redirects"] is False
-    assert request.call_count == 2
-    assert all(c.kwargs["allow_redirects"] is False for c in request.call_args_list)
+    assert session_request.call_count == 3
+    assert all(c.kwargs["allow_redirects"] is False for c in session_request.call_args_list)
 
 
 @pytest.mark.parametrize("status_code", [307, 308])
-@patch("app.services.openstack.requests.request")
+@patch("requests.Session.request")
 def test_delete_and_restore_preserve_unknown_outcome_codes_on_redirect(request, status_code):
     resp = _redirect_response(status_code)
     resp.__enter__ = Mock(return_value=resp)

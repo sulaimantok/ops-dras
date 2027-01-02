@@ -10,6 +10,8 @@ backups/
 deploy/
 tests/
 docs/
+frontend/node_modules/
+app/static/dist/
 .github/
 .DS_Store
 .git/

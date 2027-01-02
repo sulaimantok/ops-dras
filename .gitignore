@@ -30,3 +30,7 @@ deploy/
 *.pem
 *.key
 *.crt
+
+# Frontend build artifacts & dependencies (compiled into app/static/dist in Docker).
+frontend/node_modules/
+app/static/dist/

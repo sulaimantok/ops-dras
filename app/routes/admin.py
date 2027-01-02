@@ -3,6 +3,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app import db
 from app.security.auth import get_current_user, roles_required
+from app.security.network import get_client_ip
 
 bp = Blueprint("admin", __name__, url_prefix="/admin")
 
@@ -23,7 +24,7 @@ def create_user():
     except (ValueError, IntegrityError):
         flash("Unable to create user: username may already exist or the input is invalid", "error")
         return redirect(url_for("admin.index"))
-    db.create_audit_log(get_current_user()["username"], "user.created", "user", user_id, f"{username}:{role}", request.remote_addr)
+    db.create_audit_log(get_current_user()["username"], "user.created", "user", user_id, f"{username}:{role}", get_client_ip())
     flash(f"User '{username}' created", "success")
     return redirect(url_for("admin.index"))
 
@@ -42,6 +43,6 @@ def update_role(username):
         flash(str(exc), "error")
         return redirect(url_for("admin.index"))
     if changed:
-        db.create_audit_log(actor, "user.role_updated", "user", username, role, request.remote_addr)
+        db.create_audit_log(actor, "user.role_updated", "user", username, role, get_client_ip())
         flash(f"Role for '{username}' updated", "success")
     return redirect(url_for("admin.index"))

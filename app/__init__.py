@@ -54,7 +54,7 @@ def create_app(config_object=Config):
             "static",
             "backups.list_backups_fragment",
             "backups.list_backups_fragment_legacy",
-        ) or endpoint.startswith("api."):
+        ) or endpoint.startswith(("api.", "api_v1.")):
             return 0
         cached = getattr(g, "attention_count", None)
         if cached is not None:
@@ -86,6 +86,7 @@ def create_app(config_object=Config):
     from app.routes.backup_catalog import bp as backup_catalog_bp
     from app.routes.clusters import bp as clusters_bp
     from app.routes.api import bp as api_bp
+    from app.routes.api_v1 import bp as api_v1_bp
     from app.routes.dashboard import bp as dashboard_bp
     from app.routes.admin import bp as admin_bp
     from app.routes.protection import bp as protection_bp
@@ -99,6 +100,7 @@ def create_app(config_object=Config):
     app.register_blueprint(backup_catalog_bp)
     app.register_blueprint(clusters_bp)
     app.register_blueprint(api_bp)
+    app.register_blueprint(api_v1_bp)
     app.register_blueprint(dashboard_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(protection_bp)

@@ -316,7 +316,7 @@ class TestBackupPostgresScript(unittest.TestCase):
                 "gzip",
                 f'case "$*" in\n'
                 f'  *-t*|*-dc*) exec "{real_gzip}" "$@" ;;\n'
-                f'  *) printf "not valid gzip"; exit 0 ;;\n'
+                f'  *) cat >/dev/null; printf "not valid gzip"; exit 0 ;;\n'
                 f'esac',
             )
 

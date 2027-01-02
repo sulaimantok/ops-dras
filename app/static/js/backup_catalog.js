@@ -34,6 +34,7 @@
   const deleteConfirmSubmit = document.getElementById("delete-confirm-submit");
 
   const REFRESH_INTERVAL_MS = 30000;
+  const FAST_REFRESH_INTERVAL_MS = 5000;
   const DEBOUNCE_MS = 280;
   const LIVE_STATUS_CAP = 100;
   const UNKNOWN_OUTCOME_HOLD_MS = 30000;
@@ -679,11 +680,19 @@
     }
   }
 
+  function hasActiveCinderDeletion() {
+    if (!lastPayload || !lastPayload.statuses || typeof lastPayload.statuses !== "object") return false;
+    return Object.values(lastPayload.statuses).some(
+      (entry) => entry && entry.live_status === "deleting" && !hasExplicitDeletionMarker(entry)
+    );
+  }
+
   function scheduleRefresh() {
     window.clearTimeout(refreshTimer);
     if (stopped || document.hidden || !liveBar) return;
     if (!getLiveIds()) return;
-    refreshTimer = window.setTimeout(() => fetchLiveStatus(false), REFRESH_INTERVAL_MS);
+    const delay = hasActiveCinderDeletion() ? FAST_REFRESH_INTERVAL_MS : REFRESH_INTERVAL_MS;
+    refreshTimer = window.setTimeout(() => fetchLiveStatus(false), delay);
   }
 
   async function fetchLiveStatus(fresh) {
@@ -903,7 +912,14 @@
         detail: `Cinder returned status "available"${checkedSuffix}.`,
         state: "pass",
       });
-    } else if (liveStatus === "deleting" || liveStatus === "error_deleting") {
+    } else if (liveStatus === "deleting") {
+      guards.push({
+        label: "Live OpenStack Cinder status",
+        detail: `Deletion in progress: Cinder reports "deleting"${checkedSuffix}. Re-checking shortly.`,
+        state: "warn",
+      });
+      hardReasons.push("Deletion in progress in OpenStack Cinder (must be \"available\").");
+    } else if (liveStatus === "error_deleting") {
       guards.push({
         label: "Live OpenStack Cinder status",
         detail: `Cinder returned "${liveStatus}"${checkedSuffix}. Verify this backup in OpenStack Cinder.`,

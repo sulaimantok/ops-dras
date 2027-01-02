@@ -229,6 +229,16 @@ Recommended sizes and network rules are in
   (`/api/v1` OpenAPI, gradual React/TS/Vite static UI), HTTP connection pooling,
   and four findings (neutral login, all-cluster inventory, menu consistency, and
   `pending` vs `unknown` state separation).
+  *Local candidate status (branch `sulaimantok/feat/v050-ui-api`, unreleased):*
+  implements a process-wide bounded lease-based credential- and CA-isolated
+  `requests.Session` pool with a bounded shared inventory executor, default
+  all-cluster Volume Inventory with shared deadline and partial-failure retry,
+  REST `/api/v1` with OpenAPI 3.1, static React/TS/Vite view at `/app/volumes`
+  using Tailwind CSS (`preflight: false`) and shadcn/ui components bound to
+  existing `style.css` tokens (non-root container user remains a follow-up),
+  neutral login, unified **Add channel** modal, `get_client_ip()` audit logging,
+  and `Deletion in progress` vs `Result unknown` separation. See
+  [v0.5.0 local candidate implementation](docs/high-level-design.md#hybrid-uiapi-foundation-v050-local-candidate-not-yet-released).
 - **v0.6.0 (active target, not yet released):** whole OpenStack VM Recovery
   (automatic rebuild of a boot-from-volume VM with its root and data disks,
   ports, and security groups, left `SHUTOFF` with no floating IP) and approved,

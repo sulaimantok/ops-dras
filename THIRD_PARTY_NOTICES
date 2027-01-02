@@ -309,6 +309,16 @@ Bundled frontend assets (shipped in the container image)
    Source:       https://github.com/IBM/plex/releases/tag/%40ibm%2Fplex-sans-variable%400.2.0
    License text: third_party_licenses/ibm-plex-sans-OFL.txt
 
+2. React / shadcn/ui static bundle dependencies (compiled via Vite during Docker build, pinned in frontend/package-lock.json; no Node.js runtime shipped):
+   - react@18.3.1 (MIT) — https://github.com/facebook/react
+   - react-dom@18.3.1 (MIT) — https://github.com/facebook/react
+   - @radix-ui/react-slot@1.1.1 (MIT) — https://github.com/radix-ui/primitives
+   - class-variance-authority@0.7.1 (Apache-2.0) — https://github.com/joe-bell/cva
+   - clsx@2.1.1 (MIT) — https://github.com/lukeed/clsx
+   - lucide-react@0.469.0 (ISC) — https://github.com/lucide-icons/lucide
+   - tailwind-merge@2.6.0 (MIT) — https://github.com/dcastil/tailwind-merge
+   Build-time only (not shipped in runtime image): tailwindcss@3.4.17 (MIT), postcss@8.4.49 (MIT), autoprefixer@10.4.20 (MIT), vite@5.4.11 (MIT), @vitejs/plugin-react@4.3.4 (MIT), typescript@5.7.2 (Apache-2.0).
+
 Documentation assets (repository only, not in the container image)
 ------------------------------------------------------------------
 

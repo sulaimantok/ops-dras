@@ -50,8 +50,19 @@ failed operations, and recent backup/restore activity.
 ## Volume inventory
 
 The Volumes page provides the native Cinder inventory and a quick backup action
-for each volume. Operators select a source cluster, review volume state and
-bootability, then choose a backup mode.
+for each volume. By default in the unreleased `v0.5.0` candidate, inventory
+loads across all configured clusters in parallel using a single shared deadline,
+with filters for search (name, UUID, cluster), cluster, state, backup coverage,
+bootable flag, and sorting. When one cluster fails, healthy clusters remain
+visible alongside sanitized per-cluster errors and **Retry cluster** / **Retry
+all** controls. An interactive React + TypeScript view of the same inventory is
+served statically from `/app/volumes` (backed by `/api/v1/volumes`, with zero
+Node runtime container).
+
+Note on cluster access: `ops-dras` does not store per-user cluster ACLs. All
+authenticated users can view registered clusters and volume inventory; RBAC
+restricts write actions (`viewer` read-only, `operator` backup/restore/schedules,
+`admin` cluster CRUD, policies, notifications, users, and manual backup delete).
 
 ![Cinder volume inventory with backup mode selection and backup actions](images/volumes.png)
 
