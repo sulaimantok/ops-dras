@@ -5,6 +5,13 @@ All notable changes to ops-dras will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.5.0](https://github.com/sulaimantok/ops-dras/compare/v0.4.0...v0.5.0) (2027-01-02)
+
+
+### Features
+
+* add v0.5.0 volume inventory, REST API v1, and React UI foundation ([#44](https://github.com/sulaimantok/ops-dras/issues/44)) ([cda4951](https://github.com/sulaimantok/ops-dras/commit/cda495168bd4ce53323464769b240447310e9d81))
+
 ## [0.4.0](https://github.com/sulaimantok/ops-dras/compare/v0.3.0...v0.4.0) (2027-01-02)
 
 
