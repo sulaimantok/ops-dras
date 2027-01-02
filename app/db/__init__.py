@@ -543,7 +543,8 @@ def create_task(task_type, volume_id=None, volume_name=None, source_backup_id=No
                 dest_volume_name=None,
                 idempotency_key=None, max_attempts=3, backup_mode="full",
                 parent_backup_id=None, confirmed_retry_task_id=None, restore_audit=None):
-    from app.services.backup_scheduler import active_backup, lock_cluster_operations
+    from app.services.backup_safety import lock_cluster_operations, pending_deletion
+    from app.services.backup_scheduler import active_backup
 
     values = dict(
         task_type=task_type, volume_id=volume_id, volume_name=volume_name,
@@ -557,22 +558,29 @@ def create_task(task_type, volume_id=None, volume_name=None, source_backup_id=No
     with db_cursor() as conn:
         for cluster_id in sorted({source_cluster_id, dest_cluster_id} - {None}):
             lock_cluster_operations(conn, cluster_id)
-        if task_type == "backup" and status == "queued" and idempotency_key and conn.dialect.name == "postgresql":
-            existing_id = active_backup(conn, source_cluster_id, volume_id)
-            if existing_id is not None:
-                return existing_id, False
+        if task_type == "backup" and status == "queued" and conn.dialect.name == "postgresql":
+            if pending_deletion(conn, source_cluster_id):
+                raise Conflict(
+                    "A backup deletion is pending on this cluster. Wait for it to settle before creating a backup."
+                )
+            if idempotency_key:
+                existing_id = active_backup(conn, source_cluster_id, volume_id)
+                if existing_id is not None:
+                    return existing_id, False
         if task_type == "restore":
             marker = conn.execute(select(
-                retention_deletions.c.task_id, retention_deletions.c.attempted_at, retention_deletions.c.deleted_at,
+                retention_deletions.c.task_id, retention_deletions.c.attempted_at,
+                retention_deletions.c.deleted_at, retention_deletions.c.origin,
             ).where(
                 retention_deletions.c.cluster_id == source_cluster_id,
                 retention_deletions.c.backup_id == source_backup_id,
             )).first()
             if marker is not None:
-                if marker.attempted_at is None and marker.deleted_at is None:
+                if marker.origin == "retention" and marker.attempted_at is None and marker.deleted_at is None:
                     conn.execute(retention_deletions.delete().where(
                         retention_deletions.c.cluster_id == source_cluster_id,
                         retention_deletions.c.backup_id == source_backup_id,
+                        retention_deletions.c.origin == "retention",
                         retention_deletions.c.attempted_at.is_(None),
                         retention_deletions.c.deleted_at.is_(None),
                     ))
@@ -580,6 +588,10 @@ def create_task(task_type, volume_id=None, volume_name=None, source_backup_id=No
                         actor=created_by or "system", action="retention.skipped",
                         resource_type="task", resource_id=str(marker.task_id),
                     ))
+                elif marker.origin == "manual":
+                    raise Conflict(
+                        "This recovery point is being deleted or has already been deleted."
+                    )
                 else:
                     raise Conflict(
                         "This recovery point is being expired or has already expired under its retention policy."

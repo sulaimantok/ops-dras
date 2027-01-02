@@ -9,6 +9,7 @@ backup, export/import record, restore).
 import logging
 import os
 import time
+from uuid import UUID
 
 import requests
 
@@ -421,6 +422,20 @@ class OpenStackClient:
                 code="invalid_json",
             )
         return backup
+
+    def delete_backup(self, backup_id):
+        # Read response headers only; retrying a destructive request can hide its outcome.
+        previous_deadline = self._deadline
+        deadline = time.monotonic() + 5
+        self._deadline = min(previous_deadline, deadline) if previous_deadline is not None else deadline
+        try:
+            with self._request(
+                "DELETE", f"/backups/{UUID(backup_id)}", allow_redirects=False, retry_on_401=False, stream=True,
+            ) as response:
+                if not 200 <= response.status_code < 300:
+                    raise OpenStackError("Cinder deletion result is unknown", code="retention_delete_unknown")
+        finally:
+            self._deadline = previous_deadline
 
     def list_backups(self, volume_id=None):
         params = {"volume_id": volume_id} if volume_id else None

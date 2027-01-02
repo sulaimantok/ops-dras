@@ -43,7 +43,11 @@ def _unauthenticated_response():
     endpoint = request.endpoint or ""
     if (
         request.path.startswith("/api/")
-        or endpoint in {"backups.list_backups_fragment", "backups.list_backups_fragment_legacy"}
+        or endpoint in {
+            "backups.list_backups_fragment",
+            "backups.list_backups_fragment_legacy",
+            "backups.delete_backup",
+        }
         or request.path in {"/tasks/fragment", "/backups/fragment"}
     ):
         return jsonify({"error": "session_expired"}), 401
@@ -67,6 +71,8 @@ def roles_required(*roles):
             if not user:
                 return _unauthenticated_response()
             if user["role"] not in roles:
+                if request.endpoint == "backups.delete_backup":
+                    return jsonify({"status": "blocked", "reason": "admin_required"}), 403
                 abort(403)
             return view(*args, **kwargs)
         return wrapped

@@ -2,15 +2,15 @@
 from datetime import timedelta
 import logging
 import time
-from uuid import UUID
 
 from flask import current_app
-from sqlalchemy import and_, exists, or_, select
+from sqlalchemy import and_, exists, select
 
 from app import db
 from app.db.schema import audit_logs, backup_schedules, retention_deletions, retention_policies, tasks
 from app.security.redaction import safe_error_code
-from app.services.backup_scheduler import lock_cluster_operations, utcnow
+from app.services.backup_scheduler import utcnow
+from app.services.backup_safety import cluster_busy as _cluster_busy, is_leaf as _is_leaf, lock_cluster_operations
 from app.services.openstack import OpenStackClient, OpenStackError
 
 logger = logging.getLogger(__name__)
@@ -21,18 +21,7 @@ REJECTED_DELETE_STATUSES = {400, 401, 403, 405, 409, 413, 415, 422, 429}
 PRE_SEND_REJECTION_CODES = {"cinder_catalog_missing", "tls_ca_bundle_invalid"}
 
 
-class RetentionClient(OpenStackClient):
-    def delete_backup(self, backup_id):
-        # A streaming, non-redirected request reads only the response headers.
-        self._deadline = time.monotonic() + DELETE_TIMEOUT
-        try:
-            with self._request(
-                "DELETE", f"/backups/{UUID(backup_id)}", allow_redirects=False, retry_on_401=False, stream=True,
-            ) as response:
-                if not 200 <= response.status_code < 300:
-                    raise OpenStackError("Cinder deletion result is unknown", code="retention_delete_unknown")
-        finally:
-            self._deadline = None
+RetentionClient = OpenStackClient
 
 
 def _backup_details(client, backup_id):
@@ -42,26 +31,6 @@ def _backup_details(client, backup_id):
         if exc.code == "cinder_http" and exc.http_status == 404:
             return None
         raise
-
-
-def _cluster_busy(conn, cluster_id):
-    return conn.scalar(select(tasks.c.id).where(
-        or_(tasks.c.source_cluster_id == cluster_id, tasks.c.dest_cluster_id == cluster_id),
-        or_(tasks.c.status.in_(("queued", "running")), and_(
-            tasks.c.task_type == "restore",
-            tasks.c.stage == "unverified",
-            tasks.c.idempotency_key.is_not(None),
-        )),
-    ).limit(1)) is not None
-
-
-def _is_leaf(backup, volume_id):
-    return (
-        backup is not None
-        and backup.get("volume_id") == volume_id
-        and backup.get("status") == "available"
-        and backup.get("has_dependent_backups") is False
-    )
 
 
 def _audit(conn, task_id, action, now):
@@ -259,6 +228,8 @@ def inspect_cluster(cluster_id, *, now=None, apply=False, client=None):
     candidates = _candidates(snapshot, inventory, now)
     details = {}
     for intent in pending:
+        if intent["origin"] == "manual":
+            continue
         try:
             details[intent["backup_id"]] = _backup_details(client, intent["backup_id"])
         except OpenStackError as exc:
@@ -267,7 +238,9 @@ def inspect_cluster(cluster_id, *, now=None, apply=False, client=None):
                 intent["task_id"], safe_error_code(exc.code), exc.http_status,
             )
     with db.db_cursor() as conn:
-        if not lock_cluster_operations(conn, cluster_id, wait=False) or _cluster_busy(conn, cluster_id):
+        if not lock_cluster_operations(conn, cluster_id, wait=False) or _cluster_busy(
+            conn, cluster_id, strict_unverified=False,
+        ):
             return 0
         if apply:
             _lock_policies(conn, rows, pending)
@@ -275,12 +248,20 @@ def inspect_cluster(cluster_id, *, now=None, apply=False, client=None):
         if _snapshot(conn, cluster_id, now) != snapshot:
             return 0
         eligible = []
+        manual_pending = False
         for intent in pending:
             backup_id = intent["backup_id"]
+            if intent["origin"] == "manual":
+                from app.services.backup_deletion import reconcile_intent
+                if not reconcile_intent(conn, intent, client, now):
+                    manual_pending = True
+                continue
             if backup_id in details and _reconcile(
                 conn, intent, details[backup_id], candidates, now, apply, inventory.get(intent["volume_id"]),
             ):
                 eligible.append(intent)
+        if manual_pending:
+            return 0
         if eligible:
             _delete(conn, eligible[0], client, fixed_now if fixed_now is not None else utcnow())
             return 0

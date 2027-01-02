@@ -10,10 +10,14 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app import db
 from app.db.schema import backup_schedules, tasks
+from app.services.backup_safety import (
+    CLUSTER_OPERATIONS_LOCK as CLUSTER_OPERATIONS_LOCK,
+    lock_cluster_operations,
+    pending_deletion,
+)
 
 logger = logging.getLogger(__name__)
 SCHEDULER_LOCK = 0x4F445253
-CLUSTER_OPERATIONS_LOCK = 0x4F445250
 MAX_CRON_SEARCH_YEARS = 10
 
 
@@ -36,15 +40,6 @@ def next_run(expression, now):
         return croniter(expression, now, max_years_between_matches=MAX_CRON_SEARCH_YEARS).get_next(datetime)
     except (ValueError, OverflowError):
         raise ValueError("The cron expression must have a run within ten years") from None
-
-
-def lock_cluster_operations(conn, cluster_id, *, wait=True):
-    if conn.dialect.name != "postgresql" or cluster_id is None:
-        return True
-    if wait:
-        conn.execute(select(func.pg_advisory_xact_lock(CLUSTER_OPERATIONS_LOCK, cluster_id)))
-        return True
-    return conn.scalar(select(func.pg_try_advisory_xact_lock(CLUSTER_OPERATIONS_LOCK, cluster_id)))
 
 
 def active_backup_task(conn, cluster_id, volume_id):
@@ -89,6 +84,8 @@ def enqueue_due(*, now=None):
         ).mappings().all()
         for schedule in schedules:
             if not lock_cluster_operations(conn, schedule["cluster_id"], wait=False):
+                continue
+            if pending_deletion(conn, schedule["cluster_id"]):
                 continue
             active = active_backup_task(conn, schedule["cluster_id"], schedule["volume_id"])
             if active is not None and active.schedule_id != schedule["id"]:

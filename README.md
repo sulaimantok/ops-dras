@@ -11,8 +11,9 @@
 </p>
 
 <p align="center">
-  <b>ops-dras is an open-source backup, disaster recovery, and workload migration orchestrator.</b><br>
-  Today it runs scheduled OpenStack Cinder backups with incremental-aware retention, cross-cluster restore guards, RBAC, and redacted failure alerts; full VM recovery, multi-platform support, and an in-guest VM agent are on the roadmap.
+  <b>ops-dras: Open-source Disaster Recovery &amp; Migration Platform</b><br>
+  Open-source backup, disaster recovery, and workload migration orchestration.<br>
+  Available today in <code>v0.3.0</code>: scheduled OpenStack Cinder backups with incremental-aware retention, cross-cluster restore guards, RBAC, and redacted failure alerts. Full VM recovery, broader migration capabilities, multi-platform support, and an in-guest VM agent are planned and not yet available.
 </p>
 
 <p align="center">
@@ -52,6 +53,11 @@ ops-dras does those steps from one page and keeps a record of each run:
   age or count while keeping manual backups and each schedule's newest available
   backup and dependency chain. Redacted failure alerts deliver independently
   over webhook, Slack, or email.
+- **Manual Delete Backup API (backend only):** admin-only
+  `POST /backups/<cluster_id>/<backup_id>/delete` requires PostgreSQL, exact
+  `confirm_backup_id` matching, CSRF (form field or `X-CSRF-Token`), the shared
+  cluster advisory lock, and fail-closed safety guards. No UI button ships yet.
+  Task history removal (`POST /backups/<task_id>/delete`) stays local only.
 - **Restores:** choose a recovery point and destination in the Protection
   workspace. The restore plan shows source, target, and preflight status before
   submission.
@@ -188,10 +194,16 @@ Recommended sizes and network rules are in
   incremental-aware retention, and redacted failure alerts. The release also
   includes overwrite guards, DR Topology, incident monitoring, permanent private
   CA mounting, and Caddy and Nginx HTTPS reverse proxy templates.
-- **v0.4.0:** automatic rebuild of a whole boot-from-volume VM with its root and
-  data disks, ports, and security groups. The VM is left `SHUTOFF` with no
-  floating IP. A boot drill on an isolated network needs approval and has a time
-  limit.
+- **v0.4.0 (planned, not yet released):** Phase 4A to 5B: collapsible desktop
+  sidebar, Account Center, Backup Catalog split with async live status, and
+  manual Delete Backup. The Phase 5B backend API is implemented for review; its
+  UI and the remaining Phase 4A to 5A work are still pending.
+- **v0.5.0 (planned, not yet released):** automatic rebuild of a whole
+  boot-from-volume VM with its root and data disks, ports, and security groups.
+  The VM is left `SHUTOFF` with no floating IP. A boot drill on an isolated
+  network needs approval and has a time limit.
+
+Versions after `v0.5.0` are not yet decided.
 
 The long-term direction is recovery and migration between sites: OpenStack to
 OpenStack, VMware to OpenStack, and Proxmox VE, plus an optional agent inside

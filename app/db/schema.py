@@ -118,6 +118,9 @@ retention_deletions = Table(
     Column("requested_at", DateTime, nullable=False, server_default=func.now()),
     Column("attempted_at", DateTime),
     Column("deleted_at", DateTime),
+    Column("origin", String(16), nullable=False, server_default="retention"),
+    Column("actor", String(255), nullable=False, server_default="retention"),
+    CheckConstraint("origin IN ('retention', 'manual')", name="ck_deletion_origin"),
 )
 
 notification_channels = Table(
