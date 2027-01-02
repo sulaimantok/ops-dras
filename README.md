@@ -210,21 +210,37 @@ Recommended sizes and network rules are in
   release also includes overwrite guards, DR Topology, incident monitoring,
   permanent private CA mounting, and Caddy and Nginx HTTPS reverse proxy
   templates.
-- **v0.4.0 (released):** collapsible desktop sidebar
+- **v0.4.0 (released, Flask/Jinja2 baseline):** collapsible desktop sidebar
   (#32), Account Center with avatar upload and `session_version` invalidation
   (#34), cross-cluster Backup Catalog and `/tasks` split with async live status
   (#35, #38), `TRUSTED_PROXIES` rate-limit hardening (#36), fail-closed manual
   Delete Backup backend (#37) and admin-only Delete Backup UI modal (#38), and
   HTTP `3xx` redirect rejection on Keystone and Cinder requests (#39).
-- **v0.5.0 (planned, not yet released):** Full VM Recovery (automatic rebuild
-  of a boot-from-volume VM with its root and data disks, ports, and security
-  groups, left `SHUTOFF` with no floating IP) and approved, time-limited DR boot
-  drills on an isolated network.
-- **Post-v0.5.0 roadmap (planned):** `v0.6.x` Proxmox VE & PBS plus a parallel
-  migration track; `v0.7.x` Linux Agent plus cross-platform migration; `v0.8.x`
-  Harvester; `v0.9.x` CloudStack; `v1.0.0` Production Readiness.
+- **Approved architecture direction (Hybrid, native-first):** gradual React +
+  TypeScript + Vite static UI (Tailwind CSS, shadcn/ui, no Node.js runtime
+  container), Flask REST `/api/v1` with OpenAPI, Python workers, and
+  PostgreSQL/SQLAlchemy/Alembic. `ops-dras` orchestrates and validates while
+  preferring official provider APIs (keeping Cinder Backup for backup/restore),
+  native storage features (such as RBD Mirror for compatible Ceph-to-Ceph
+  replication), and mature OSS tools (`export-diff`/`import-diff` for planned
+  migration). A Rust + Tokio transfer engine is optional and considered only for
+  measured gaps still unmet; planned integrations are not yet available.
+- **v0.5.0 (active target, not yet released):** Hybrid UI/API foundation
+  (`/api/v1` OpenAPI, gradual React/TS/Vite static UI), HTTP connection pooling,
+  and four findings (neutral login, all-cluster inventory, menu consistency, and
+  `pending` vs `unknown` state separation).
+- **v0.6.0 (active target, not yet released):** whole OpenStack VM Recovery
+  (automatic rebuild of a boot-from-volume VM with its root and data disks,
+  ports, and security groups, left `SHUTOFF` with no floating IP) and approved,
+  time-limited DR boot drills on an isolated network (including boot drill
+  timeout).
+- **Post-v0.6.0 tracks (proposed, not locked; excluding VMware):** parallel
+  Backup and Migration tracks following OpenStack, Proxmox VE & PBS, Linux
+  Agent, Harvester HCI, and Apache CloudStack. Post-`v0.6.0` version numbers and
+  dates are not locked.
 
-See the [target workflow](docs/high-level-design.md#target-workflow) and the
+See the [target Hybrid architecture](docs/high-level-design.md#target-hybrid-architecture-approved-direction),
+the [target workflow](docs/high-level-design.md#target-workflow), and the
 [full roadmap](docs/ROADMAP.md).
 
 ## Contributing
