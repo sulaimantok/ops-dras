@@ -143,6 +143,72 @@ Wait until the count is `0` before changing scope or deleting the cluster (set
 `RETENTION_DELETE_ENABLED=0` first to stop new retention intents while existing
 rows reconcile), or register a separate cluster entry instead.
 
+### Stuck deletion marker recovery runbook
+
+Use this procedure for any pending deletion marker (`deleted_at IS NULL`) that
+cannot clear automatically, including manual intents, retention intents with a
+recorded scope, and legacy retention intents with `NULL` scope.
+
+1. **Stop all writers before manual database changes.** Stop the `ops-dras`
+   web app, `policy-worker`, and `worker` (or any external scheduler) so no
+   process can send or reconcile requests while you inspect and update rows.
+2. **List pending markers (read-only).** Note that `retention_deletions` uses
+   composite primary key `(cluster_id, backup_id)` with unique integer
+   `task_id` (there is no `id` column):
+
+   ```sql
+   SELECT task_id, cluster_id, backup_id, origin, actor,
+          requested_at, attempted_at, cinder_endpoint, project_id
+   FROM retention_deletions
+   WHERE deleted_at IS NULL
+   ORDER BY requested_at, task_id;
+   ```
+
+3. **Verify evidence before changing any row.**
+   - Identify the exact original `(cinder_endpoint, project_id)` scope. For
+     `NULL`-scope rows, never assume the current cluster configuration matches
+     the original scope without external proof (for example Keystone/Cinder
+     logs or change records).
+   - Confirm the terminal backup state in OpenStack Cinder on that original
+     scope, and confirm no `DELETE` request is in flight or queued at the
+     gateway or proxy.
+   - Never resend `DELETE` automatically while a marker is pending.
+4. **Update exactly one row inside a transaction.** Replace the placeholders
+   with values from step 2 and verify `UPDATE 1` or `DELETE 1` before
+   committing; run `ROLLBACK;` if the row count is anything else.
+
+   If the backup is proven permanently absent on the original scope:
+
+   ```sql
+   BEGIN;
+   UPDATE retention_deletions
+   SET deleted_at = NOW()
+   WHERE task_id = :task_id
+     AND cluster_id = :cluster_id
+     AND backup_id = :backup_id
+     AND deleted_at IS NULL;
+   COMMIT;
+   ```
+
+   If the backup is proven still present (`available`) on the original scope
+   with zero queued or in-flight `DELETE` (for example a gateway `503` that
+   never reached Cinder):
+
+   ```sql
+   BEGIN;
+   DELETE FROM retention_deletions
+   WHERE task_id = :task_id
+     AND cluster_id = :cluster_id
+     AND backup_id = :backup_id
+     AND deleted_at IS NULL;
+   COMMIT;
+   ```
+
+5. **Record the intervention before restarting writers.** Log the ticket or
+   incident ID, operator name, supporting OpenStack evidence, timestamp, and
+   exact SQL executed with row count. Then restart writers and confirm normal
+   reconciliation.
+
 ### Upgrade and recovery for legacy `NULL`-scope retention markers
 
 Before upgrading from `v0.3.0` (`20270101_08`) or `4B`
@@ -156,10 +222,9 @@ Before upgrading from `v0.3.0` (`20270101_08`) or `4B`
    and `project_id` as `NULL` because their original resolved scope was not
    recorded. Do not retroactively backfill scope from current cluster settings
    without external proof.
-4. Any post-upgrade intervention on a `NULL`-scope marker requires operator
-   proof of both the original Cinder endpoint/project scope and the terminal
-   outcome in OpenStack (confirmed deleted, or confirmed present with no
-   in-flight delete or queued retry).
+4. For any `NULL`-scope marker that remains pending after upgrade, follow the
+   [Stuck deletion marker recovery runbook](#stuck-deletion-marker-recovery-runbook)
+   above with proof of both the original scope and terminal outcome.
 
 Pre-release development databases already stamped with an earlier draft of
 `20270102_5b_delete_intent` are unsupported. Supported upgrades start from
@@ -168,8 +233,8 @@ released `v0.3.0` or `4B`.
 ### Manual Delete Backup API (backend only)
 
 No UI control calls this endpoint yet. It is distinct from
-`Remove from history` (`POST /backups/<task_id>/delete`), which deletes only
-local task rows.
+`Remove from history` (`POST /tasks/<task_id>/delete`, with legacy alias
+`POST /backups/<task_id>/delete`), which deletes only local task rows.
 
 - **Route:** `POST /backups/<int:cluster_id>/<backup_id>/delete`
   - Non-UUID `<backup_id>` values reach the handler and return JSON `400`
@@ -256,11 +321,10 @@ local task rows.
   restore admission refuses the target backup without withdrawing the manual
   marker. Existing retention intents do not block unrelated manual backup
   admission.
-- **Operator recovery for stuck manual intents:** never resend `DELETE`
-  automatically. Confirm directly in OpenStack Cinder (using the recorded
-  `cinder_endpoint` and `project_id`) whether the backup was deleted or still
-  exists with no in-flight delete request and no pending HTTP retries before
-  deciding on any manual database remediation.
+- **Operator recovery for stuck deletion markers:** never resend `DELETE`
+  automatically. Follow the
+  [Stuck deletion marker recovery runbook](#stuck-deletion-marker-recovery-runbook)
+  for manual, retention, and legacy `NULL`-scope markers.
 - **Migration rollback:** stop writers (`ops-dras` web app and
   `policy-worker`) before downgrading. Downgrading `20270102_5b_delete_intent`
   to `20270102_4b_user_account_center` is refused while any pending manual

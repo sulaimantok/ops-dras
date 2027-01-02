@@ -151,7 +151,8 @@ The dedicated policy diagram below shows the `v0.3.0` implementation.
   backup admission.
 - The backend endpoint is ready for review and testing. No manual Delete Backup
   UI modal or catalog button ships in this change. `Remove from history`
-  (`POST /backups/<task_id>/delete`) remains a local database operation.
+  (`POST /tasks/<task_id>/delete`, with legacy alias
+  `POST /backups/<task_id>/delete`) remains a local database operation.
 
 ### Rebuild the VM (v0.5.0, not yet released)
 

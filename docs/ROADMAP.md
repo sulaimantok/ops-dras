@@ -69,7 +69,7 @@ Solid arrows show functionality that exists today. Dashed arrows show planned Op
 
 - Phase 4A: collapsible desktop sidebar and tooltip rail (merged on `main` via #32).
 - Phase 4B: Account Center profile, avatar, password change, and session invalidation (merged on `main` via #34).
-- Phase 5A: Backup Catalog split from Tasks with server-side filters and async live status (pending).
+- Phase 5A: Backup Catalog split from Tasks with server-side filters and async live status (merged on `main` via #35).
 - Phase 5B: manual Delete Backup (`POST /backups/<cluster_id>/<backup_id>/delete`,
   migration `20270102_5b_delete_intent` from `20270102_4b_user_account_center`).
   The backend API is implemented for review with shared
@@ -78,7 +78,7 @@ Solid arrows show functionality that exists today. Dashed arrows show planned Op
   live sibling proof, shared advisory locking across policy/cluster mutations,
   single-transaction intent commit, `session_version` re-check, downgrade guard,
   and absence-verified reconciliation (no time-based clear endpoint). The
-  Backup Catalog UI and Delete Backup modal remain pending.
+  Phase 5B Delete Backup UI modal remains pending.
 
 ### v0.5.0 (planned, not yet released): OpenStack VM Recovery and Timed DR Drills
 

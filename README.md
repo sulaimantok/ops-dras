@@ -59,8 +59,8 @@ ops-dras does those steps from one page and keeps a record of each run:
   cluster advisory lock, live sibling availability proof, scope-bound strict
   inventory confirmation, and fail-closed safety guards. Ambiguous intents stay
   pending until confirmed absent (no time-based clear endpoint). No UI button
-  ships yet. Task history removal (`POST /backups/<task_id>/delete`) stays
-  local only.
+  ships yet. Task history removal (`POST /tasks/<task_id>/delete`, with legacy
+  alias `POST /backups/<task_id>/delete`) stays local only.
 - **Restores:** choose a recovery point and destination in the Protection
   workspace. The restore plan shows source, target, and preflight status before
   submission.
@@ -198,9 +198,9 @@ Recommended sizes and network rules are in
   includes overwrite guards, DR Topology, incident monitoring, permanent private
   CA mounting, and Caddy and Nginx HTTPS reverse proxy templates.
 - **v0.4.0 (planned, not yet released):** Phase 4A to 5B: collapsible desktop
-  sidebar and Account Center (merged on `main` via #32 and #34), Backup Catalog
-  split with async live status (pending), and manual Delete Backup (Phase 5B
-  backend API implemented for review; UI pending).
+  sidebar, Account Center, and Backup Catalog split with async live status
+  (merged on `main` via #32, #34, and #35), plus manual Delete Backup (Phase 5B
+  backend API implemented for review; Delete Backup UI pending).
 - **v0.5.0 (planned, not yet released):** automatic rebuild of a whole
   boot-from-volume VM with its root and data disks, ports, and security groups.
   The VM is left `SHUTOFF` with no floating IP. A boot drill on an isolated
