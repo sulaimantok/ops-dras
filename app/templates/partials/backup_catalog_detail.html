@@ -12,16 +12,47 @@
 {% elif detail_item %}
   {% set d = detail_item %}
   {% set d_vol = d.volume_name or d.volume_id or 'Unnamed volume' %}
+  {% set base_detail_label = 'Recorded (DB)' if (d.status == 'succeeded' and d.source_backup_id) else (d.db_status_label if d.retention_state is none else (d.status or 'unknown')|title) %}
+  {% set base_detail_tone = 'ok' if (d.status == 'succeeded' and d.source_backup_id) else (d.db_status_tone if d.retention_state is none else 'muted') %}
+  {% set base_retention_label = ('Managed (' ~ d.retention_policy_name ~ ')') if d.retention_policy_name else 'Manual / unprotected' %}
+  {% set delete_url = url_for('backups.delete_backup', cluster_id=d.source_cluster_id, backup_id=d.canonical_backup_id) if (d.source_cluster_id and d.has_valid_uuid) else '' %}
+  {% set restore_href = url_for('protection.index', tab='restore', recovery_q=d.source_backup_id) if (d.status == 'succeeded' and d.source_backup_id) else '' %}
+  {% set delete_meta = {
+    'task_id': d.id,
+    'cluster_id': d.source_cluster_id,
+    'cluster_name': d.source_cluster_name or 'Removed cluster',
+    'volume_name': d_vol,
+    'backup_id': d.canonical_backup_id or d.source_backup_id or '',
+    'raw_backup_id': d.source_backup_id or '',
+    'delete_url': delete_url,
+    'origin_label': d.origin_label,
+    'retention_policy_name': d.retention_policy_name or '',
+    'is_admin': is_admin,
+    'backup_is_verified': d.backup_is_verified,
+    'has_valid_uuid': d.has_valid_uuid,
+    'has_active_restore': d.has_active_restore,
+    'is_policy_protected': d.is_policy_protected,
+    'is_last_copy': d.is_last_copy,
+    'child_ids': d.child_backups|map(attribute='source_backup_id')|select|list,
+    'child_count': d.child_backups|length,
+    'cluster_busy': d.cluster_busy,
+    'retention_state': d.retention_state or '',
+    'retention_origin': d.retention_origin or '',
+    'other_cluster_pending_deletion': d.other_cluster_pending_deletion
+  } %}
   <aside
     class="panel-card catalog-detail"
     id="catalog-detail-panel"
     data-detail-task-id="{{ d.id }}"
-    data-live-eligible="{{ '1' if (d.status == 'succeeded' and d.source_backup_id and d.source_cluster_id and not d.retention_state) else '0' }}"
-    data-recorded-label="{{ 'Recorded (DB)' if d.db_status == 'recorded' else d.db_status_label }}"
-    data-recorded-tone="{{ d.db_status_tone }}"
+    data-live-eligible="{{ '1' if (d.status == 'succeeded' and d.source_backup_id and d.source_cluster_id and d.retention_state != 'deleted') else '0' }}"
+    data-recorded-label="{{ base_detail_label }}"
+    data-recorded-tone="{{ base_detail_tone }}"
     data-deletion-state="{{ d.retention_state or '' }}"
+    data-deletion-origin="{{ d.retention_origin or '' }}"
+    data-restore-href="{{ restore_href }}"
     aria-labelledby="catalog-detail-title"
   >
+    <script type="application/json" id="catalog-delete-meta">{{ delete_meta|tojson }}</script>
     <div class="catalog-detail-head">
       <div class="catalog-detail-heading">
         <span class="muted small">Backup #{{ d.id }}</span>
@@ -32,7 +63,11 @@
 
     <div class="catalog-detail-status-row">
       <span class="catalog-live-slot" data-detail-live-slot="{{ d.id }}">
-        {% if d.db_status == 'recorded' %}
+        {% if d.retention_state == 'deleted' %}
+          {{ ui.status(d.deletion_label, tone='muted', pill=True) }}
+        {% elif d.retention_state in ('deleting', 'pending_delete') %}
+          {{ ui.status(d.deletion_label, tone='wait', icon='warn', pill=True) }}
+        {% elif d.db_status == 'recorded' %}
           {{ ui.status('Recorded (DB)', tone='ok', icon='check', pill=True) }}
         {% elif d.db_status == 'creating' %}
           {{ ui.status(d.db_status_label, tone='info', pill=True) }}
@@ -124,24 +159,18 @@
       </div>
       <div>
         <dt>Retention status</dt>
-        <dd>
-          {% if d.retention_state == 'deleted' %}
-            Deleted by retention
-          {% elif d.retention_state == 'deleting' %}
-            Deletion attempted
-          {% elif d.retention_state == 'pending_delete' %}
-            Pending retention delete
-          {% elif d.retention_policy_name %}
-            Managed ({{ d.retention_policy_name }})
+        <dd data-detail-retention-slot="{{ d.id }}" data-base-retention-label="{{ base_retention_label }}">
+          {% if d.deletion_detail_label %}
+            {{ d.deletion_detail_label }}
           {% else %}
-            Manual / unprotected
+            {{ base_retention_label }}
           {% endif %}
         </dd>
       </div>
       <div>
         <dt>Live Cinder status</dt>
         <dd data-detail-checked-slot="{{ d.id }}">
-          {% if d.status == 'succeeded' and d.source_backup_id and not d.retention_state %}
+          {% if d.status == 'succeeded' and d.source_backup_id and d.retention_state != 'deleted' %}
             Not checked yet
           {% else %}
             {{ d.db_status_label }} (DB record)
@@ -176,16 +205,50 @@
       </div>
     {% endif %}
 
-    <div class="catalog-detail-actions">
+    <div class="catalog-detail-actions" data-detail-actions="{{ d.id }}">
       {% if d.status == 'succeeded' and d.source_backup_id and not d.retention_state %}
-        <a class="btn btn-primary" data-detail-restore-link="{{ d.id }}" href="{{ url_for('protection.index', tab='restore', recovery_q=d.source_backup_id) }}">Restore backup</a>
+        <a class="btn btn-primary" data-detail-restore-link="{{ d.id }}" href="{{ restore_href }}">Restore backup</a>
       {% endif %}
       <a class="btn btn-secondary" href="{{ url_for('backups.list_backups', tab='attention' if d.status == 'failed' else ('in_progress' if d.status in ('queued', 'running') else 'finished'), task=d.id) }}">Inspect in Tasks</a>
     </div>
 
+    {% if d.source_backup_id and d.source_cluster_id and d.retention_state != 'deleted' %}
+      <div class="catalog-danger-box" id="catalog-danger-box" aria-label="Delete backup in OpenStack Cinder">
+        <div class="catalog-danger-head">
+          <strong>OpenStack Cinder deletion</strong>
+        </div>
+        {% if is_admin %}
+          {% if d.retention_state in ('pending_delete', 'deleting') %}
+            <p class="small catalog-danger-copy" id="catalog-danger-copy">
+              {% if d.retention_origin == 'manual' %}
+                Manual deletion is pending verification in OpenStack Cinder. Do not assume deleted until verified.
+              {% else %}
+                A retention deletion marker is active for this backup.
+              {% endif %}
+            </p>
+            <button type="button" class="btn btn-danger btn-xs" id="catalog-delete-open-btn" data-delete-open disabled>Delete Backup</button>
+          {% elif d.has_valid_uuid and d.backup_is_verified %}
+            <p class="small catalog-danger-copy" id="catalog-danger-copy">
+              Permanently deletes this backup in OpenStack Cinder after safety guards and exact UUID confirmation.
+            </p>
+            <button type="button" class="btn btn-danger btn-xs" id="catalog-delete-open-btn" data-delete-open>Delete Backup</button>
+          {% else %}
+            <p class="small catalog-danger-copy" id="catalog-danger-copy">
+              Only verified succeeded backups with a valid UUID can be deleted in OpenStack Cinder.
+            </p>
+            <button type="button" class="btn btn-danger btn-xs" id="catalog-delete-open-btn" data-delete-open disabled>Delete Backup</button>
+          {% endif %}
+        {% else %}
+          <p class="small muted catalog-rbac-lock">
+            Only administrators can delete OpenStack Cinder backups.
+          </p>
+        {% endif %}
+      </div>
+    {% endif %}
+
     {% if d.can_remove_history and is_admin %}
       <div class="catalog-history-box">
-        <p class="muted small"><strong>History cleanup:</strong> Removes only the Ops-DRAS task record; does NOT delete the backup in OpenStack Cinder.</p>
+        <p class="muted small"><strong>Remove from history:</strong> Removes only the Ops-DRAS task record; does NOT delete the backup in OpenStack Cinder.</p>
         <form method="post" action="{{ url_for('backups.delete_task', task_id=d.id) }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <button
@@ -196,9 +259,5 @@
         </form>
       </div>
     {% endif %}
-
-    <p class="muted small catalog-5b-note">
-      Manual OpenStack Cinder backup deletion is planned for Phase 5B with pre-delete dependency and confirmation guards.
-    </p>
   </aside>
 {% endif %}

@@ -1,23 +1,65 @@
 // Cross-cluster Backup Catalog interactions:
 // - Debounced search input (280ms)
-// - Async parallel live Cinder status hydration via /api/backups/live-status
+// - Separate page_ids and open panel_id tracking for live Cinder status polling
+// - Explicit deletion_status (including null withdrawal) with non-sticky restore
 // - Partial failure warning banner with Check again
 // - Visibility pause + AbortController race protection
-// - Smooth detail drawer navigation preserving live status and scroll position
+// - Smooth detail drawer navigation preserving live status, hidden detail input sync, and focus return
 // - Copy ID with visible success confirmation and manual-select error fallback
+// - Accessible Delete Backup modal (native <dialog>) with advisory guard checklist & exact UUID confirmation
 (function () {
   const liveBar = document.getElementById("catalog-live-bar");
   const liveDot = document.getElementById("catalog-live-dot");
   const liveText = document.getElementById("catalog-live-text");
   const refreshBtn = document.getElementById("catalog-refresh-btn");
+  const actionBannerHost = document.getElementById("catalog-action-banner");
   const bannerHost = document.getElementById("catalog-partial-banner");
   const filterForm = document.getElementById("catalog-filter-form");
   const searchInput = document.getElementById("catalog-q");
   const layoutEl = document.getElementById("catalog-layout");
   const detailHost = document.getElementById("catalog-detail-host");
 
+  // Delete Backup modal elements (present for admin users only)
+  const deleteDialog = document.getElementById("catalog-delete-dialog");
+  const deleteTitle = document.getElementById("delete-dialog-title");
+  const deleteSub = document.getElementById("delete-dialog-sub");
+  const deleteBanner = document.getElementById("delete-dialog-banner");
+  const deleteGuardList = document.getElementById("delete-guard-list");
+  const deleteForm = document.getElementById("delete-backup-form");
+  const deleteConfirmField = document.getElementById("delete-confirm-field");
+  const deleteConfirmTarget = document.getElementById("delete-confirm-target");
+  const deleteConfirmInput = document.getElementById("delete-confirm-input");
+  const deleteConfirmSubmit = document.getElementById("delete-confirm-submit");
+
   const REFRESH_INTERVAL_MS = 30000;
   const DEBOUNCE_MS = 280;
+
+  const DELETE_REASON_COPY = {
+    invalid_backup_id: "Invalid backup UUID.",
+    invalid_cluster_id: "Invalid cluster ID.",
+    invalid_json: "Invalid request payload.",
+    invalid_csrf: "Security token mismatch or missing. Reload the page and try again.",
+    session_expired: "Your session has expired. Sign in again to continue.",
+    admin_required: "Only administrators can delete OpenStack Cinder backups.",
+    confirmation_mismatch: "Typed Backup ID does not match the exact target UUID.",
+    locking_unavailable: "PostgreSQL advisory locking is unavailable. Deletion is disabled for safety.",
+    cluster_busy: "Another operation or unverified task is active on this cluster. Wait for it to settle.",
+    backup_not_recorded: "This backup is not recorded in the Ops-DRAS catalog.",
+    backup_not_verified: "This backup is not a verified succeeded backup.",
+    volume_unknown: "Source volume identity could not be verified.",
+    restore_in_progress: "An active or unverified restore task references this backup.",
+    deletion_pending: "Another deletion intent is pending verification on this cluster.",
+    policy_protected: "This volume is protected by an active backup schedule or retention policy.",
+    retention_protected: "This backup is managed by an automatic retention deletion marker.",
+    last_copy: "Cannot delete the last remaining surviving backup copy for this volume.",
+    dependent_backup: "Cannot delete while dependent incremental backups exist. Delete child backups first.",
+    cluster_not_found: "Source cluster configuration was not found.",
+    live_backup_not_safe: "Live Cinder check reported this backup is not available or has dependents.",
+    live_status_unknown: "Live OpenStack Cinder status could not be verified. Deletion blocked fail-closed.",
+    remote_rejected: "OpenStack Cinder rejected the deletion request.",
+    result_unknown: "Deletion requested: result unverified / pending in OpenStack Cinder. Do not assume deleted until verified.",
+    verified_absent: "Backup deleted and verified absent in OpenStack Cinder.",
+  };
 
   let activeController = null;
   let detailController = null;
@@ -27,6 +69,26 @@
   let lastPayload = null;
   let lastTriggerEl = null;
   let lastDetailTaskId = null;
+  let lastDeleteTriggerEl = null;
+  let activeDeleteMeta = null;
+  let activeDeleteHardBlocked = false;
+  let activeDeleteSubmitting = false;
+
+  // Separate tracking of page row IDs and currently open detail panel ID
+  const pageIds = liveBar
+    ? (liveBar.dataset.pageIds !== undefined ? liveBar.dataset.pageIds : liveBar.dataset.liveIds || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : [];
+  let panelId = liveBar ? (liveBar.dataset.panelId || "").trim() : "";
+
+  function getCsrfToken() {
+    const meta = document.querySelector('meta[name="csrf-token"]');
+    if (meta && meta.content) return meta.content;
+    const input = deleteForm ? deleteForm.querySelector('input[name="csrf_token"]') : null;
+    return input ? input.value : "";
+  }
 
   function makeStatusPill(label, tone) {
     const span = document.createElement("span");
@@ -50,19 +112,148 @@
     return "muted";
   }
 
-  function applyLiveEntryToRow(taskId, entry) {
-    const row = document.querySelector(`.catalog-row[data-task-id="${CSS.escape(taskId)}"]`);
-    const isDeletionUpdate = Boolean(entry.deletion_status || entry.live_status === "deleted" || entry.live_status === "deleting");
-    if (row && (row.dataset.deletionState || "").trim() !== "" && !isDeletionUpdate) {
-      // Never let live Cinder status override a recorded deletion marker.
+  function hasExplicitDeletionMarker(entry) {
+    return typeof entry.deletion_status === "string" && entry.deletion_status.trim() !== "";
+  }
+
+  function deletionLabelFor(state, origin, detail) {
+    const isManual = origin === "manual";
+    if (state === "deleted") return isManual ? "Deleted manually" : "Deleted by retention";
+    if (state === "deleting") return isManual ? "Pending manual deletion" : "Deletion attempted";
+    if (state === "pending_delete") {
+      if (isManual) return "Pending manual deletion";
+      return detail ? "Pending retention delete" : "Pending deletion";
+    }
+    return "";
+  }
+
+  function deletionToneFor(state) {
+    if (state === "deleted") return "muted";
+    return "wait";
+  }
+
+  function showActionBanner(tone, message, detailText) {
+    if (!actionBannerHost) return;
+    actionBannerHost.replaceChildren();
+    actionBannerHost.className = `catalog-action-banner is-${tone}`;
+    actionBannerHost.setAttribute("role", tone === "ok" ? "status" : "alert");
+    actionBannerHost.setAttribute("aria-live", tone === "ok" ? "polite" : "assertive");
+    const p = document.createElement("p");
+    const strong = document.createElement("strong");
+    strong.textContent = message;
+    p.appendChild(strong);
+    if (detailText) {
+      p.appendChild(document.createTextNode(` ${detailText}`));
+    }
+    const dismiss = document.createElement("button");
+    dismiss.type = "button";
+    dismiss.className = "btn btn-secondary btn-xs";
+    dismiss.textContent = "Dismiss";
+    dismiss.addEventListener("click", () => {
+      actionBannerHost.hidden = true;
+      actionBannerHost.replaceChildren();
+    });
+    actionBannerHost.appendChild(p);
+    actionBannerHost.appendChild(dismiss);
+    actionBannerHost.hidden = false;
+  }
+
+  function setDetailRestoreLinkVisible(panel, taskId, visible) {
+    if (!panel) return;
+    const actionsWrap = panel.querySelector(`[data-detail-actions="${CSS.escape(String(taskId))}"]`);
+    if (!actionsWrap) return;
+    const existing = actionsWrap.querySelector(`[data-detail-restore-link="${CSS.escape(String(taskId))}"]`);
+    if (!visible) {
+      if (existing) existing.remove();
       return;
     }
-    if (row && isDeletionUpdate) {
-      row.dataset.deletionState = entry.deletion_status || entry.live_status;
-      row.dataset.recordedLabel = entry.live_label || "Deleted";
-      row.dataset.recordedTone = statusToneFor(entry.live_status);
+    if (existing) return;
+    const href = (panel.dataset.restoreHref || "").trim();
+    if (!href) return;
+    const link = document.createElement("a");
+    link.className = "btn btn-primary";
+    link.setAttribute("data-detail-restore-link", String(taskId));
+    link.href = href;
+    link.textContent = "Restore backup";
+    actionsWrap.insertBefore(link, actionsWrap.firstChild);
+  }
+
+  function syncDangerBoxForDeletion(panel, deletionState, deletionOrigin) {
+    if (!panel) return;
+    const box = panel.querySelector("#catalog-danger-box");
+    const copyEl = panel.querySelector("#catalog-danger-copy");
+    const openBtn = panel.querySelector("[data-delete-open]");
+    const meta = readDeleteMeta(panel);
+
+    if (deletionState === "deleted") {
+      if (box) box.remove();
+      return;
     }
+    if (deletionState === "pending_delete" || deletionState === "deleting") {
+      if (openBtn) openBtn.disabled = true;
+      if (copyEl) {
+        copyEl.textContent =
+          deletionOrigin === "manual"
+            ? "Manual deletion is pending verification in OpenStack Cinder. Do not assume deleted until verified."
+            : "A retention deletion marker is active for this backup.";
+      }
+      return;
+    }
+    // Marker withdrawn (explicit null): restore Delete Backup eligibility for admins with verified UUID backups.
+    if (openBtn && meta && meta.is_admin && meta.has_valid_uuid && meta.backup_is_verified) {
+      openBtn.disabled = false;
+      if (copyEl) {
+        copyEl.textContent =
+          "Permanently deletes this backup in OpenStack Cinder after safety guards and exact UUID confirmation.";
+      }
+    }
+  }
+
+  function syncDeleteMetaState(panel, deletionState, deletionOrigin) {
+    const scriptEl = panel ? panel.querySelector("#catalog-delete-meta") : null;
+    if (!scriptEl) return;
+    try {
+      const meta = JSON.parse(scriptEl.textContent || "{}");
+      meta.retention_state = deletionState || "";
+      meta.retention_origin = deletionOrigin || "";
+      scriptEl.textContent = JSON.stringify(meta);
+    } catch (_err) {
+      // Ignore malformed metadata JSON.
+    }
+  }
+
+  function applyLiveEntryToRow(taskId, entry) {
+    const row = document.querySelector(`.catalog-row[data-task-id="${CSS.escape(taskId)}"]`);
+    const hasMarker = hasExplicitDeletionMarker(entry);
     const statusSlot = document.querySelector(`[data-status-slot="${CSS.escape(taskId)}"]`);
+    const sizeSlot = document.querySelector(`[data-size-slot="${CSS.escape(taskId)}"]`);
+
+    if (hasMarker) {
+      const state = entry.deletion_status;
+      const origin = entry.deletion_origin || "retention";
+      const label = entry.live_label || deletionLabelFor(state, origin, false) || "Deletion pending";
+      const tone = deletionToneFor(state);
+      if (row) {
+        row.dataset.deletionState = state;
+        row.dataset.deletionOrigin = origin;
+        row.dataset.liveStatus = entry.live_status || state;
+      }
+      if (statusSlot) {
+        statusSlot.replaceChildren(makeStatusPill(label, tone));
+        statusSlot.title = entry.note || label;
+      }
+      if (sizeSlot) sizeSlot.textContent = "—";
+      if (state === "deleted") {
+        removeIdFromLiveTracking(taskId);
+      }
+      return;
+    }
+
+    // No recorded DB deletion marker (including explicit deletion_status: null after withdrawal).
+    if (row && (row.dataset.deletionState || "").trim() !== "") {
+      row.dataset.deletionState = "";
+      row.dataset.deletionOrigin = "";
+    }
     if (statusSlot) {
       statusSlot.replaceChildren(makeStatusPill(entry.live_label || entry.live_status, statusToneFor(entry.live_status)));
       if (entry.note) {
@@ -71,7 +262,6 @@
         statusSlot.title = `Checked ${entry.checked_at_utc}`;
       }
     }
-    const sizeSlot = document.querySelector(`[data-size-slot="${CSS.escape(taskId)}"]`);
     if (sizeSlot) {
       sizeSlot.textContent = typeof entry.size_gib === "number" ? `${entry.size_gib} GiB` : "—";
     }
@@ -83,36 +273,78 @@
   function applyLiveEntryToDetail(taskId, entry) {
     const panel = document.getElementById("catalog-detail-panel");
     const matchesPanel = panel && String(panel.dataset.detailTaskId) === String(taskId);
-    const isDeletionUpdate = Boolean(entry.deletion_status || entry.live_status === "deleted" || entry.live_status === "deleting");
-    if (matchesPanel && (panel.dataset.deletionState || "").trim() !== "" && !isDeletionUpdate) {
-      // Never let live Cinder status override a recorded deletion marker.
+    const hasMarker = hasExplicitDeletionMarker(entry);
+    const liveSlot = document.querySelector(`[data-detail-live-slot="${CSS.escape(taskId)}"]`);
+    const sizeSlot = document.querySelector(`[data-detail-size-slot="${CSS.escape(taskId)}"]`);
+    const checkedSlot = document.querySelector(`[data-detail-checked-slot="${CSS.escape(taskId)}"]`);
+    const retentionSlot = document.querySelector(`[data-detail-retention-slot="${CSS.escape(taskId)}"]`);
+
+    if (hasMarker) {
+      const state = entry.deletion_status;
+      const origin = entry.deletion_origin || "retention";
+      const label = entry.live_label || deletionLabelFor(state, origin, false) || "Deletion pending";
+      const detailLabel = deletionLabelFor(state, origin, true) || label;
+      const tone = deletionToneFor(state);
+      if (matchesPanel) {
+        panel.dataset.deletionState = state;
+        panel.dataset.deletionOrigin = origin;
+        panel.dataset.liveEligible = state === "deleted" ? "0" : "1";
+        setDetailRestoreLinkVisible(panel, taskId, false);
+        syncDangerBoxForDeletion(panel, state, origin);
+        syncDeleteMetaState(panel, state, origin);
+        if (state === "deleted" && String(panelId) === String(taskId)) {
+          panelId = "";
+          if (liveBar) liveBar.dataset.panelId = "";
+        }
+      }
+      if (liveSlot) liveSlot.replaceChildren(makeStatusPill(label, tone));
+      if (sizeSlot) sizeSlot.textContent = "—";
+      if (retentionSlot) retentionSlot.textContent = detailLabel;
+      if (checkedSlot) {
+        const checkedNote = entry.checked_at_utc ? ` (checked ${entry.checked_at_utc})` : "";
+        checkedSlot.textContent = `${entry.note || label}${checkedNote}`;
+      }
       return;
     }
-    if (matchesPanel && isDeletionUpdate) {
-      panel.dataset.deletionState = entry.deletion_status || entry.live_status;
-      panel.dataset.liveEligible = "0";
-      panel.dataset.recordedLabel = entry.live_label || "Deleted";
-      panel.dataset.recordedTone = statusToneFor(entry.live_status);
-      const restoreLink = panel.querySelector(`[data-detail-restore-link="${CSS.escape(taskId)}"]`);
-      if (restoreLink) restoreLink.remove();
+
+    // No recorded DB deletion marker: if previously marked, withdraw cleanly and restore Restore/Delete UI.
+    if (matchesPanel && (panel.dataset.deletionState || "").trim() !== "") {
+      panel.dataset.deletionState = "";
+      panel.dataset.deletionOrigin = "";
+      panel.dataset.liveEligible = "1";
+      setDetailRestoreLinkVisible(panel, taskId, true);
+      syncDangerBoxForDeletion(panel, "", "");
+      syncDeleteMetaState(panel, "", "");
+      if (retentionSlot) {
+        retentionSlot.textContent = retentionSlot.dataset.baseRetentionLabel || "Manual / unprotected";
+      }
     }
-    const liveSlot = document.querySelector(`[data-detail-live-slot="${CSS.escape(taskId)}"]`);
     if (liveSlot) {
       liveSlot.replaceChildren(makeStatusPill(entry.live_label || entry.live_status, statusToneFor(entry.live_status)));
     }
-    const sizeSlot = document.querySelector(`[data-detail-size-slot="${CSS.escape(taskId)}"]`);
     if (sizeSlot) {
       sizeSlot.textContent = typeof entry.size_gib === "number" ? `${entry.size_gib} GiB` : "—";
     }
-    const checkedSlot = document.querySelector(`[data-detail-checked-slot="${CSS.escape(taskId)}"]`);
     if (checkedSlot) {
       const checkedNote = entry.checked_at_utc ? ` (checked ${entry.checked_at_utc})` : "";
-      if (entry.live_status === "not_checked" || isDeletionUpdate) {
+      if (entry.live_status === "not_checked") {
         checkedSlot.textContent = `${entry.note || entry.live_label || "Not checked"}${checkedNote}`;
       } else {
         checkedSlot.textContent = `${entry.live_label || entry.live_status}${checkedNote}`;
       }
     }
+  }
+
+  function removeIdFromLiveTracking(taskId) {
+    const strId = String(taskId);
+    const idx = pageIds.indexOf(strId);
+    if (idx !== -1) pageIds.splice(idx, 1);
+    if (panelId === strId) panelId = "";
+    if (liveBar) {
+      liveBar.dataset.pageIds = pageIds.join(",");
+      liveBar.dataset.panelId = panelId;
+    }
+    syncRefreshButtonState();
   }
 
   function revertToRecordedStatus() {
@@ -244,25 +476,24 @@
 
   function getLiveIds() {
     if (!liveBar) return "";
-    const base = (liveBar.dataset.liveIds || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const seen = new Set(base);
+    const combined = pageIds.slice();
+    const seen = new Set(combined);
     const panel = document.getElementById("catalog-detail-panel");
-    if (
-      panel &&
-      panel.dataset.liveEligible === "1" &&
-      (panel.dataset.deletionState || "").trim() === ""
-    ) {
-      const detailId = (panel.dataset.detailTaskId || "").trim();
-      if (detailId && !seen.has(detailId)) {
-        if (base.length >= 100) base.pop();
-        base.push(detailId);
-        seen.add(detailId);
-      }
+    const openPanelId =
+      panel && panel.dataset.liveEligible === "1"
+        ? (panel.dataset.detailTaskId || "").trim()
+        : "";
+    if (openPanelId) {
+      panelId = openPanelId;
+    } else if (!panel) {
+      panelId = "";
     }
-    return base.slice(0, 100).join(",");
+    if (panelId && !seen.has(panelId)) {
+      if (combined.length >= 100) combined.pop();
+      combined.push(panelId);
+      seen.add(panelId);
+    }
+    return combined.slice(0, 100).join(",");
   }
 
   function syncRefreshButtonState() {
@@ -314,7 +545,7 @@
         stopped = true;
         revertToRecordedStatus();
         renderInlineError("Your session has expired. Showing database-recorded status; live updates paused.", true);
-        if (liveText) liveText.textContent = "Session expired — live updates paused";
+        if (liveText) liveText.textContent = "Session expired, live updates paused";
         return;
       }
       if (!resp.ok) {
@@ -342,6 +573,26 @@
     }
   }
 
+  function syncHiddenDetailInput(taskId) {
+    if (!filterForm) return;
+    const existing = filterForm.querySelectorAll('input[name="detail"]');
+    if (!taskId) {
+      existing.forEach((el) => el.remove());
+      return;
+    }
+    if (existing.length > 0) {
+      existing[0].value = String(taskId);
+      for (let i = 1; i < existing.length; i += 1) existing[i].remove();
+      return;
+    }
+    const input = document.createElement("input");
+    input.type = "hidden";
+    input.name = "detail";
+    input.id = "catalog-filter-detail";
+    input.value = String(taskId);
+    filterForm.insertBefore(input, filterForm.firstChild);
+  }
+
   function selectCodeFallback(targetId) {
     if (!targetId || !window.getSelection) return;
     const el = document.getElementById(targetId);
@@ -363,6 +614,516 @@
     statusEl.textContent = message;
     statusEl.classList.toggle("is-error", Boolean(isError));
     statusEl.classList.toggle("is-ok", !isError);
+  }
+
+  // ===== Delete Backup Modal =====
+  function readDeleteMeta(panel) {
+    const scriptEl = panel ? panel.querySelector("#catalog-delete-meta") : null;
+    if (!scriptEl) return null;
+    try {
+      return JSON.parse(scriptEl.textContent || "null");
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function setDeleteBanner(tone, titleText, bodyText, extraNode) {
+    if (!deleteBanner) return;
+    deleteBanner.replaceChildren();
+    deleteBanner.className = `delete-dialog-banner is-${tone}`;
+    deleteBanner.setAttribute("role", tone === "info" || tone === "ok" ? "status" : "alert");
+    deleteBanner.setAttribute("aria-live", tone === "info" || tone === "ok" ? "polite" : "assertive");
+    const p = document.createElement("p");
+    if (titleText) {
+      const strong = document.createElement("strong");
+      strong.textContent = titleText;
+      p.appendChild(strong);
+      if (bodyText) p.appendChild(document.createTextNode(` ${bodyText}`));
+    } else if (bodyText) {
+      p.textContent = bodyText;
+    }
+    deleteBanner.appendChild(p);
+    if (extraNode) deleteBanner.appendChild(extraNode);
+  }
+
+  function renderGuardItem(label, detail, state) {
+    // state: "pass" | "warn" | "blocked"
+    const li = document.createElement("li");
+    li.className = `delete-guard-item is-${state}`;
+    const icon = document.createElement("span");
+    icon.className = "delete-guard-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = state === "pass" ? "✓" : state === "warn" ? "!" : "×";
+
+    const copy = document.createElement("div");
+    copy.className = "delete-guard-copy";
+    const nameEl = document.createElement("strong");
+    nameEl.textContent = label;
+    const detailEl = document.createElement("span");
+    detailEl.className = "delete-guard-detail small";
+    detailEl.textContent = detail;
+    copy.appendChild(nameEl);
+    copy.appendChild(detailEl);
+
+    const badge = document.createElement("span");
+    badge.className = `delete-guard-badge is-${state}`;
+    badge.textContent = state === "pass" ? "Pass" : state === "warn" ? "Warning" : "Blocked";
+
+    li.appendChild(icon);
+    li.appendChild(copy);
+    li.appendChild(badge);
+    return li;
+  }
+
+  function buildGuards(meta, liveEntry) {
+    const guards = [];
+    const hardReasons = [];
+
+    // 1. Admin permission (RBAC)
+    if (meta.is_admin) {
+      guards.push({
+        label: "Admin permission (RBAC)",
+        detail: "Verified as administrator. Server re-verifies live DB role and session version under lock.",
+        state: "pass",
+      });
+    } else {
+      guards.push({
+        label: "Admin permission (RBAC)",
+        detail: "Only administrators can delete OpenStack Cinder backups.",
+        state: "blocked",
+      });
+      hardReasons.push("Admin permission is required.");
+    }
+
+    // 2. Live OpenStack Cinder status (plus verified DB record & valid UUID)
+    const liveStatus = liveEntry ? (liveEntry.live_status || "") : "";
+    const checkedSuffix = liveEntry && liveEntry.checked_at_utc ? ` (checked ${liveEntry.checked_at_utc})` : "";
+    if (!meta.backup_is_verified || !meta.has_valid_uuid) {
+      guards.push({
+        label: "Live OpenStack Cinder status",
+        detail: !meta.has_valid_uuid
+          ? "Backup ID is not a valid UUID."
+          : "Backup task is not a verified succeeded backup.",
+        state: "blocked",
+      });
+      hardReasons.push("Backup record is not verified or has an invalid UUID.");
+    } else if (liveStatus === "available") {
+      guards.push({
+        label: "Live OpenStack Cinder status",
+        detail: `Cinder returned status "available"${checkedSuffix}.`,
+        state: "pass",
+      });
+    } else if (liveStatus === "deleting" || liveStatus === "error_deleting") {
+      guards.push({
+        label: "Live OpenStack Cinder status",
+        detail: `Cinder returned "${liveStatus}"${checkedSuffix}. Result unknown or deletion in progress; verify in OpenStack Cinder.`,
+        state: "warn",
+      });
+      hardReasons.push(`Live Cinder status is "${liveStatus}" (must be "available").`);
+    } else if (liveStatus === "not_found" || liveStatus === "error" || liveStatus === "creating" || liveStatus === "restoring") {
+      guards.push({
+        label: "Live OpenStack Cinder status",
+        detail: `Cinder returned "${liveStatus}"${checkedSuffix}. Must be "available" to delete.`,
+        state: "blocked",
+      });
+      hardReasons.push(`Live Cinder status is "${liveStatus}" (must be "available").`);
+    } else {
+      guards.push({
+        label: "Live OpenStack Cinder status",
+        detail: liveStatus === "not_checked"
+          ? `Result unknown / Not checked${checkedSuffix}. Server will fail closed if Cinder status cannot be verified.`
+          : "Not checked yet. Server will verify live Cinder status before deleting.",
+        state: "warn",
+      });
+    }
+
+    // 3. Dependent incremental backups
+    const childIds = Array.isArray(meta.child_ids) ? meta.child_ids.filter(Boolean) : [];
+    const childCount = Math.max(Number(meta.child_count) || 0, childIds.length);
+    const liveHasDeps = liveEntry ? liveEntry.has_dependent_backups : null;
+    if (childCount > 0 || liveHasDeps === true) {
+      const idSummary = childIds.length
+        ? `Dependent incrementals: ${childIds.join(", ")}. Delete child backups first.`
+        : liveHasDeps === true
+          ? "OpenStack Cinder reports has_dependent_backups is true. Delete dependent incrementals first."
+          : `${childCount} dependent incremental task${childCount === 1 ? "" : "s"} recorded. Delete child backups first.`;
+      guards.push({
+        label: "Dependent incremental backups",
+        detail: idSummary,
+        state: "blocked",
+      });
+      hardReasons.push(
+        childIds.length
+          ? `Delete dependent incremental backups first: ${childIds.join(", ")}.`
+          : "Dependent incremental backups exist."
+      );
+    } else if (liveHasDeps === null) {
+      guards.push({
+        label: "Dependent incremental backups",
+        detail: "No local child backups recorded; live Cinder dependency flag not checked yet.",
+        state: "warn",
+      });
+    } else {
+      guards.push({
+        label: "Dependent incremental backups",
+        detail: "has_dependent_backups is false in Cinder and zero local child backups exist.",
+        state: "pass",
+      });
+    }
+
+    // 4. Active restore reference
+    if (meta.has_active_restore) {
+      guards.push({
+        label: "Active restore reference",
+        detail: "A queued, running, or unverified restore task references this backup.",
+        state: "blocked",
+      });
+      hardReasons.push("An active or unverified restore task references this backup.");
+    } else {
+      guards.push({
+        label: "Active restore reference",
+        detail: "No queued, running, or unverified restore task references this backup.",
+        state: "pass",
+      });
+    }
+
+    // 5. Policy / retention protection (hard-blocked)
+    if (meta.is_policy_protected) {
+      const polNote = meta.retention_policy_name
+        ? `Protected by retention policy "${meta.retention_policy_name}".`
+        : "This volume has an enabled schedule or retention policy.";
+      guards.push({
+        label: "Policy / retention protection",
+        detail: `${polNote} Manual deletion is hard-blocked for policy-protected volumes.`,
+        state: "blocked",
+      });
+      hardReasons.push("Volume is protected by an active backup schedule or retention policy.");
+    } else {
+      guards.push({
+        label: "Policy / retention protection",
+        detail: "Not protected by an active schedule or retention policy.",
+        state: "pass",
+      });
+    }
+
+    // 6. Last remaining surviving copy (hard-blocked)
+    if (meta.is_last_copy) {
+      guards.push({
+        label: "Surviving recovery point check",
+        detail: "This is the last remaining surviving backup copy for this volume. Manual deletion is hard-blocked.",
+        state: "blocked",
+      });
+      hardReasons.push("Cannot delete the last remaining surviving backup copy.");
+    } else {
+      guards.push({
+        label: "Surviving recovery point check",
+        detail: "Other surviving backup copies exist for this volume.",
+        state: "pass",
+      });
+    }
+
+    // 7. Pending / attempted deletion marker (and cluster busy)
+    if (meta.retention_state) {
+      const dLabel = deletionLabelFor(meta.retention_state, meta.retention_origin, true) || meta.retention_state;
+      guards.push({
+        label: "Pending / attempted deletion marker",
+        detail: `A deletion marker is already recorded (${dLabel}).`,
+        state: "blocked",
+      });
+      hardReasons.push(`Deletion marker already active (${dLabel}).`);
+    } else if (meta.other_cluster_pending_deletion) {
+      guards.push({
+        label: "Pending / attempted deletion marker",
+        detail: "Another deletion intent is pending verification on this cluster.",
+        state: "blocked",
+      });
+      hardReasons.push("Another deletion intent is pending verification on this cluster.");
+    } else if (meta.cluster_busy) {
+      guards.push({
+        label: "Pending / attempted deletion marker",
+        detail: "No deletion marker on this backup, but another active or unverified task is running on this cluster.",
+        state: "blocked",
+      });
+      hardReasons.push("Another active or unverified task is running on this cluster.");
+    } else {
+      guards.push({
+        label: "Pending / attempted deletion marker",
+        detail: "No pending deletion markers or active cluster tasks recorded.",
+        state: "pass",
+      });
+    }
+
+    return { guards, hardReasons };
+  }
+
+  function updateDeleteSubmitState() {
+    if (!deleteConfirmSubmit || !deleteConfirmInput || !activeDeleteMeta) return;
+    const exactMatch = deleteConfirmInput.value.trim() === String(activeDeleteMeta.backup_id || "");
+    deleteConfirmSubmit.disabled = activeDeleteHardBlocked || activeDeleteSubmitting || !exactMatch;
+  }
+
+  function openDeleteDialog(triggerEl) {
+    if (!deleteDialog) return;
+    const panel = document.getElementById("catalog-detail-panel");
+    const meta = readDeleteMeta(panel);
+    if (!meta) return;
+
+    lastDeleteTriggerEl = triggerEl || document.activeElement;
+    activeDeleteMeta = meta;
+    activeDeleteSubmitting = false;
+
+    const liveEntry =
+      lastPayload && lastPayload.statuses ? lastPayload.statuses[String(meta.task_id)] || null : null;
+    const { guards, hardReasons } = buildGuards(meta, liveEntry);
+    activeDeleteHardBlocked = hardReasons.length > 0;
+
+    if (deleteTitle) {
+      deleteTitle.textContent = activeDeleteHardBlocked
+        ? "Delete Backup Blocked"
+        : "Delete Backup in OpenStack Cinder";
+    }
+    if (deleteSub) {
+      const sizeText = liveEntry && typeof liveEntry.size_gib === "number" ? `${liveEntry.size_gib} GiB` : "Size unchecked";
+      deleteSub.textContent = `${meta.volume_name} · ${meta.backup_id || "No UUID"} · ${meta.cluster_name} · ${sizeText} · ${meta.origin_label}`;
+    }
+
+    if (deleteGuardList) {
+      deleteGuardList.replaceChildren(...guards.map((g) => renderGuardItem(g.label, g.detail, g.state)));
+    }
+
+    if (activeDeleteHardBlocked) {
+      setDeleteBanner("blocked", "Deletion prevented by safety guard.", hardReasons[0]);
+    } else if (guards.some((g) => g.state === "warn")) {
+      setDeleteBanner(
+        "warn",
+        "Live status check incomplete.",
+        "Confirm exact Backup ID below only if you want the server to re-check live Cinder status before deleting."
+      );
+    } else {
+      setDeleteBanner(
+        "info",
+        "All safety guards passed.",
+        "Type the exact Backup ID below to confirm irreversible deletion in OpenStack Cinder."
+      );
+    }
+
+    if (deleteForm) {
+      deleteForm.action = meta.delete_url || "";
+    }
+    if (deleteConfirmTarget) {
+      deleteConfirmTarget.textContent = meta.backup_id || "";
+    }
+    if (deleteConfirmInput) {
+      deleteConfirmInput.value = "";
+      deleteConfirmInput.disabled = activeDeleteHardBlocked;
+    }
+    if (deleteConfirmField) {
+      deleteConfirmField.hidden = activeDeleteHardBlocked;
+    }
+    if (deleteConfirmSubmit) {
+      deleteConfirmSubmit.hidden = activeDeleteHardBlocked;
+      deleteConfirmSubmit.textContent = "Delete Backup";
+      deleteConfirmSubmit.disabled = true;
+    }
+
+    if (typeof deleteDialog.showModal === "function") {
+      if (!deleteDialog.open) deleteDialog.showModal();
+    } else {
+      deleteDialog.setAttribute("open", "");
+    }
+
+    if (!activeDeleteHardBlocked && deleteConfirmInput) {
+      deleteConfirmInput.focus();
+    } else {
+      const closeBtn = deleteDialog.querySelector("[data-delete-cancel]");
+      if (closeBtn) closeBtn.focus();
+    }
+  }
+
+  function closeDeleteDialog() {
+    if (!deleteDialog) return;
+    if (deleteDialog.open && typeof deleteDialog.close === "function") {
+      deleteDialog.close();
+    } else {
+      deleteDialog.removeAttribute("open");
+      restoreDeleteTriggerFocus();
+    }
+  }
+
+  function restoreDeleteTriggerFocus() {
+    const target =
+      lastDeleteTriggerEl && lastDeleteTriggerEl.isConnected && !lastDeleteTriggerEl.disabled
+        ? lastDeleteTriggerEl
+        : document.getElementById("catalog-detail-title") ||
+          document.querySelector("[data-catalog-close]");
+    if (target && typeof target.focus === "function") {
+      target.focus({ preventScroll: true });
+    }
+    lastDeleteTriggerEl = null;
+  }
+
+  async function handleDeleteSubmit(event) {
+    event.preventDefault();
+    if (!activeDeleteMeta || activeDeleteHardBlocked || activeDeleteSubmitting) return;
+    const confirmValue = deleteConfirmInput ? deleteConfirmInput.value.trim() : "";
+    if (confirmValue !== String(activeDeleteMeta.backup_id || "")) {
+      setDeleteBanner("blocked", "Confirmation mismatch.", "Typed value must match the exact Backup ID UUID.");
+      return;
+    }
+    const url = activeDeleteMeta.delete_url;
+    if (!url) {
+      setDeleteBanner("blocked", "Invalid target.", "Backup delete URL is unavailable.");
+      return;
+    }
+
+    activeDeleteSubmitting = true;
+    updateDeleteSubmitState();
+    if (deleteConfirmSubmit) deleteConfirmSubmit.textContent = "Deleting…";
+    if (deleteConfirmInput) deleteConfirmInput.disabled = true;
+
+    const csrfToken = getCsrfToken();
+    const taskId = String(activeDeleteMeta.task_id);
+    const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+
+    try {
+      const resp = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "X-CSRF-Token": csrfToken,
+        },
+        body: JSON.stringify({ confirm_backup_id: confirmValue }),
+        cache: "no-store",
+      });
+
+      let payload = null;
+      try {
+        payload = await resp.json();
+      } catch (_jsonErr) {
+        payload = null;
+      }
+
+      if (resp.status === 200) {
+        const entry = {
+          task_id: activeDeleteMeta.task_id,
+          backup_id: activeDeleteMeta.backup_id,
+          cluster_id: activeDeleteMeta.cluster_id,
+          cluster_name: activeDeleteMeta.cluster_name,
+          deletion_status: "deleted",
+          deletion_origin: "manual",
+          live_status: "deleted",
+          live_label: "Deleted manually",
+          size_gib: null,
+          has_dependent_backups: null,
+          checked_at_utc: nowIso,
+          note: "Backup was deleted manually and verified absent.",
+        };
+        applyLiveEntryToRow(taskId, entry);
+        applyLiveEntryToDetail(taskId, entry);
+        activeDeleteMeta = { ...activeDeleteMeta, retention_state: "deleted", retention_origin: "manual" };
+        if (deleteGuardList) {
+          const { guards } = buildGuards(activeDeleteMeta, entry);
+          deleteGuardList.replaceChildren(...guards.map((g) => renderGuardItem(g.label, g.detail, g.state)));
+        }
+        setDeleteBanner(
+          "ok",
+          "Backup deleted manually.",
+          "Verified absent in OpenStack Cinder source scope."
+        );
+        if (deleteTitle) deleteTitle.textContent = "Backup Deleted";
+        if (deleteConfirmField) deleteConfirmField.hidden = true;
+        if (deleteConfirmSubmit) deleteConfirmSubmit.hidden = true;
+        activeDeleteHardBlocked = true;
+        showActionBanner(
+          "ok",
+          "Deleted manually:",
+          `${activeDeleteMeta.volume_name} (${activeDeleteMeta.backup_id}) was verified absent in OpenStack Cinder.`
+        );
+        return;
+      }
+
+      if (resp.status === 202) {
+        // NEVER treat 202 as success! Fail-closed amber unverified state.
+        const entry = {
+          task_id: activeDeleteMeta.task_id,
+          backup_id: activeDeleteMeta.backup_id,
+          cluster_id: activeDeleteMeta.cluster_id,
+          cluster_name: activeDeleteMeta.cluster_name,
+          deletion_status: "deleting",
+          deletion_origin: "manual",
+          live_status: "deleting",
+          live_label: "Pending manual deletion",
+          size_gib: null,
+          has_dependent_backups: null,
+          checked_at_utc: nowIso,
+          note: "Deletion requested: result unverified / pending in OpenStack Cinder. Do not assume deleted until verified.",
+        };
+        applyLiveEntryToRow(taskId, entry);
+        applyLiveEntryToDetail(taskId, entry);
+        activeDeleteMeta = { ...activeDeleteMeta, retention_state: "deleting", retention_origin: "manual" };
+        if (deleteGuardList) {
+          const { guards } = buildGuards(activeDeleteMeta, entry);
+          deleteGuardList.replaceChildren(...guards.map((g) => renderGuardItem(g.label, g.detail, g.state)));
+        }
+        setDeleteBanner(
+          "warn",
+          "Result unknown / Deletion pending.",
+          "Deletion requested: result unverified / pending in OpenStack Cinder. Do not assume deleted until verified in OpenStack Cinder."
+        );
+        if (deleteTitle) deleteTitle.textContent = "Deletion Pending Verification";
+        if (deleteConfirmField) deleteConfirmField.hidden = true;
+        if (deleteConfirmSubmit) deleteConfirmSubmit.hidden = true;
+        activeDeleteHardBlocked = true;
+        showActionBanner(
+          "warn",
+          "Result unknown / Deletion pending:",
+          `${activeDeleteMeta.volume_name} (${activeDeleteMeta.backup_id}) is unverified in OpenStack Cinder. Do not assume deleted until verified.`
+        );
+        fetchLiveStatus(true);
+        return;
+      }
+
+      if (resp.status === 401) {
+        stopped = true;
+        const signIn = document.createElement("a");
+        signIn.className = "btn btn-secondary btn-xs";
+        signIn.href = "/login";
+        signIn.textContent = "Sign in";
+        setDeleteBanner(
+          "blocked",
+          "Session expired.",
+          DELETE_REASON_COPY.session_expired,
+          signIn
+        );
+        return;
+      }
+
+      const reason = payload && payload.reason ? String(payload.reason) : "";
+      const friendly = DELETE_REASON_COPY[reason] || `Deletion request rejected (HTTP ${resp.status}).`;
+      const detailExtra = reason ? ` (${reason})` : "";
+      setDeleteBanner(
+        "blocked",
+        resp.status === 409 ? "Blocked by server safety guard." : "Deletion failed.",
+        `${friendly}${detailExtra}`
+      );
+      if (resp.status === 409) {
+        fetchLiveStatus(true);
+      }
+      if (deleteConfirmInput) deleteConfirmInput.disabled = false;
+      if (deleteConfirmSubmit) deleteConfirmSubmit.textContent = "Delete Backup";
+    } catch (_err) {
+      setDeleteBanner(
+        "warn",
+        "Result unknown (network error).",
+        "The request did not receive a server response. Deletion may or may not have reached OpenStack Cinder. Refresh status and verify in OpenStack Cinder before retrying."
+      );
+      if (deleteConfirmInput) deleteConfirmInput.disabled = false;
+      if (deleteConfirmSubmit) deleteConfirmSubmit.textContent = "Delete Backup";
+    } finally {
+      activeDeleteSubmitting = false;
+      updateDeleteSubmitState();
+    }
   }
 
   async function loadDetail(href, taskId, triggerEl) {
@@ -400,14 +1161,24 @@
       document.querySelectorAll(".catalog-row").forEach((row) => {
         row.classList.toggle("is-selected", String(row.dataset.taskId) === String(taskId));
       });
+      syncHiddenDetailInput(taskId);
+      const panel = document.getElementById("catalog-detail-panel");
+      if (panel && panel.dataset.liveEligible === "1") {
+        panelId = String(taskId);
+      } else {
+        panelId = "";
+      }
+      if (liveBar) liveBar.dataset.panelId = panelId;
+
       if (window.history && typeof window.history.replaceState === "function") {
         window.history.replaceState(null, "", href);
       }
       if (lastPayload && lastPayload.statuses && lastPayload.statuses[String(taskId)]) {
         applyLiveEntryToDetail(String(taskId), lastPayload.statuses[String(taskId)]);
+      } else if (panelId && !pageIds.includes(panelId)) {
+        fetchLiveStatus(false);
       }
       syncRefreshButtonState();
-      const panel = document.getElementById("catalog-detail-panel");
       if (panel) {
         const heading = panel.querySelector("#catalog-detail-title") || panel.querySelector("[data-catalog-close]");
         if (window.innerWidth <= 1220) {
@@ -437,6 +1208,9 @@
     detailHost.replaceChildren();
     layoutEl.classList.remove("has-detail");
     document.querySelectorAll(".catalog-row.is-selected").forEach((r) => r.classList.remove("is-selected"));
+    syncHiddenDetailInput("");
+    panelId = "";
+    if (liveBar) liveBar.dataset.panelId = "";
     if (window.history && typeof window.history.replaceState === "function" && href) {
       window.history.replaceState(null, "", href);
     }
@@ -465,6 +1239,21 @@
     });
   }
 
+  if (deleteConfirmInput) {
+    deleteConfirmInput.addEventListener("input", updateDeleteSubmitState);
+  }
+  if (deleteForm) {
+    deleteForm.addEventListener("submit", handleDeleteSubmit);
+  }
+  if (deleteDialog) {
+    deleteDialog.addEventListener("close", restoreDeleteTriggerFocus);
+    deleteDialog.addEventListener("click", (event) => {
+      if (event.target === deleteDialog) {
+        closeDeleteDialog();
+      }
+    });
+  }
+
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       window.clearTimeout(refreshTimer);
@@ -476,6 +1265,11 @@
 
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (deleteDialog && deleteDialog.open) {
+      event.preventDefault();
+      closeDeleteDialog();
+      return;
+    }
     const panel = document.getElementById("catalog-detail-panel");
     if (!panel && !detailController) return;
     const closeLink = panel ? panel.querySelector("[data-catalog-close]") : null;
@@ -490,6 +1284,20 @@
   });
 
   document.addEventListener("click", (event) => {
+    const cancelDeleteBtn = event.target.closest("[data-delete-cancel]");
+    if (cancelDeleteBtn) {
+      event.preventDefault();
+      closeDeleteDialog();
+      return;
+    }
+
+    const openDeleteBtn = event.target.closest("[data-delete-open]");
+    if (openDeleteBtn && !openDeleteBtn.disabled) {
+      event.preventDefault();
+      openDeleteDialog(openDeleteBtn);
+      return;
+    }
+
     const closeLink = event.target.closest("[data-catalog-close]");
     if (closeLink) {
       event.preventDefault();

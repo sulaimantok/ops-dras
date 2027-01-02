@@ -14,11 +14,18 @@
   </div>
 </div>
 
-<div class="catalog-live-bar" id="catalog-live-bar" data-live-ids="{{ live_task_ids }}" data-timeout-sec="{{ recovery_timeout }}">
+<div
+  class="catalog-live-bar"
+  id="catalog-live-bar"
+  data-live-ids="{{ live_task_ids }}"
+  data-page-ids="{{ page_live_task_ids }}"
+  data-panel-id="{{ panel_live_task_id }}"
+  data-timeout-sec="{{ recovery_timeout }}"
+>
   <div class="catalog-live-summary">
     <span class="catalog-live-dot" id="catalog-live-dot" aria-hidden="true"></span>
     <span id="catalog-live-text" role="status" aria-live="polite">
-      {% if live_task_ids %}
+      {% if page_live_task_ids or panel_live_task_id %}
         Showing database-recorded status &middot; Checking live Cinder status&hellip;
       {% else %}
         Showing database-recorded status
@@ -30,11 +37,12 @@
       type="button"
       class="btn btn-secondary btn-xs"
       id="catalog-refresh-btn"
-      {% if not live_task_ids %}disabled{% endif %}
+      {% if not (page_live_task_ids or panel_live_task_id) %}disabled{% endif %}
     >Refresh status</button>
   </div>
 </div>
 
+<div id="catalog-action-banner" class="catalog-action-banner" role="status" aria-live="polite" hidden></div>
 <div id="catalog-partial-banner" class="catalog-partial-banner" role="alert" aria-live="assertive" hidden></div>
 
 {% for warn in filters.warnings %}
@@ -53,7 +61,7 @@
 
 <form method="get" action="{{ url_for('backup_catalog.index') }}" class="panel-card catalog-filters" id="catalog-filter-form" aria-label="Backup catalog filters">
   {% if filters.detail_id %}
-    <input type="hidden" name="detail" value="{{ filters.detail_id }}">
+    <input type="hidden" name="detail" id="catalog-filter-detail" value="{{ filters.detail_id }}">
   {% endif %}
   {% if per_page_param %}
     <input type="hidden" name="per_page" value="{{ per_page_param }}">
@@ -153,14 +161,17 @@
               {% set vol_label = item.volume_name or item.volume_id or 'Unnamed volume' %}
               {% set is_selected = (detail_item and detail_item.id == item.id) %}
               {% set detail_href = url_for('backup_catalog.index', cluster_id=filters.cluster_id, q=filters.q or None, type=filters.type or None, status=filters.status or None, from=filters.from_raw or None, to=filters.to_raw or None, page=(page if page > 1 else None), per_page=per_page_param, detail=item.id) %}
+              {% set base_recorded_label = 'Recorded' if (item.status == 'succeeded' and item.source_backup_id) else (item.db_status_label if item.retention_state is none else (item.status or 'unknown')|title) %}
+              {% set base_recorded_tone = 'ok' if (item.status == 'succeeded' and item.source_backup_id) else (item.db_status_tone if item.retention_state is none else 'muted') %}
               <tr
                 class="catalog-row{% if is_selected %} is-selected{% endif %}"
                 data-task-id="{{ item.id }}"
                 data-backup-id="{{ item.source_backup_id or '' }}"
                 data-db-status="{{ item.db_status }}"
-                data-recorded-label="{{ 'Recorded' if item.db_status == 'recorded' else item.db_status_label }}"
-                data-recorded-tone="{{ item.db_status_tone }}"
+                data-recorded-label="{{ base_recorded_label }}"
+                data-recorded-tone="{{ base_recorded_tone }}"
                 data-deletion-state="{{ item.retention_state or '' }}"
+                data-deletion-origin="{{ item.retention_origin or '' }}"
               >
                 <td class="col-primary">
                   <div class="catalog-vol-wrap">
@@ -191,7 +202,11 @@
                 <td class="col-date" data-label="Created (UTC)">{{ item.created_at|fmt_utc if item.created_at else '—' }}</td>
                 <td data-label="Origin" class="col-origin">{{ item.origin_label }}</td>
                 <td data-label="Status" data-status-slot="{{ item.id }}">
-                  {% if item.db_status == 'recorded' %}
+                  {% if item.retention_state == 'deleted' %}
+                    {{ ui.status(item.deletion_label, tone='muted', pill=True) }}
+                  {% elif item.retention_state in ('deleting', 'pending_delete') %}
+                    {{ ui.status(item.deletion_label, tone='wait', icon='warn', pill=True) }}
+                  {% elif item.db_status == 'recorded' %}
                     {{ ui.status('Recorded', tone='ok', icon='check', pill=True) }}
                   {% elif item.db_status == 'creating' %}
                     {{ ui.status(item.db_status_label, tone='info', pill=True) }}
@@ -234,6 +249,76 @@
     {% endif %}
   </div>
 </div>
+
+{% if is_admin %}
+<dialog
+  class="catalog-delete-dialog"
+  id="catalog-delete-dialog"
+  aria-labelledby="delete-dialog-title"
+  aria-describedby="delete-dialog-sub"
+>
+  <div class="catalog-dialog-head">
+    <div class="catalog-dialog-heading">
+      <h2 id="delete-dialog-title">Delete Backup in OpenStack Cinder</h2>
+      <p class="muted small" id="delete-dialog-sub"></p>
+    </div>
+    <button
+      type="button"
+      class="catalog-dialog-close"
+      data-delete-cancel
+      aria-label="Close delete backup dialog"
+    >
+      <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+
+  <div id="delete-dialog-banner" class="delete-dialog-banner" role="status" aria-live="polite"></div>
+
+  <div class="delete-guard-section">
+    <p class="delete-guard-note muted small">
+      Safety guard checklist (advisory preview). The server re-checks every guard under a PostgreSQL advisory lock before calling OpenStack Cinder DELETE.
+    </p>
+    <ul class="delete-guard-list" id="delete-guard-list" aria-label="Pre-delete safety guards"></ul>
+  </div>
+
+  <form id="delete-backup-form" method="post" action="" class="delete-confirm-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="field" id="delete-confirm-field">
+      <label class="f" for="delete-confirm-input">
+        Type exact Backup ID <code id="delete-confirm-target"></code> to confirm
+      </label>
+      <input
+        id="delete-confirm-input"
+        type="text"
+        name="confirm_backup_id"
+        autocomplete="off"
+        spellcheck="false"
+        autocapitalize="none"
+        placeholder="Paste exact backup UUID"
+      >
+      <p class="muted small field-help">
+        Case-sensitive exact UUID match required. This calls <code>DELETE /backups/&lt;id&gt;</code> in OpenStack Cinder.
+      </p>
+    </div>
+
+    <div class="delete-compare-grid" aria-label="Comparison between Remove from history and Delete Backup">
+      <div class="delete-compare-card">
+        <strong>Remove from history</strong>
+        <p class="muted small">Removes only the local Ops-DRAS task record in PostgreSQL. The backup stays intact in OpenStack Cinder.</p>
+      </div>
+      <div class="delete-compare-card is-danger">
+        <strong>Delete Backup</strong>
+        <p class="muted small">Irreversibly deletes the backup in OpenStack Cinder after live check, advisory lock, UUID match, and audit logging.</p>
+      </div>
+    </div>
+
+    <div class="catalog-dialog-foot">
+      <button type="button" class="btn btn-secondary" data-delete-cancel>Close</button>
+      <button type="submit" class="btn btn-danger" id="delete-confirm-submit" disabled>Delete Backup</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
 {% endblock %}
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/backup_catalog.js') }}"></script>
