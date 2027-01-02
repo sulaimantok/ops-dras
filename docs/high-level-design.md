@@ -4,30 +4,32 @@
 
 Open-source backup, disaster recovery, and workload migration orchestration.
 
-This page separates the **released `v0.4.0` baseline** (Python 3.12, Flask, Jinja2
-SSR, Gunicorn, SQLAlchemy, Alembic, PostgreSQL 16), the **approved Hybrid target
-architecture** (`v0.5.0` UI/API foundation, pooling, and four findings), and the
+This page separates the **released `v0.5.1` baseline** (Python 3.12, Flask
+Jinja2 SSR plus REST `/api/v1` with OpenAPI 3.1, static React/TypeScript/Vite
+UI at `/app/volumes`, Gunicorn, SQLAlchemy, Alembic, PostgreSQL 16) from the
 **`v0.6.0` VM recovery and DR drill workflow** (including boot drill timeout).
 Broader migration capabilities and multi-provider support are not yet available.
 See the [roadmap](ROADMAP.md) for release scope and track ordering.
 
-| | Available in `v0.3.0` | Released in `v0.4.0` (Flask/Jinja2 actual) | Active targets: `v0.5.0` (Hybrid UI/API) and `v0.6.0` (VM recovery & DR drill) |
-| --- | --- | --- | --- |
-| UI & navigation | Fixed sidebar, login/logout | Collapsible desktop sidebar and Account Center (Jinja2 SSR + vanilla JS) | `v0.5.0`: gradual React + TypeScript + Vite static UI (Tailwind CSS, shadcn/ui) served by Flask, no Node runtime container; neutral login and menu consistency |
-| API & control plane | Server-rendered routes and minimal JSON endpoints | Same, plus `/backups` async live status endpoint | `v0.5.0`: Flask REST `/api/v1` with OpenAPI, HTTP connection pooling, and all-cluster parallel inventory |
-| Backup | Cinder volumes, manual and scheduled (UTC cron, retention) | Cross-cluster Backup Catalog with async live status; manual Delete Backup UI modal and fail-closed backend | `v0.6.0`: whole boot-from-volume VM recovery |
-| Recovery | One volume at a time, to the same cluster or another one | Same volume restore flows separated from `/tasks` | `v0.6.0`: a whole boot-from-volume VM with its root and data disks, ports, and security groups |
-| Proof of recovery | Cinder reports the restored volume and the backup as available | Same | `v0.6.0`: an approved boot drill on an isolated network, with boot drill timeout and recorded durations |
-| Failure reporting | Tasks page plus redacted webhook, Slack, or email alerts | Same | `v0.5.0`: explicit `pending` vs `unknown` separation; `v0.6.0`: boot drill pass/fail, timeout, and timing report |
-| Data plane | Cinder moves volume data directly | Same | `ops-dras` orchestrates and validates while keeping Cinder Backup for backup/restore; post-`v0.6.0` replication/migration follows native-first order (provider API, native storage, mature OSS tools; Rust transfer engine optional for measured gaps only) |
-| Security & TLS | Permanent private CA mount (`docker-compose.ca.yml`) and Caddy/Nginx HTTPS templates | Same, plus `TRUSTED_PROXIES` rate-limit hardening and HTTP `3xx` redirect rejection on Keystone and Cinder requests | Same, plus consistent client-IP audit logging, non-root container user, and OpenAPI schema validation |
+| | Available in `v0.3.0` | Released in `v0.4.0` (Flask/Jinja2) | Released in `v0.5.0` / `v0.5.1` (Hybrid UI/API) | Active target: `v0.6.0` (VM recovery & DR drill) |
+| --- | --- | --- | --- | --- |
+| UI & navigation | Fixed sidebar, login/logout | Collapsible desktop sidebar and Account Center (Jinja2 SSR + vanilla JS) | Static React + TypeScript + Vite view at `/app/volumes` (Tailwind CSS `preflight: false`, shadcn/ui) served by Flask, no Node runtime container; neutral login and unified **Add channel** modal | VM recovery wizard and DR drill monitor |
+| API & control plane | Server-rendered routes and minimal JSON endpoints | Same, plus `/backups` async live status endpoint | Flask REST `/api/v1` with OpenAPI 3.1, bounded credential- and CA-isolated HTTP session pool, and all-cluster parallel Volume Inventory | VM recovery and drill endpoints |
+| Backup | Cinder volumes, manual and scheduled (UTC cron, retention) | Cross-cluster Backup Catalog with async live status; manual Delete Backup UI modal and fail-closed backend | Same | Whole boot-from-volume VM recovery |
+| Recovery | One volume at a time, to the same cluster or another one | Same volume restore flows separated from `/tasks` | Same | A whole boot-from-volume VM with its root and data disks, ports, and security groups |
+| Proof of recovery | Cinder reports the restored volume and the backup as available | Same | Same | An approved boot drill on an isolated network, with boot drill timeout and recorded durations |
+| Failure reporting | Tasks page plus redacted webhook, Slack, or email alerts | Same | `Deletion in progress` (5s poll on live Cinder `deleting`) separated from `Result unknown` | Boot drill pass/fail, timeout, and timing report |
+| Data plane | Cinder moves volume data directly | Same | Same (`v0.5.1` builds `frontend-builder` on `BUILDPLATFORM`) | `ops-dras` orchestrates and validates while keeping Cinder Backup for backup/restore; post-`v0.6.0` replication/migration follows native-first order (provider API, native storage, mature OSS tools; Rust transfer engine optional for measured gaps only) |
+| Security & TLS | Permanent private CA mount (`docker-compose.ca.yml`) and Caddy/Nginx HTTPS templates | Same, plus `TRUSTED_PROXIES` rate-limit hardening and HTTP `3xx` redirect rejection on Keystone and Cinder requests | Same, plus auth-before-CSRF on `/api/v1`, consistent `get_client_ip()` audit logging, and cookie-rejecting session pool | Non-root container user (follow-up) and OpenAPI schema validation |
 
-## Components today (v0.4.0 released baseline)
+## Components today (v0.5.1 released baseline)
 
 <img src="diagrams/architecture.svg" alt="Architecture: the operator's browser talks to the web app over HTTP. The web app, worker, and policy worker share PostgreSQL. The web app reads inventory and runs checks against OpenStack, the worker runs backups and restores through Keystone and Cinder, and the policy worker handles UTC schedules, checks retention against Cinder, and sends redacted webhook, Slack, or email failure alerts.">
 
-- The **web app** (Flask, Jinja2 SSR, Gunicorn) checks access, reads inventory,
-  and saves tasks and policies.
+- The **web app** (Flask, Jinja2 SSR, REST `/api/v1` with OpenAPI 3.1, static
+  React/TS/Vite view at `/app/volumes`, Gunicorn) checks access, reads
+  all-cluster inventory via a bounded HTTP session pool, and saves tasks and
+  policies.
 - **PostgreSQL 16** keeps users, encrypted cluster settings, the task queue,
   backup policies, and the audit log.
 - **Worker** runs backup and restore tasks concurrently and saves each stage, so
@@ -60,21 +62,22 @@ task state.
 
 ## Target Hybrid architecture (approved direction)
 
-<img src="diagrams/roadmap-architecture.svg" alt="Target Hybrid architecture: solid boxes show the released v0.4.0 baseline (Operator browser, Flask web app, PostgreSQL 16, Worker and Policy Worker, Keystone and Cinder, and failure alerts). Dashed elements show planned Hybrid and OpenStack work: Flask REST v1 with OpenAPI and gradually introduced static React/TypeScript/Vite UI in v0.5.0, PostgreSQL storage for VM DR and task state, Nova plus Neutron for VM recovery in v0.6.0, and an optional post-v0.6.0 Rust transfer engine or guest agent only if native-first options leave a measured gap.">
+<img src="diagrams/roadmap-architecture.svg" alt="Target Hybrid architecture: solid boxes show the released v0.5.1 baseline (Operator browser, Flask web app, Flask REST v1 with OpenAPI and static React/TypeScript/Vite UI shipped in v0.5.0, PostgreSQL 16, Worker and Policy Worker, Keystone and Cinder, and failure alerts). Dashed elements show planned OpenStack and conditional work: PostgreSQL storage for VM DR and task state, Nova plus Neutron for VM recovery in v0.6.0, and an optional post-v0.6.0 Rust transfer engine or guest agent only if native-first options leave a measured gap.">
 
-The owner has approved the **Hybrid architecture** as the target direction, with
-**`v0.5.0`** covering the UI/API foundation, HTTP connection pooling, and four
-findings, and **`v0.6.0`** as the single active target for OpenStack VM Recovery
-and timed DR boot drills (including boot drill timeout). Post-`v0.6.0` version
-numbers and dates are not locked.
+The owner has approved the **Hybrid architecture** as the target direction.
+**`v0.5.0`** (#44) and **`v0.5.1`** (#46) are released, covering the initial
+UI/API foundation, HTTP connection pooling, four findings, and the Docker
+`BUILDPLATFORM` fix. **`v0.6.0`** is the single active target for OpenStack VM
+Recovery and timed DR boot drills (including boot drill timeout). Post-`v0.6.0`
+version numbers and dates are not locked.
 
-- **Frontend (gradual, starting `v0.5.0`):** React, TypeScript, and Vite with
+- **Frontend (gradual, shipped starting `v0.5.0`):** React, TypeScript, and Vite with
   Tailwind CSS and shadcn/ui. Static bundles are produced during multi-stage
   container builds and served by Flask so Docker Compose requires **no Node.js
   runtime container**. No third-party CDNs are required at runtime, keeping
   air-gapped and private-CA deployments self-contained.
-- **Control plane & API (Python, starting `v0.5.0`):** Flask REST `/api/v1` with
-  an OpenAPI specification for predictable request/response schemas and typed
+- **Control plane & API (Python, shipped starting `v0.5.0`):** Flask REST `/api/v1` with
+  an OpenAPI 3.1 specification for predictable request/response schemas and typed
   frontend clients, plus bounded HTTP connection pooling. Python workers handle
   authentication, audit logging, provider API orchestration, scheduling,
   retention, and failure notifications.
@@ -97,12 +100,12 @@ method, follow this order strictly:
 
 Keep **backup** and **replication** distinct:
 - **Backup** creates point-in-time, retained recovery points independent of live replica state. `ops-dras` keeps **Cinder Backup** for OpenStack volume backup and restore.
-- **Replication** maintains asynchronous copies closer to live state for cross-site DR or cutover. **RBD Mirror** is a candidate for asynchronous Ceph-to-Ceph replication when both clusters are compatible, and **`export-diff`/`import-diff`** is an option for planned migration cutovers. Neither integration is available in `v0.4.0`.
+- **Replication** maintains asynchronous copies closer to live state for cross-site DR or cutover. **RBD Mirror** is a candidate for asynchronous Ceph-to-Ceph replication when both clusters are compatible, and **`export-diff`/`import-diff`** is an option for planned migration cutovers. Neither integration is available in `v0.5.1`.
 
 | Layer | Technology | Role | Status |
 | --- | --- | --- | --- |
-| **Backup & restore (`v0.4.0`)** | OpenStack Cinder Backup API (official API) | Cinder moves volume data directly to/from its backup storage. Cross-cluster restore transfers only metadata records (`export_record -> import_record -> restore`). Data never passes through `ops-dras`. | Released in `v0.4.0` |
-| **Orchestration & validation** | Python 3.12 (Flask REST `/api/v1` + workers) | Authenticates, enforces RBAC/CSRF, records audits, aggregates inventory, evaluates schedules/retention, sends redacted alerts, validates mappings/quotas, and coordinates multi-stage tasks (`backup`, `restore`, `v0.6.0` VM recovery, DR drills). | Released (`v0.4.0`); extended in `v0.5.0` and `v0.6.0` |
+| **Backup & restore (`v0.4.0+`)** | OpenStack Cinder Backup API (official API) | Cinder moves volume data directly to/from its backup storage. Cross-cluster restore transfers only metadata records (`export_record -> import_record -> restore`). Data never passes through `ops-dras`. | Released (`v0.5.1` baseline) |
+| **Orchestration & validation** | Python 3.12 (Flask REST `/api/v1` + workers) | Authenticates, enforces RBAC/CSRF, records audits, aggregates inventory, evaluates schedules/retention, sends redacted alerts, validates mappings/quotas, and coordinates multi-stage tasks (`backup`, `restore`, `v0.6.0` VM recovery, DR drills). | Released (`v0.5.1` baseline; extended in `v0.6.0`) |
 | **Replication & planned migration candidates** | Native storage (RBD Mirror) or mature OSS (`export-diff`/`import-diff`) | Async Ceph-to-Ceph replication (RBD Mirror when compatible) or planned migration delta copy (`export-diff`/`import-diff`), orchestrated and validated by `ops-dras`. | Planned post-`v0.6.0`, **not yet available** |
 | **Custom transfer engine (optional)** | Rust + Tokio (isolated worker) | Considered only for measured cross-site disk movement gaps left unmet by official APIs, native storage, and mature OSS tools. Not required for the core platform. | Optional candidate post-`v0.6.0`, not locked |
 
@@ -286,9 +289,9 @@ already shipped in `v0.3.0` and `v0.4.0`.
   (`POST /tasks/<task_id>/delete`, with legacy alias
   `POST /backups/<task_id>/delete`) remains a local database operation.
 
-### Hybrid UI/API foundation (v0.5.0 local candidate, not yet released)
+### Hybrid UI/API foundation (v0.5.0, released)
 
-<img src="diagrams/hybrid-v050-foundation.svg" alt="Hybrid v0.5.0 candidate foundation: Flask serves both Jinja2 SSR views and static React TypeScript Vite Tailwind shadcn/ui assets from /app/app/static/dist alongside versioned REST /api/v1 OpenAPI 3.1 endpoints. Shared volume_inventory fans out across all configured clusters through a bounded shared executor under a single shared deadline, using a process-wide bounded lease-based requests.Session pool isolated by credential and CA SHA-256 digest with redirects disabled and cookies rejected.">
+<img src="diagrams/hybrid-v050-foundation.svg" alt="Hybrid v0.5.0 foundation: Flask serves both Jinja2 SSR views and static React TypeScript Vite Tailwind shadcn/ui assets from /app/app/static/dist alongside versioned REST /api/v1 OpenAPI 3.1 endpoints. Shared volume_inventory fans out across all configured clusters through a bounded shared executor under a single shared deadline, using a process-wide bounded lease-based requests.Session pool isolated by credential and CA SHA-256 digest with redirects disabled and cookies rejected.">
 
 - **Progressive UI (`strangler fig`):** Jinja2 routes remain active alongside
   the compiled React + TypeScript + Vite view served at `/app/volumes` from

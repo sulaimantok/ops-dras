@@ -1,9 +1,10 @@
 # Support Matrix
 
-This matrix documents only what is available in `ops-dras` today (`v0.4.0`
-released baseline at tag `v0.4.0`, commit `135653f`, including PR #32, #34,
-#35, #36, #37, #38, #39, #40, and #41).
-Planned releases after `v0.4.0`, future platforms, and unmerged work are
+This matrix documents only what is available in `ops-dras` today (`v0.5.1`
+released baseline at tag `v0.5.1`, commit `dcad19f`, building on `v0.5.0` PR
+#44, `v0.5.1` PR #46, and `v0.4.0` PR #32, #34, #35, #36, #37, #38, #39, #40,
+and #41).
+Planned releases after `v0.5.1`, future platforms, and unmerged work are
 excluded from the supported table; see [Roadmap](ROADMAP.md) for future plans.
 
 ## Status definitions
@@ -20,18 +21,18 @@ Do not infer direct storage support from upstream OpenStack capabilities.
 `ops-dras` does not connect directly to storage backends and does not certify
 individual storage products.
 
-## Platform and storage support (v0.4.0)
+## Platform and storage support (v0.5.1)
 
 | Platform and scope | Version / scope | Backup | Restore | Agent model | Source storage backend | Backup storage target | Restore destination | Cross-cluster requirements and limitations | Verification status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| OpenStack block volumes (single volume per task) | OpenStack Identity v3 and Block Storage v3 (`v0.4.0` released) | Full, Incremental (requires an available parent backup), and Automatic (default). Manual or UTC cron schedule | Same-cluster or cross-cluster volume restore to a new volume or an existing available volume with overwrite confirmation | Agentless (no in-guest agent; attached-volume backups are not application-quiesced) | Any volume storage managed by the cluster's OpenStack Block Storage service (not directly accessed or certified by `ops-dras`) | Whatever backup storage target the cluster's OpenStack Block Storage Backup service is configured to use (not directly accessed or certified by `ops-dras`) | Same cluster or another configured OpenStack cluster; existing target must be available and at least as large as the backup (unknown sizes block overwrite) | Uses public catalog endpoints only (internal and admin endpoints are ignored). Requests enforce `allow_redirects=False` and reject HTTP `3xx` redirects. Cross-cluster restore transfers backup metadata only, not data. Source and destination clusters must share or use a compatible backup storage target. Does not move whole VMs, ephemeral disks, or floating IPs | Tested (automated SQLite + PostgreSQL 16 + fake OpenStack CI); Configuration-dependent (public endpoint, final non-redirect URLs, incremental support, shared backup target, TLS CA); Unverified (live `v0.3.0`/`v0.4.0` OpenStack lab validation and specific backend products) |
+| OpenStack block volumes (single volume per task) | OpenStack Identity v3 and Block Storage v3 (`v0.5.1` released) | Full, Incremental (requires an available parent backup), and Automatic (default). Manual or UTC cron schedule | Same-cluster or cross-cluster volume restore to a new volume or an existing available volume with overwrite confirmation | Agentless (no in-guest agent; attached-volume backups are not application-quiesced) | Any volume storage managed by the cluster's OpenStack Block Storage service (not directly accessed or certified by `ops-dras`) | Whatever backup storage target the cluster's OpenStack Block Storage Backup service is configured to use (not directly accessed or certified by `ops-dras`) | Same cluster or another configured OpenStack cluster; existing target must be available and at least as large as the backup (unknown sizes block overwrite) | Uses public catalog endpoints only (internal and admin endpoints are ignored). Requests enforce `allow_redirects=False` and reject HTTP `3xx` redirects. Cross-cluster restore transfers backup metadata only, not data. Source and destination clusters must share or use a compatible backup storage target. Does not move whole VMs, ephemeral disks, or floating IPs | Tested (automated SQLite + PostgreSQL 16 + fake OpenStack CI); Configuration-dependent (public endpoint, final non-redirect URLs, incremental support, shared backup target, TLS CA); Unverified (live `v0.3.0` to `v0.5.1` OpenStack lab validation and specific backend products) |
 | Direct storage backends (for example Swift, NFS, S3, LVM) | Not directly integrated | Not supported directly | Not supported directly | Not applicable | Not directly verified | Not directly verified | Not directly verified | Compatibility depends entirely on the operator's OpenStack Block Storage Backup configuration; do not assume support from upstream OpenStack | Unverified |
 
 ## Runtime, database, and operational support
 
 | Area | Current support | Limitations and notes | Verification status |
 | --- | --- | --- | --- |
-| Application database | PostgreSQL 16 (production); SQLite (local tests and legacy migration only) | Multi-worker execution, backup schedules, retention policies, failure notifications, and manual backup deletion require PostgreSQL. On SQLite, Backup Policies are read-only (HTTP `409`) and manual Delete Backup fails closed (HTTP `503`). Application startup falls back to SQLite when `DATABASE_URL` is unset. `v0.4.0` migrations run `20270102_4b_user_account_center` then `20270102_5b_delete_intent` | Tested (automated tests, including PostgreSQL 16 CI) |
+| Application database | PostgreSQL 16 (production); SQLite (local tests and legacy migration only) | Multi-worker execution, backup schedules, retention policies, failure notifications, and manual backup deletion require PostgreSQL. On SQLite, Backup Policies are read-only (HTTP `409`) and manual Delete Backup fails closed (HTTP `503`). Application startup falls back to SQLite when `DATABASE_URL` is unset. `v0.4.0` migrations run `20270102_4b_user_account_center` then `20270102_5b_delete_intent`; `v0.5.0` and `v0.5.1` add no new migrations | Tested (automated tests, including PostgreSQL 16 CI) |
 | Worker concurrency | One backup and one restore concurrently per worker; multiple workers supported on PostgreSQL | SQLite supports a single worker process only | Tested (automated tests) |
 | OpenStack authentication and redirect handling | Password or Application Credential, encrypted at rest in the database; HTTP `3xx` redirects rejected (PR #39) | Requires `CLUSTER_CREDENTIALS_KEY` to save credentials. `REQUIRE_HTTPS_AUTH_URL` defaults to `0` in application config (`scripts/init_env.sh` generates `1`). TLS verification defaults to enabled and can be disabled per cluster. Keystone authentication and all Cinder requests enforce `allow_redirects=False` so credentials and tokens are never forwarded; Keystone auth URLs and Cinder service catalog endpoints must use final URLs (delete and restore treat `3xx` as ambiguous/unknown) | Tested (automated mocks); Configuration-dependent |
 | TLS and private CA | Certificate verification enabled by default; optional read-only CA bundle mount | Setting `REQUESTS_CA_BUNDLE` replaces the default trust store; include public roots when mixing public and private CAs | Tested (automated unit tests for CA bundle handling; `docker-compose.ca.yml` is not validated in CI); Configuration-dependent |
@@ -41,12 +42,14 @@ individual storage products.
 | Failure notifications | Webhook (HTTPS), Slack incoming webhook, and email (SMTP implicit TLS on port 465) | Requires PostgreSQL, `policy-worker`, and explicit host allowlists (`NOTIFICATION_WEBHOOK_HOSTS`, `NOTIFICATION_SMTP_HOSTS`). Empty allowlists deny outbound alerts. Webhook and Slack enforce HTTPS port 443, disable redirects, and ignore environment proxy settings (Slack allows `hooks.slack.com` or `hooks.slack-gov.com` incoming webhook paths). Email uses implicit TLS on port 465 only (no STARTTLS on port 587). Alerts cover terminal failed or unverified backup and restore tasks only | Tested (automated mocks); Configuration-dependent |
 | Reverse-proxy rate-limit hardening | `TRUSTED_PROXIES` allowlist validates `X-Forwarded-For` right-to-left for login and account rate limits (PR #36) | Defaults to empty (fail-closed: ignores `X-Forwarded-For` and uses peer IP). Deployments behind Nginx, Caddy, or another proxy must set `TRUSTED_PROXIES` to the exact proxy peer IP(s) and bind Compose port `127.0.0.1:8080:8080` | Tested (automated tests); Configuration-dependent |
 | Workspace navigation and shell | Collapsible desktop sidebar with tooltips and per-user preference (PR #32, #34) | Preference is persisted per user and applied across pages on desktop widths | Tested (automated tests) |
-| Container deployment | Linux, Docker Engine 24+, `amd64` and `arm64` | Quick-start Compose pins published image tag `0.4.0`; HTTPS reverse proxy templates are provided for Caddy and Nginx (3 MB request body limit) | Tested (CI Compose smoke on PR `amd64` only; release workflow builds `amd64` and `arm64` without `arm64` runtime smoke); Unverified (Docker Engine 24+ minimum version and external proxy deployments) |
+| Container deployment | Linux, Docker Engine 24+, `amd64` and `arm64` | Quick-start Compose pins published image tag `0.5.1`; `v0.5.1` runs `frontend-builder` on `BUILDPLATFORM` for multi-arch builds (PR #46); HTTPS reverse proxy templates are provided for Caddy and Nginx (3 MB request body limit); non-root container user remains a follow-up | Tested (CI Compose smoke on PR `amd64` only; release workflow builds `amd64` and `arm64` without `arm64` runtime smoke); Unverified (Docker Engine 24+ minimum version and external proxy deployments) |
+| Volume Inventory, REST API v1, and React UI | Parallel all-cluster Volume Inventory (`/volumes`, `/app/volumes`), versioned `/api/v1` with OpenAPI 3.1 (`/api/v1/openapi.json`), and static React/TS/Vite view (PR #44) | Bounded shared executor (12 workers, 12 queued, 24 max inflight) with a single shared deadline, partial-failure isolation, and retry actions. Explicit `cluster_id` returns `404 cluster_not_found`. Auth-before-CSRF (`401` before `400`), server-side RBAC, and `get_client_ip()` audit logging. No Node.js runtime container; no per-user cluster ACL table | Tested (automated unit/integration tests against fake OpenStack); Unverified (live `v0.5.x` OpenStack lab validation) |
+| HTTP session pooling and status clarity | Bounded lease-based credential- and CA-isolated `requests.Session` pool; `Deletion in progress` (5s poll) vs `Result unknown` separation; neutral login; unified **Add channel** modal (PR #44) | Atomic cap (`24` total, `6` idle per SHA-256 credential/CA key, `300s` TTL), `trust_env=False`, cookie rejection, redirects disabled, fork-safe reset, and eviction on TLS/CA/timeout/connection errors | Tested (automated unit/integration tests against fake OpenStack); Unverified (live `v0.5.x` OpenStack lab validation) |
 | Access control and Account Center | `admin`, `operator`, and `viewer` roles with CSRF protection, audit logging, and Account Center (profile, avatar upload, password change, preferences) (PR #34) | Viewer is read-only. Operators can create backups and schedules and run restores, including confirmed overwrites of existing volumes. Deleting backups, removing task history, and changing clusters, retention policies, notification channels, or users require `admin`. Avatar uploads accept PNG, JPEG, or WebP up to 2 MiB (stored re-encoded up to 128 KiB, 256x256); default request body limit is 3 MiB (`MAX_CONTENT_LENGTH`). Password changes invalidate older sessions via `session_version` | Tested (automated tests) |
 
 ## Not supported today
 
-The following are not available in `v0.4.0`:
+The following are not available in `v0.5.1`:
 
 - Whole VM recovery (boot-from-volume rebuilds) and automated DR boot drills.
 - In-guest agents, file-level or database-level backups, and application-consistent quiescing.
@@ -57,18 +60,6 @@ The following are not available in `v0.4.0`:
 
 See [Roadmap](ROADMAP.md) for planned work and deferred directions.
 
-## Unreleased local v0.5.0 candidate (not in v0.4.0 support table)
-
-The current working branch (`sulaimantok/feat/v050-ui-api`) adds an
-**unreleased** local `v0.5.0` candidate covering bounded credential- and
-CA-isolated HTTP session pooling, default all-cluster Volume Inventory with
-shared deadline and partial-failure retry, REST `/api/v1` with OpenAPI 3.1, a
-progressive static React/TypeScript/Vite view at `/app/volumes` (no Node
-runtime container), neutral login copy, a unified **Add channel** modal in
-Backup Policies, consistent `get_client_ip()` audit logging, and `Deletion in
-progress` vs `Result unknown` separation. These items remain excluded from
-the `v0.4.0` support table above until reviewed, merged, and released.
-
 Cluster authorization note: `ops-dras` does not implement per-user or
 per-tenant cluster ACL tables; all authenticated users can read registered
 clusters and inventory, while RBAC restricts write actions (`viewer`,
@@ -78,7 +69,8 @@ clusters and inventory, while RBAC restricts write actions (`viewer`,
 
 | Claim | Repository source |
 | --- | --- |
-| Released baseline `0.4.0` (quickstart pin `0.4.0`) | `app/version.py`, `CHANGELOG.md`, `docker-compose.quickstart.yml`, `scripts/init_env.sh` |
+| Released baseline `0.5.1` (quickstart pin `0.5.1`; `BUILDPLATFORM` fix PR #46) | `app/version.py`, `CHANGELOG.md`, `docker-compose.quickstart.yml`, `scripts/init_env.sh`, `docker/Dockerfile` |
+| Volume Inventory, REST `/api/v1` (OpenAPI 3.1), static React/TS/Vite UI at `/app/volumes`, bounded session pool, neutral login, unified **Add channel** modal, and `Deletion in progress` vs `Result unknown` separation (PR #44) | `app/routes/api_v1.py`, `app/routes/volumes.py`, `app/services/volume_inventory.py`, `app/services/openstack.py`, `app/static/js/backup_catalog.js`, `app/templates/backup_policies.html`, `app/templates/login.html`, `frontend/`, `tests/unit/test_v050_pooling_and_api.py`, `tests/integration/test_volumes_ui.py` |
 | OpenStack Identity v3 and Block Storage v3 only (public catalog endpoints; no compute/network/other hypervisor clients) | `app/services/openstack.py`, `app/routes/clusters.py`, `app/services/tasks.py` |
 | HTTP `3xx` redirect rejection (`allow_redirects=False`) on Keystone auth and Cinder requests (PR #39) | `app/services/openstack.py`, `app/security/redaction.py`, `tests/unit/test_openstack_auth_redirects.py` |
 | Full, Incremental, and Automatic volume backup modes (`incremental_parent_missing` guard) | `app/services/tasks.py`, `app/routes/volumes.py`, `tests/integration/test_backend.py`, `tests/integration/test_restore_worker.py` |
@@ -98,7 +90,7 @@ clusters and inventory, while RBAC restricts write actions (`viewer`,
 | Collapsible desktop sidebar and per-user preference (PR #32, #34) | `app/templates/base.html`, `app/static/js/forms.js`, `app/static/css/style.css`, `tests/integration/test_sidebar_phase4a.py` |
 | RBAC (`admin`, `operator`, `viewer`), CSRF, startup secret validation, Account Center, avatar limits, `session_version` invalidation (PR #34) | `app/security/auth.py`, `app/routes/account.py`, `app/__init__.py`, `config.py`, `migrations/versions/20270102_4b_user_account_center.py`, `tests/integration/test_security_p2.py`, `tests/integration/test_https_cookies.py`, `tests/integration/test_account_phase4b.py` |
 | Container platform requirements (`amd64`/`arm64`, Docker Engine 24+, Caddy/Nginx 3 MB body templates, Pillow notice) | `README.md`, `docs/deployment.md`, `docs/templates/Caddyfile.example`, `docs/templates/nginx.conf.example`, `requirements.txt`, `THIRD_PARTY_NOTICES`, `third_party_licenses/pillow-LICENSE.txt`, `.github/workflows/ci.yml`, `.github/workflows/release-image.yml` |
-| Automated SQLite + PostgreSQL 16 + fake OpenStack CI only (no live `v0.3.0`/`v0.4.0` lab report in repository) | `README.md` (Known limits), `.github/workflows/ci.yml`, `tests/unit/test_openstack_client.py`, `tests/integration/test_restore_worker.py` |
+| Automated SQLite + PostgreSQL 16 + fake OpenStack CI only (no live `v0.3.0` to `v0.5.1` lab report in repository) | `README.md` (Known limits), `.github/workflows/ci.yml`, `tests/unit/test_openstack_client.py`, `tests/integration/test_restore_worker.py` |
 
 ## Updating this matrix
 

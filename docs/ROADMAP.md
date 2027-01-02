@@ -4,7 +4,7 @@
 
 Open-source backup, disaster recovery, and workload migration orchestration.
 
-Today (`v0.4.0` released baseline, tag `v0.4.0`, commit `135653f`), `ops-dras` backs up and restores OpenStack Cinder volumes with Python 3.12, Flask, Jinja2 server-side templates, Gunicorn, SQLAlchemy, Alembic, PostgreSQL 16, and persistent queue and policy workers. `v0.4.0` adds the collapsible desktop sidebar, Account Center, cross-cluster Backup Catalog and `/tasks` split, manual Delete Backup UI modal and fail-closed backend, `TRUSTED_PROXIES` rate-limit hardening, and HTTP `3xx` redirect rejection.
+Today (`v0.5.1` released baseline, tag `v0.5.1`, commit `dcad19f`), `ops-dras` backs up and restores OpenStack Cinder volumes with Python 3.12, Flask (Jinja2 SSR plus REST `/api/v1` with OpenAPI 3.1 and a static React/TypeScript/Vite view at `/app/volumes`), Gunicorn, SQLAlchemy, Alembic, PostgreSQL 16, and persistent queue and policy workers. It builds on `v0.4.0` (collapsible desktop sidebar, Account Center, cross-cluster Backup Catalog and `/tasks` split, manual Delete Backup UI modal and fail-closed backend, `TRUSTED_PROXIES` rate-limit hardening, and HTTP `3xx` redirect rejection) with `v0.5.0` (#44) adding bounded credential- and CA-isolated HTTP session pooling, default all-cluster Volume Inventory, neutral login, unified **Add channel** modal, `get_client_ip()` audit logging, and `Deletion in progress` vs `Result unknown` separation, and `v0.5.1` (#46) building `frontend-builder` on `BUILDPLATFORM` for multi-arch Docker images.
 
 ## Approved Architecture Direction
 
@@ -14,16 +14,16 @@ Today (`v0.4.0` released baseline, tag `v0.4.0`, commit `135653f`), `ops-dras` b
   - **Database & queue:** PostgreSQL 16 with SQLAlchemy and Alembic, keeping the PostgreSQL-backed persistent task queue (no Redis or Celery).
   - **Deployment simplicity:** Docker Compose stays focused on core services (`postgres`, `ops-dras`, `worker`, `policy-worker`).
   - **Optional Rust + Tokio transfer engine / agent:** candidate only for measured gaps that remain after exhausting the native-first order (official provider API, native storage features, mature OSS tools), or for an optional static guest-agent binary. It is not required. The HTTP control plane and orchestration stay Python.
-- **Confirmed active release targets:** **`v0.5.0`** covers the Hybrid UI/API foundation, HTTP connection pooling, and four findings; **`v0.6.0`** is the **single active target** for whole OpenStack VM Recovery and approved, time-limited DR boot drills (including boot drill timeout). Post-`v0.6.0` version numbers and dates are **not locked**.
+- **Confirmed release status and active target:** **`v0.5.0`** (#44) and **`v0.5.1`** (#46) are released; **`v0.6.0`** is the **single active target** for whole OpenStack VM Recovery and approved, time-limited DR boot drills (including boot drill timeout). Post-`v0.6.0` version numbers and dates are **not locked**.
 
 ## MVP Goal and Validation Target
 
 - **MVP goal:** an OpenStack operator can schedule backups and prove one critical VM recovers on another cluster, with recorded recovery time.
 - **Validation target:** 3 OpenStack operators running `ops-dras` in their own labs.
 
-## Current Baseline (v0.4.0 Released)
+## Current Baseline (v0.5.1 Released)
 
-Released version `v0.4.0` (`135653f`) builds on `v0.3.0` (`32f5f7a`) using Flask/Jinja2 SSR and supports multi-cluster OpenStack configuration (password or Application Credential authentication), Full/Incremental/Automatic Cinder volume backups, same-cluster and cross-cluster volume restores (`export_record -> import_record -> restore` over a shared or compatible backup backend), UTC cron backup schedules, incremental-aware retention, redacted failure notifications (webhook, Slack, email), overwrite guards, DR Topology, incident monitoring, cross-cluster Backup Catalog (`/backups`) and `/tasks` split, fail-closed manual Delete Backup UI modal and backend, Account Center with `session_version` invalidation, collapsible desktop sidebar, `TRUSTED_PROXIES` rate-limit validation, Keystone/Cinder HTTP `3xx` redirect rejection, permanent private CA mounting, Caddy and Nginx HTTPS templates, encrypted cluster secrets, RBAC, CSRF protection, audit logging, retry backoff, and duplicate protection for active tasks.
+Released version `v0.5.1` (`dcad19f`) builds on `v0.5.0` (`abdd32d`, PR #44), `v0.4.0` (`135653f`), and `v0.3.0` (`32f5f7a`). It runs Flask/Jinja2 SSR alongside REST `/api/v1` (OpenAPI 3.1) and the compiled static React/TypeScript/Vite view at `/app/volumes` (no Node.js runtime container), with `frontend-builder` running on `BUILDPLATFORM` (#46). It supports multi-cluster OpenStack configuration (password or Application Credential authentication), bounded credential- and CA-isolated HTTP session pooling, parallel default all-cluster Volume Inventory with shared deadline and partial-failure retry, Full/Incremental/Automatic Cinder volume backups, same-cluster and cross-cluster volume restores (`export_record -> import_record -> restore` over a shared or compatible backup backend), UTC cron backup schedules, incremental-aware retention, redacted failure notifications (webhook, Slack, email), overwrite guards, DR Topology, incident monitoring, cross-cluster Backup Catalog (`/backups`) and `/tasks` split, fail-closed manual Delete Backup UI modal and backend (`Deletion in progress` separated from `Result unknown`), Account Center with `session_version` invalidation, collapsible desktop sidebar, neutral login copy, unified **Add channel** modal, `TRUSTED_PROXIES` rate-limit validation, `get_client_ip()` audit logging, Keystone/Cinder HTTP `3xx` redirect rejection, permanent private CA mounting, Caddy and Nginx HTTPS templates, encrypted cluster secrets, RBAC, CSRF protection, audit logging, retry backoff, and duplicate protection for active tasks.
 
 Historical notes from `v0.2.2` to `v0.2.4`:
 
@@ -36,19 +36,20 @@ Historical notes from `v0.2.2` to `v0.2.4`:
 
 ## Target Hybrid Architecture
 
-<img src="diagrams/roadmap-architecture.svg" alt="Target Hybrid architecture: solid boxes show the released v0.4.0 baseline (Operator browser, Flask web app, PostgreSQL 16, Worker and Policy Worker, Keystone and Cinder, and failure alerts). Dashed elements show planned Hybrid and OpenStack work: Flask REST v1 with OpenAPI and gradually introduced static React/TypeScript/Vite UI in v0.5.0, PostgreSQL storage for VM DR and task state, Nova plus Neutron for VM recovery in v0.6.0, and an optional post-v0.6.0 Rust transfer engine or guest agent only if native-first options leave a measured gap.">
+<img src="diagrams/roadmap-architecture.svg" alt="Target Hybrid architecture: solid boxes show the released v0.5.1 baseline (Operator browser, Flask web app, Flask REST v1 with OpenAPI and static React/TypeScript/Vite UI shipped in v0.5.0, PostgreSQL 16, Worker and Policy Worker, Keystone and Cinder, and failure alerts). Dashed elements show planned OpenStack and conditional work: PostgreSQL storage for VM DR and task state, Nova plus Neutron for VM recovery in v0.6.0, and an optional post-v0.6.0 Rust transfer engine or guest agent only if native-first options leave a measured gap.">
 
-Solid borders and arrows show functionality released in `v0.4.0`. Dashed borders and arrows show planned Hybrid and OpenStack work. [High-Level Design](high-level-design.md) documents the [current `v0.4.0` workflow](high-level-design.md#current-workflow), the [Hybrid architecture contracts](high-level-design.md#target-hybrid-architecture-approved-direction), and the [target VM recovery workflow](high-level-design.md#target-workflow) separately.
+Solid borders and arrows show functionality released in `v0.5.1`. Dashed borders and arrows show planned OpenStack and conditional work. [High-Level Design](high-level-design.md) documents the [current `v0.5.1` workflow](high-level-design.md#current-workflow), the [Hybrid architecture contracts](high-level-design.md#target-hybrid-architecture-approved-direction), and the [target VM recovery workflow](high-level-design.md#target-workflow) separately.
 
 ## Roadmap
 
-Only `v0.5.0` and `v0.6.0` are committed active targets. Post-`v0.6.0` sequencing uses provisional labels only; version numbers and dates for those items are not locked.
+Only `v0.6.0` is a committed active target. Post-`v0.6.0` sequencing uses provisional labels only; version numbers and dates for those items are not locked.
 
 | Stage | Target | Status | Focus |
 | --- | :---: | :---: | --- |
 | Automated backups and basics | `v0.3.0` | Released | Backup schedules, retention policies, failure notifications, permanent private CA support, and HTTPS deployment templates |
 | Workspace, Account Center, Catalog, safe delete, and security hardening | `v0.4.0` | Released | Collapsible desktop sidebar, Account Center, cross-cluster Backup Catalog and `/tasks` split with async live status, manual Delete Backup UI modal and fail-closed backend, `TRUSTED_PROXIES` rate-limit validation, and Keystone/Cinder HTTP `3xx` redirect rejection |
-| Hybrid UI/API foundation, pooling, and four findings | `v0.5.0` | Active target | Flask REST `/api/v1` with OpenAPI, gradual React/TS/Vite static UI (Tailwind CSS, shadcn/ui), HTTP connection pooling, and four findings: neutral login, all-cluster inventory, menu consistency, and `pending` vs `unknown` state separation |
+| Hybrid UI/API foundation, pooling, and four findings | `v0.5.0` | Released | Flask REST `/api/v1` with OpenAPI 3.1, static React/TS/Vite view at `/app/volumes` (Tailwind CSS, shadcn/ui), HTTP connection pooling, and four findings: neutral login, all-cluster inventory, menu consistency, and `Deletion in progress` vs `Result unknown` separation (#44) |
+| Multi-arch Docker build fix | `v0.5.1` | Released | Runs Docker `frontend-builder` stage on `BUILDPLATFORM` for multi-arch image builds (#46) |
 | OpenStack MVP (VM Recovery & DR Drills) | `v0.6.0` | Active target | Whole OpenStack VM Recovery (boot-from-volume rebuilds) and approved, time-limited DR boot drills, including boot drill timeout |
 | Transfer engine / replication (conditional) | Post-`v0.6.0` (proposed) | Not locked | Native-first evaluation: keep Cinder Backup for backup/restore; assess RBD Mirror (async Ceph-to-Ceph replication when compatible) and `export-diff`/`import-diff` (planned migration). Evaluate a Rust + Tokio transfer engine only for measured gaps not met by official provider APIs, native storage, or mature OSS tools |
 | Proxmox VE & PBS + migration track | Post-`v0.6.0` (proposed) | Not locked | Proxmox VE and Proxmox Backup Server backup and recovery, paired with the parallel migration track |
@@ -60,8 +61,8 @@ Only `v0.5.0` and `v0.6.0` are committed active targets. Post-`v0.6.0` sequencin
 
 ### Now
 
-- Record an end-to-end Cinder backup, restore, and manual deletion check in an isolated OpenStack lab. Use a disposable source volume with known test data, verify the restored volume contents, and record elapsed time and cleanup.
-- Begin `v0.5.0` planning and design for `/api/v1` OpenAPI, gradual React/TS/Vite static UI, HTTP connection pooling, and the four findings.
+- Record an end-to-end Cinder backup, restore, volume inventory, and manual deletion check on `v0.5.1` in an isolated OpenStack lab. Use a disposable source volume with known test data, verify the restored volume contents, and record elapsed time and cleanup.
+- Plan and implement `v0.6.0` whole OpenStack VM Recovery and timed DR boot drills.
 
 ### v0.3.0 (released): Scheduled Backups, Retention, Alerts, Private CA, and HTTPS
 
@@ -84,19 +85,22 @@ All `v0.4.0` features and security fixes are released at tag `v0.4.0` (`135653f`
 - Manual Delete Backup admin-only UI modal in the `/backups` catalog detail panel with exact UUID confirmation and side-by-side comparison against `Remove from history`, plus PR #35 catalog follow-ups (PR #38).
 - HTTP `3xx` redirect rejection (`allow_redirects=False`) across Keystone authentication and all Cinder requests so credentials and tokens are never forwarded to redirect targets (PR #39).
 
-### v0.5.0 (active target, not yet released): UI/API Foundation, Pooling, and Four Findings
+### v0.5.0 (released): UI/API Foundation, Pooling, and Four Findings
 
-- **Hybrid UI & API foundation:** introduce Flask REST `/api/v1` with an OpenAPI specification and start gradual React + TypeScript + Vite adoption (Tailwind CSS and shadcn/ui) compiled into static assets served by Flask, keeping Docker Compose free of a Node.js runtime container.
-- **HTTP connection pooling:** add bounded, thread-safe `requests.Session` connection pooling (with `allow_redirects=False`, cookie jar disabled, and `trust_env=False`) for provider API calls.
-- **Four findings addressed in `v0.5.0`:**
-  1. **Neutral login experience:** remove unnecessary platform-specific branding or assumptions from the login flow.
-  2. **All-cluster inventory by default:** fan out volume inventory reads across all configured clusters in parallel with partial-failure tolerance and per-cluster retry, instead of requiring a single pre-selected cluster.
-  3. **Menu consistency:** keep navigation labels, grouping, active markers, and layout consistent across existing Jinja2 views and new React views.
-  4. **`pending` vs `unknown` state separation:** clearly separate active/queued operations (`pending`) from ambiguous outcomes requiring operator verification (`unknown` / `unverified`) across API payloads and UI views.
+Released at tag `v0.5.0` (`abdd32d`, PR #44):
 
-#### Local v0.5.0 candidate status (unreleased, branch `sulaimantok/feat/v050-ui-api`)
+- Process-wide bounded lease-based credential- and CA-isolated `requests.Session` pooling with an atomic **active + creating + idle** cap (`MAX_POOL_SESSIONS_TOTAL=24`, `MAX_IDLE_SESSIONS_PER_KEY=6`, idle TTL `300s`, non-blocking `release()`, fork-safe reset) paired with a bounded shared inventory executor (`VOLUME_FETCH_EXECUTOR_MAX_WORKERS=12`, `VOLUME_FETCH_MAX_QUEUED=12`, `VOLUME_FETCH_MAX_INFLIGHT=24` reserved before `executor.submit()`).
+- Parallel all-cluster default Volume Inventory (`/volumes` and `/api/v1/volumes`) with a single shared deadline, sanitized partial-failure retry, and explicit `cluster_id` validation returning `404 cluster_not_found` even when zero clusters are registered.
+- REST `/api/v1` with OpenAPI 3.1 (`/api/v1/openapi.json`), cookie session auth (`401` before CSRF `400`), server-side RBAC, and consistent `get_client_ip()` audit logging.
+- Static React + TypeScript + Vite view at `/app/volumes` built with Tailwind CSS (`preflight: false`), shadcn/ui reusable components (`Button`, `Badge`, `Card`, `Alert`, `Input`, `Select`), and `lucide-react` icons pinned by `frontend/package-lock.json` (`npm ci`, no Node.js runtime container).
+- Four operational findings: neutral login copy without OpenStack branding, all-cluster default inventory, menu consistency and unified **Add channel** `<dialog>` modal in Backup Policies, and `Deletion in progress` (5s poll on live Cinder `deleting`) separated from `Result unknown`.
+- Non-root container user remains a follow-up hardening item.
 
-Implemented locally (not yet merged or released): process-wide bounded lease-based credential- and CA-isolated `requests.Session` pooling with an atomic **active + creating + idle** cap (`MAX_POOL_SESSIONS_TOTAL=24`, `MAX_IDLE_SESSIONS_PER_KEY=6`, idle TTL `300s`, non-blocking `release()`, fork-safe reset) paired with a bounded shared inventory executor (`VOLUME_FETCH_EXECUTOR_MAX_WORKERS=12`, `VOLUME_FETCH_MAX_QUEUED=12`, `VOLUME_FETCH_MAX_INFLIGHT=24` reserved before `executor.submit()`), parallel all-cluster default Volume Inventory (`/volumes` and `/api/v1/volumes`) with a single shared deadline and sanitized partial-failure retry, explicit `cluster_id` validation returning `404 cluster_not_found` even when zero clusters are registered, REST `/api/v1` with OpenAPI 3.1, static React + TypeScript + Vite view at `/app/volumes` built with Tailwind CSS (`preflight: false`), shadcn/ui reusable components (`Button`, `Badge`, `Card`, `Alert`, `Input`, `Select`), and `lucide-react` icons pinned by `frontend/package-lock.json` (`npm ci`, no Node runtime container), neutral login copy, unified **Add channel** `<dialog>` modal in Backup Policies, consistent `get_client_ip()` audit logging, and `Deletion in progress` (5s poll on live Cinder `deleting`) separated from `Result unknown`. Non-root container user remains a follow-up.
+### v0.5.1 (released): Docker Multi-Arch Build Fix
+
+Released at tag `v0.5.1` (`dcad19f`, PR #46 `2a40f04`):
+
+- Runs the Docker `frontend-builder` stage on `$BUILDPLATFORM` so multi-architecture image builds run frontend compilation natively on the build host.
 
 ### v0.6.0 (active target, not yet released): OpenStack VM Recovery and Timed DR Drills
 

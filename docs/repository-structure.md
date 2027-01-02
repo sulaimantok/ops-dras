@@ -2,7 +2,7 @@
 
 ```text
 app/                          Flask application, routes (including REST /api/v1), services, templates, and static files
-app/routes/api_v1.py          Versioned REST API v1 and OpenAPI 3.1 contract (unreleased v0.5.0 candidate)
+app/routes/api_v1.py          Versioned REST API v1 and OpenAPI 3.1 contract
 app/services/volume_inventory.py  Shared cross-cluster parallel volume inventory service with bounded executor and shared deadline
 frontend/                     Progressive React + TypeScript + Vite + Tailwind CSS + shadcn/ui source (locked package-lock.json, built to app/static/dist in Docker)
 migrations/                   Alembic database migrations

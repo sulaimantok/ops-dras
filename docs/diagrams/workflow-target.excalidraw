@@ -3295,13 +3295,13 @@
    "updated": 1,
    "link": null,
    "locked": false,
-   "text": "Solid: v0.4.0 released. Dashed: planned.",
+   "text": "Solid: v0.5.1 released. Dashed: planned.",
    "fontSize": 18,
    "fontFamily": 5,
    "textAlign": "left",
    "verticalAlign": "top",
    "containerId": null,
-   "originalText": "Solid: v0.4.0 released. Dashed: planned.",
+   "originalText": "Solid: v0.5.1 released. Dashed: planned.",
    "autoResize": true,
    "lineHeight": 1.25
   }
