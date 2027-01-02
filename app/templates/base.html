@@ -5,7 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}ops-dras{% endblock %}</title>
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='images/favicon.svg') }}">
-  <script>document.documentElement.classList.add('js');</script>
+  <script>
+  document.documentElement.classList.add('js');
+  {% if current_user and current_user.id is defined and current_user.id is not none %}
+  try {
+    if (window.innerWidth > 1079 && window.localStorage.getItem({{ ('opsdras.prefs.v1.' ~ (current_user.id|int) ~ '.sidebar_collapsed')|tojson }}) === '1') {
+      document.documentElement.classList.add('sidebar-collapsed', 'sidebar-init');
+    }
+  } catch (e) {}
+  {% endif %}
+  </script>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
 <body class="{{ 'has-shell' if current_user else 'auth-page' }}">
@@ -32,11 +41,16 @@
   {% else %}
     {% set nav_group = 'Console' %}{% set nav_label = 'ops-dras' %}
   {% endif %}
+  {% set role_label = (current_user.role or 'viewer')|title %}
+  {% set uname = current_user.username or 'user' %}
+  {% set user_initials = (uname[:2])|upper %}
+  {% set sidebar_uid = (current_user.id|int) if (current_user.id is defined and current_user.id is not none) else '' %}
   <div class="app-shell">
     <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
-    <aside class="sidebar" id="sidebar-nav" aria-label="Primary navigation">
+    <div class="rail-tooltip" id="rail-tooltip" role="tooltip" hidden></div>
+    <aside class="sidebar" id="sidebar-nav" aria-label="Primary navigation" data-sidebar-user="{{ sidebar_uid }}">
       <div class="sidebar-head">
-        <a href="{{ url_for('dashboard.index') }}" class="brand">
+        <a href="{{ url_for('dashboard.index') }}" class="brand" data-tooltip="ops-dras">
           <svg class="brand-mark" aria-hidden="true" viewBox="0 0 24 24" fill="none">
             <rect x="2.5" y="4.5" width="8.5" height="15" rx="2.2" stroke="#60a5fa" stroke-width="2"/>
             <rect x="13" y="4.5" width="8.5" height="15" rx="2.2" stroke="#38bdf8" stroke-width="2"/>
@@ -47,6 +61,9 @@
             <span class="brand-sub">Disaster Recovery</span>
           </span>
         </a>
+        <button type="button" class="collapse-btn" id="sidebar-collapse-btn" aria-expanded="true" aria-controls="sidebar-nav" aria-label="Collapse sidebar" data-tooltip="Collapse sidebar">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
         <button type="button" class="drawer-close" aria-label="Close navigation menu">
           <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
           <span>Close</span>
@@ -58,13 +75,13 @@
           <div class="nav-group-label">Overview</div>
           <ul class="nav-list">
             <li>
-              <a class="nav-item" href="{{ url_for('dashboard.index') }}"{% if ep.startswith('dashboard.') %} aria-current="page"{% endif %}>
+              <a class="nav-item" href="{{ url_for('dashboard.index') }}"{% if ep.startswith('dashboard.') %} aria-current="page"{% endif %} data-tooltip="Dashboard">
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>
                 <span class="nav-item-label">Dashboard</span>
               </a>
             </li>
             <li>
-              <a class="nav-item" href="{{ url_for('volumes.list_volumes') }}"{% if ep.startswith('volumes.') %} aria-current="page"{% endif %}>
+              <a class="nav-item" href="{{ url_for('volumes.list_volumes') }}"{% if ep.startswith('volumes.') %} aria-current="page"{% endif %} data-tooltip="Volume Inventory">
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v6H3zM3 14h18v6H3zM6 7h2M6 17h2"/></svg>
                 <span class="nav-item-label">Volume Inventory</span>
               </a>
@@ -76,13 +93,13 @@
           <div class="nav-group-label">Protection</div>
           <ul class="nav-list">
             <li>
-              <a class="nav-item" href="{{ url_for('protection.index') }}"{% if ep.startswith('protection.') %} aria-current="page"{% endif %}>
+              <a class="nav-item" href="{{ url_for('protection.index') }}"{% if ep.startswith('protection.') %} aria-current="page"{% endif %} data-tooltip="Backup &amp; Recovery">
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/></svg>
                 <span class="nav-item-label">Backup &amp; Recovery</span>
               </a>
             </li>
             <li>
-              <a class="nav-item" href="{{ url_for('backup_policies.index') }}"{% if ep.startswith('backup_policies.') %} aria-current="page"{% endif %}>
+              <a class="nav-item" href="{{ url_for('backup_policies.index') }}"{% if ep.startswith('backup_policies.') %} aria-current="page"{% endif %} data-tooltip="Backup Policies">
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3v4M16 3v4M4 10h16M4 5h16v16H4zM8 15h3m2 0h3"/></svg>
                 <span class="nav-item-label">Backup Policies</span>
               </a>
@@ -94,13 +111,13 @@
           <div class="nav-group-label">Disaster Recovery</div>
           <ul class="nav-list">
             <li>
-              <a class="nav-item" href="{{ url_for('topology.index') }}"{% if ep.startswith('topology.') %} aria-current="page"{% endif %}>
+              <a class="nav-item" href="{{ url_for('topology.index') }}"{% if ep.startswith('topology.') %} aria-current="page"{% endif %} data-tooltip="DR Topology">
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h6v10H3zM15 7h6v10h-6zM9 12h6M13 10l2 2-2 2"/></svg>
                 <span class="nav-item-label">DR Topology</span>
               </a>
             </li>
             <li>
-              <a class="nav-item" href="{{ url_for('backups.list_backups') }}"{% if ep.startswith('backups.') %} aria-current="page"{% endif %}>
+              <a class="nav-item" href="{{ url_for('backups.list_backups') }}"{% if ep.startswith('backups.') %} aria-current="page"{% endif %} data-tooltip="Tasks">
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3L2 21H22zM12 9v5M12 17v.2"/></svg>
                 <span class="nav-item-label">Tasks</span>
                 {% if attention_count and attention_count > 0 %}
@@ -115,14 +132,14 @@
           <div class="nav-group-label">System</div>
           <ul class="nav-list">
             <li>
-              <a class="nav-item" href="{{ url_for('clusters.list_clusters') }}"{% if ep.startswith('clusters.') %} aria-current="page"{% endif %}>
+              <a class="nav-item" href="{{ url_for('clusters.list_clusters') }}"{% if ep.startswith('clusters.') %} aria-current="page"{% endif %} data-tooltip="Clusters">
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6v6H9zM3 15h6v6H3zM15 15h6v6h-6zM12 9v3M6 15v-3h12v3"/></svg>
                 <span class="nav-item-label">Clusters</span>
               </a>
             </li>
             {% if current_user.role == 'admin' %}
             <li>
-              <a class="nav-item" href="{{ url_for('admin.index') }}"{% if ep.startswith('admin.') %} aria-current="page"{% endif %}>
+              <a class="nav-item" href="{{ url_for('admin.index') }}"{% if ep.startswith('admin.') %} aria-current="page"{% endif %} data-tooltip="Administration">
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l8 3v7q0 6-8 10-8-4-8-10V5zM8 12l3 3 5-6"/></svg>
                 <span class="nav-item-label">Administration</span>
               </a>
@@ -133,11 +150,17 @@
       </nav>
 
       <div class="sidebar-foot">
-        <div class="sidebar-user">
-          <strong>{{ current_user.username }}</strong>
-          <span class="sidebar-role">{{ (current_user.role or 'viewer')|title }}</span>
+        <div class="sidebar-user" data-tooltip="{{ uname }} · {{ role_label }}" aria-label="{{ uname }}, {{ role_label }}">
+          <span class="sidebar-avatar" aria-hidden="true">{{ user_initials }}</span>
+          <span class="sidebar-user-meta">
+            <strong>{{ uname }}</strong>
+            <span class="sidebar-role">{{ role_label }}</span>
+          </span>
         </div>
-        <a class="sidebar-logout" href="{{ url_for('auth.logout') }}">Log out</a>
+        <a class="sidebar-logout" href="{{ url_for('auth.logout') }}" aria-label="Log out" data-tooltip="Log out">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>
+          <span class="sidebar-logout-label">Log out</span>
+        </a>
       </div>
     </aside>
 
