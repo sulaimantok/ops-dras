@@ -5,6 +5,13 @@ All notable changes to ops-dras will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.5.1](https://github.com/sulaimantok/ops-dras/compare/v0.5.0...v0.5.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **docker:** run frontend-builder stage on BUILDPLATFORM ([#46](https://github.com/sulaimantok/ops-dras/issues/46)) ([2a40f04](https://github.com/sulaimantok/ops-dras/commit/2a40f0466a165c904a8f9a2ca8aa05c63b658d40))
+
 ## [0.5.0](https://github.com/sulaimantok/ops-dras/compare/v0.4.0...v0.5.0) (2027-01-02)
 
 
