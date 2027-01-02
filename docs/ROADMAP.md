@@ -51,11 +51,13 @@ Only `v0.6.0` is a committed active target. Post-`v0.6.0` sequencing uses provis
 | Hybrid UI/API foundation, pooling, and four findings | `v0.5.0` | Released | Flask REST `/api/v1` with OpenAPI 3.1, static React/TS/Vite view at `/app/volumes` (Tailwind CSS, shadcn/ui), HTTP connection pooling, and four findings: neutral login, all-cluster inventory, menu consistency, and `Deletion in progress` vs `Result unknown` separation (#44) |
 | Multi-arch Docker build fix | `v0.5.1` | Released | Runs Docker `frontend-builder` stage on `BUILDPLATFORM` for multi-arch image builds (#46) |
 | OpenStack MVP (VM Recovery & DR Drills) | `v0.6.0` | Active target | Whole OpenStack VM Recovery (boot-from-volume rebuilds) and approved, time-limited DR boot drills, including boot drill timeout |
-| Transfer engine / replication (conditional) | Post-`v0.6.0` (proposed) | Not locked | Native-first evaluation: keep Cinder Backup for backup/restore; assess RBD Mirror (async Ceph-to-Ceph replication when compatible) and `export-diff`/`import-diff` (planned migration). Evaluate a Rust + Tokio transfer engine only for measured gaps not met by official provider APIs, native storage, or mature OSS tools |
+| Transfer engine / replication (conditional) | `v0.6.x` (proposed, post-`v0.6.0`) | Not locked | Native-first evaluation: keep Cinder Backup for backup/restore; assess RBD Mirror (async Ceph-to-Ceph replication when compatible) and `export-diff`/`import-diff` (planned migration) as the Ceph RBD foundation. Evaluate a Rust + Tokio transfer engine only for measured gaps not met by official provider APIs, native storage, or mature OSS tools |
 | Proxmox VE & PBS + migration track | Post-`v0.6.0` (proposed) | Not locked | Proxmox VE and Proxmox Backup Server backup and recovery, paired with the parallel migration track |
 | Linux Agent + migration and assurance | Post-`v0.6.0` (proposed) | Not locked | Optional in-guest Linux agent, cross-platform migration workflows, and assurance |
 | Harvester HCI | Post-`v0.6.0` (proposed) | Not locked | Harvester HCI backup, recovery, and migration support |
 | Apache CloudStack | Post-`v0.6.0` (proposed) | Not locked | Apache CloudStack backup, recovery, and migration support |
+| MicroCloud, LXD & Incus | Post-`v0.6.0` (proposed, unversioned) | Not locked | Phased full-platform targets (no version assigned): inventory, backup/restore, DR drills, and migration assessment (source/destination) tracked separately for VMs and system containers. MicroCloud uses LXD for workloads (evaluate storage/network per deployment); covers LXD standalone/cluster; Incus requires separate API and capability validation |
+| VMware Exit (one-way migration, source-only) | `v0.7.x`–`v0.9.x` (proposed) | Not locked | One-way migration from VMware as source only, with assessment starting after the Ceph RBD `v0.6.x` foundation: OpenStack (`v0.7.x`), Proxmox VE (`v0.8.x`), Harvester HCI and Apache CloudStack (`v0.9.x`). No VMware destinations and no native VMware backup, restore, or DR; not currently supported |
 | Production Readiness | `v1.0.0` | Not locked | Operational hardening, stability validation, and production readiness milestones |
 | Deferred | Demand-driven | Deferred | `3-2-1-1-0` compliance scorecard and premature provider refactoring before a second provider is started |
 
@@ -127,7 +129,7 @@ Considered after 3 OpenStack operators validate the `v0.6.0` workflow in lab env
 
 ### Two Parallel Post-v0.6.0 Tracks (Proposed, Not Locked)
 
-After `v0.6.0`, development follows two parallel tracks without locked dates or version numbers. Platform order stays fixed and excludes VMware: **OpenStack -> Proxmox VE & PBS -> Linux Agent -> Harvester HCI -> Apache CloudStack**.
+After `v0.6.0`, development follows two parallel tracks without locked dates or version numbers. The backup and native DR platform order stays fixed and excludes **VMware Support** (no VMware destinations and no native VMware backup, restore, or DR): **OpenStack -> Proxmox VE & PBS -> Linux Agent -> Harvester HCI -> Apache CloudStack**.
 
 - **Backup track:**
   1. **Proxmox VE & PBS:** backup and VM recovery across Proxmox VE clusters and Proxmox Backup Server (PBS) with node, storage, and network mapping.
@@ -136,11 +138,44 @@ After `v0.6.0`, development follows two parallel tracks without locked dates or 
   4. **Apache CloudStack:** backup and recovery support for CloudStack workloads.
   5. **Production Readiness (`v1.0.0`, target not locked):** operational hardening, long-running stability validation, and runbook verification.
 - **Migration track:**
-  1. **OpenStack cross-site replication and migration (planned, not yet available):** keep **backup** (point-in-time recovery via Cinder Backup) separate from **replication** (continuous or periodic async copy). Evaluate **RBD Mirror** for async Ceph-to-Ceph replication when both clusters are compatible, and **`export-diff`/`import-diff`** for planned migration cutovers. Consider a Rust + Tokio transfer engine only for measured gaps not covered by official provider APIs, native storage features, or mature OSS tools.
+  1. **OpenStack cross-site replication and migration (`v0.6.x` Ceph RBD foundation proposed, not yet available):** keep **backup** (point-in-time recovery via Cinder Backup) separate from **replication** (continuous or periodic async copy). Evaluate **RBD Mirror** for async Ceph-to-Ceph replication when both clusters are compatible, and **`export-diff`/`import-diff`** for planned migration cutovers. Consider a Rust + Tokio transfer engine only for measured gaps not covered by official provider APIs, native storage features, or mature OSS tools.
   2. **Proxmox VE:** bidirectional migration workflows following Proxmox backup readiness.
   3. **Harvester HCI:** source and destination migration using explicit network and storage maps.
   4. **Apache CloudStack:** source and destination migration with isolation and integrity verification.
   5. **Bulk migration and assurance (not locked):** multi-VM waves, automated validation, rollback playbooks, and assurance reporting.
+
+#### VMware Exit (One-Way Migration, Source-Only: Planned, Not Locked)
+
+Only **VMware Support** (VMware as a backup, restore, or DR destination and native VMware backup, restore, or DR) is excluded from `ops-dras`. **VMware Exit** is a separate, planned one-way migration track using **VMware strictly as a source**. It is not currently supported and does not change the [Support Matrix](support-matrix.md).
+
+- **Prerequisite:** assessment starts after the planned Ceph RBD foundation (`v0.6.x`, provisional). Existing backup and migration track priorities remain unchanged.
+- **Planned target waves (provisional, not locked):**
+  - **VMware -> OpenStack:** `v0.7.x` (proposed)
+  - **VMware -> Proxmox VE:** `v0.8.x` (proposed)
+  - **VMware -> Harvester HCI and Apache CloudStack:** `v0.9.x` (proposed)
+- **Out of scope:** VMware as a destination (including migrating back to VMware), native VMware backup, restore, or DR, and any claim of current VMware support.
+
+#### MicroCloud, LXD, and Incus (Phased Full-Platform Targets: Unversioned, Not Locked)
+
+**MicroCloud**, **LXD**, and **Incus** are added as phased full-platform support targets with **no version numbers or dates assigned**. They do not alter the `v0.6.0` active scope, the planned Ceph RBD `v0.6.x` foundation, the **VMware Exit** routes, or the current [Support Matrix](support-matrix.md).
+
+- **Platform scope and references:**
+  - **MicroCloud** ([Canonical MicroCloud documentation](https://canonical.com/microcloud/docs/latest/)): uses **LXD** to run workloads. Actual storage and network backends (such as MicroCeph, MicroOVN, or other configured drivers) must be evaluated per deployment rather than assumed.
+  - **LXD (standalone and cluster):** targeted directly for both standalone hosts and LXD clusters, independent of MicroCloud.
+  - **Incus** ([Linux Containers Incus introduction](https://linuxcontainers.org/incus/introduction/)): separate platform requiring independent REST API and capability validation (auth, lifecycle, snapshot/backup, storage, and network handling).
+- **Phased capability scope (tracked separately for VMs and system containers):**
+
+| Capability | Virtual machines (VMs) | System containers |
+| --- | --- | --- |
+| Inventory | Discover VM instances, attached disks, storage pools, networks, and cluster/host placement | Discover system container instances, root/custom volumes, storage pools, networks, and cluster/host placement |
+| Backup & restore | Backup and restore VM instances and disks with explicit destination storage and network mapping | Backup and restore system container instances and volumes with explicit destination storage and network mapping |
+| DR drills | Approved, isolated, time-limited VM boot drills with cleanup and separate rebuild/boot timing | Approved, isolated, time-limited container start drills with cleanup and separate rebuild/start timing |
+| Migration assessment (source / destination) | Assess VM export/import, downtime, storage/network mapping, and rollback separately as source and destination | Assess system container export/import, kernel compatibility, storage/network mapping, and rollback separately as source and destination |
+
+- **Explicit non-assumptions:**
+  - Do **not** assume container-to-VM or VM-to-container conversion.
+  - Do **not** assume interoperability between MicroCloud, LXD, Incus, or other platforms before explicit validation.
+  - Do **not** add MicroCloud, LXD, or Incus as additional **VMware Exit** target routes.
 
 *These tracks reflect current direction and may adjust based on lab validation and operator demand. No dates or post-`v0.6.0` version numbers are locked.*
 

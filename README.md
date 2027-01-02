@@ -258,10 +258,18 @@ Recommended sizes and network rules are in
   ports, and security groups, left `SHUTOFF` with no floating IP) and approved,
   time-limited DR boot drills on an isolated network (including boot drill
   timeout).
-- **Post-v0.6.0 tracks (proposed, not locked; excluding VMware):** parallel
-  Backup and Migration tracks following OpenStack, Proxmox VE & PBS, Linux
-  Agent, Harvester HCI, and Apache CloudStack. Post-`v0.6.0` version numbers and
-  dates are not locked.
+- **Post-v0.6.0 tracks (proposed, not locked):** parallel Backup and Migration
+  tracks following OpenStack, Proxmox VE & PBS, Linux Agent, Harvester HCI,
+  and Apache CloudStack. Native **VMware Support** (destinations and native
+  backup/restore/DR) stays excluded; **VMware Exit** is a separate planned
+  one-way migration track (VMware source-only, assessment after the Ceph RBD
+  `v0.6.x` foundation: OpenStack `v0.7.x`, Proxmox VE `v0.8.x`, Harvester HCI
+  and Apache CloudStack `v0.9.x`). **MicroCloud**, **LXD**
+  (standalone/cluster), and **Incus** are planned unversioned phased
+  full-platform targets (separate VM and system container scopes; no assumed
+  container-to-VM conversion, interoperability, or extra VMware Exit routes).
+  No post-`v0.6.0` version numbers or dates are locked, and none of these
+  planned items are currently supported.
 
 See the [target Hybrid architecture](docs/high-level-design.md#target-hybrid-architecture-approved-direction),
 the [target workflow](docs/high-level-design.md#target-workflow), and the
