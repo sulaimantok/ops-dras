@@ -13,7 +13,7 @@
 <p align="center">
   <b>ops-dras: Open-source Disaster Recovery &amp; Migration Platform</b><br>
   Open-source backup, disaster recovery, and workload migration orchestration.<br>
-  Available today in <code>v0.3.0</code>: scheduled OpenStack Cinder backups with incremental-aware retention, cross-cluster restore guards, RBAC, and redacted failure alerts. Full VM recovery, broader migration capabilities, multi-platform support, and an in-guest VM agent are planned and not yet available.
+  Available today in <code>v0.3.0</code>: scheduled OpenStack Cinder backups with incremental-aware retention, cross-cluster restore guards, RBAC, and redacted failure alerts. Merged on <code>main</code> for upcoming <code>v0.4.0</code>: collapsible sidebar, Account Center, Backup Catalog, manual Delete Backup UI and backend, and security hardening. Full VM recovery, broader migration capabilities, multi-platform support, and a Linux agent are planned and not yet available.
 </p>
 
 <p align="center">
@@ -53,14 +53,17 @@ ops-dras does those steps from one page and keeps a record of each run:
   age or count while keeping manual backups and each schedule's newest available
   backup and dependency chain. Redacted failure alerts deliver independently
   over webhook, Slack, or email.
-- **Manual Delete Backup API (backend only):** admin-only
-  `POST /backups/<cluster_id>/<backup_id>/delete` requires PostgreSQL, exact
+- **Backup Catalog and manual Delete Backup (on `main`, upcoming `v0.4.0`):**
+  dedicated cross-cluster `/backups` catalog split from `/tasks` with
+  server-side filters, sorting, and async live Cinder checks. The catalog
+  detail panel provides an admin-only **Delete Backup** modal backed by
+  `POST /backups/<cluster_id>/<backup_id>/delete`, requiring PostgreSQL, exact
   `confirm_backup_id` matching, CSRF (form field or `X-CSRF-Token`), the shared
   cluster advisory lock, live sibling availability proof, scope-bound strict
   inventory confirmation, and fail-closed safety guards. Ambiguous intents stay
-  pending until confirmed absent (no time-based clear endpoint). No UI button
-  ships yet. Task history removal (`POST /tasks/<task_id>/delete`, with legacy
-  alias `POST /backups/<task_id>/delete`) stays local only.
+  pending until confirmed absent (no time-based clear endpoint). Task history
+  removal (`POST /tasks/<task_id>/delete`, with legacy alias
+  `POST /backups/<task_id>/delete`) stays local only.
 - **Restores:** choose a recovery point and destination in the Protection
   workspace. The restore plan shows source, target, and preflight status before
   submission.
@@ -81,8 +84,15 @@ ops-dras does those steps from one page and keeps a record of each run:
   Application Credential, with cluster secrets encrypted in PostgreSQL. Mount a
   permanent read-only CA bundle with `docker-compose.ca.yml` and terminate TLS
   with the Caddy or Nginx templates in `docs/templates/`.
-- **Access:** admin, operator, and viewer roles, CSRF protection, and an audit
-  log.
+- **Access and Account Center:** admin, operator, and viewer roles, CSRF
+  protection, an audit log, collapsible desktop sidebar with per-user
+  preference, and Account Center (profile, avatar upload, password change with
+  `session_version` invalidation) merged on `main` for upcoming `v0.4.0`.
+- **Proxy and redirect hardening (on `main`, upcoming `v0.4.0`):**
+  `TRUSTED_PROXIES` right-to-left `X-Forwarded-For` validation for login and
+  account rate limits, and `allow_redirects=False` on Keystone authentication
+  and all Cinder requests so credentials and tokens are never forwarded to
+  redirect targets.
 
 ## High-level design
 
@@ -184,6 +194,7 @@ Recommended sizes and network rules are in
 ## Documentation
 
 - [High-Level Design](docs/high-level-design.md)
+- [Support Matrix](docs/support-matrix.md)
 - [Operations and Protection](docs/operations.md)
 - [Deployment and Operations](docs/deployment.md)
 - [Versioning and Releases](docs/releases.md)
@@ -193,24 +204,24 @@ Recommended sizes and network rules are in
 
 ## Roadmap
 
-- **v0.3.0:** Backup Policies in the Protection navigation adds UTC schedules,
-  incremental-aware retention, and redacted failure alerts. The release also
-  includes overwrite guards, DR Topology, incident monitoring, permanent private
-  CA mounting, and Caddy and Nginx HTTPS reverse proxy templates.
-- **v0.4.0 (planned, not yet released):** Phase 4A to 5B: collapsible desktop
-  sidebar, Account Center, and Backup Catalog split with async live status
-  (merged on `main` via #32, #34, and #35), plus manual Delete Backup (Phase 5B
-  backend API implemented for review; Delete Backup UI pending).
-- **v0.5.0 (planned, not yet released):** automatic rebuild of a whole
-  boot-from-volume VM with its root and data disks, ports, and security groups.
-  The VM is left `SHUTOFF` with no floating IP. A boot drill on an isolated
-  network needs approval and has a time limit.
-
-Versions after `v0.5.0` are not yet decided.
-
-The long-term direction is recovery and migration between sites: OpenStack to
-OpenStack, VMware to OpenStack, and Proxmox VE, plus an optional agent inside
-each VM. These have no release or date yet.
+- **v0.3.0 (released):** Backup Policies in the Protection navigation adds UTC
+  schedules, incremental-aware retention, and redacted failure alerts. The
+  release also includes overwrite guards, DR Topology, incident monitoring,
+  permanent private CA mounting, and Caddy and Nginx HTTPS reverse proxy
+  templates.
+- **v0.4.0 (merged on `main`, pending release):** collapsible desktop sidebar
+  (#32), Account Center with avatar upload and `session_version` invalidation
+  (#34), cross-cluster Backup Catalog and `/tasks` split with async live status
+  (#35, #38), `TRUSTED_PROXIES` rate-limit hardening (#36), fail-closed manual
+  Delete Backup backend (#37) and admin-only Delete Backup UI modal (#38), and
+  HTTP `3xx` redirect rejection on Keystone and Cinder requests (#39).
+- **v0.5.0 (planned, not yet released):** Full VM Recovery (automatic rebuild
+  of a boot-from-volume VM with its root and data disks, ports, and security
+  groups, left `SHUTOFF` with no floating IP) and approved, time-limited DR boot
+  drills on an isolated network.
+- **Post-v0.5.0 roadmap (planned):** `v0.6.x` Proxmox VE & PBS plus a parallel
+  migration track; `v0.7.x` Linux Agent plus cross-platform migration; `v0.8.x`
+  Harvester; `v0.9.x` CloudStack; `v1.0.0` Production Readiness.
 
 See the [target workflow](docs/high-level-design.md#target-workflow) and the
 [full roadmap](docs/ROADMAP.md).

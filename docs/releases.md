@@ -85,5 +85,51 @@ gh run list --limit 10
 git status --short --branch
 ```
 
+## Support Matrix update checklist
+
+Before cutting a release or merging any Pull Request that changes supported
+platforms, storage assumptions, backup or restore behavior, agent requirements,
+cross-cluster constraints, database requirements, or verification evidence:
+
+- [ ] Update [Support Matrix](support-matrix.md) so the table reflects only
+  currently shipped capabilities (never list planned features as supported).
+- [ ] Keep **Tested**, **Configuration-dependent**, and **Unverified** statuses
+  strictly separated and backed by repository or documented lab evidence.
+- [ ] Do not infer direct storage backend support from upstream platform docs.
+- [ ] Update the **Source evidence per claim** table when code, test, or config
+  references change.
+- [ ] Keep the matrix concise without adding Method, API, internal tool, or
+  implementation-detail columns.
+- [ ] Check synchronization across `README.md`, `docs/high-level-design.md`,
+  `docs/ROADMAP.md`, `docs/operations.md`, `docs/diagrams/`, and repository
+  About text when release scope or direction changes.
+
+## v0.4.0 upgrade notes reference
+
+Before upgrading to `v0.4.0`, review the mandatory upgrade notes in
+[Prepare for upgrade](deployment.md#prepare-for-upgrade):
+
+- **Final non-redirect URLs:** Keystone Auth URLs (in Clusters) and Cinder
+  block storage endpoints in the service catalog must use final URLs because
+  `v0.4.0` no longer follows HTTP `3xx` redirects.
+- **Reverse-proxy rate limits:** deployments behind Nginx, Caddy, or another
+  proxy must set `TRUSTED_PROXIES` to the exact proxy peer IP(s) and recreate
+  containers with `docker compose up -d`.
+- **Database migrations and pending deletions:** Alembic upgrades from `v0.3.0`
+  (`20270101_08`) through `20270102_4b_user_account_center` to
+  `20270102_5b_delete_intent`. While still on `v0.3.0`, set
+  `RETENTION_DELETE_ENABLED=0` and recreate `policy-worker` with `up -d`. Keep
+  it running until
+  `SELECT COUNT(*) FROM retention_deletions WHERE deleted_at IS NULL;` returns
+  `0`. Then stop all writers, back up the database with `pg_dump` (confirm the
+  file is not empty and keep it with a copy of `.env`), and upgrade. See
+  [Upgrade and recovery for legacy `NULL`-scope retention markers](operations.md#upgrade-and-recovery-for-legacy-null-scope-retention-markers).
+- **Rollback to `v0.3.0`:** stop writers and run
+  `alembic downgrade 20270101_08` while still on `v0.4.0` before returning to
+  `0.3.0` (the downgrade is refused while a manual deletion is pending and
+  removes Account Center profiles, avatars, preferences, and deletion
+  attribution). See [Prepare for upgrade](deployment.md#prepare-for-upgrade)
+  for exact Compose commands.
+
 See the [Contribution Guide](CONTRIBUTING.md)
 for the complete contributor and maintainer workflow.
