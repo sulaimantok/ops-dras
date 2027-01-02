@@ -60,6 +60,14 @@ def test_parse_trusted_proxies_warns_on_prefixlen_zero(caplog, raw, expected):
     assert any(expected in rec.message and "prefixlen 0" in rec.message for rec in caplog.records)
 
 
+@pytest.mark.parametrize("raw", ["172.18.0.1", "10.0.0.0/8", "2001:db8::/32"])
+def test_parse_trusted_proxies_does_not_warn_on_normal_entries(caplog, raw):
+    parse_trusted_proxies.cache_clear()
+    with caplog.at_level(logging.WARNING, logger="app.security.network"):
+        parse_trusted_proxies(raw)
+    assert caplog.records == []
+
+
 def test_empty_trusted_proxies_ignores_xff():
     assert (
         resolve_client_ip(

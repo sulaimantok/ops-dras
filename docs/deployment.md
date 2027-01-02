@@ -195,12 +195,28 @@ To deploy behind either template:
    `ops-dras.example.internal` and certificate paths with your own, and enable
    the commented `Strict-Transport-Security` header only after HTTPS works
    end-to-end.
-4. Set `TRUSTED_PROXIES` in `.env` to the exact comma-separated peer IP(s) or
-   narrow CIDR(s) seen by `ops-dras` (for example, `127.0.0.1` for a host
-   proxy, or the proxy container/bridge gateway IP shown by
-   `docker network inspect <network>`). Docker Compose bridge subnets vary by
-   host (including `192.168.0.0/16` pools), so **never** paste broad RFC 1918,
-   client, LAN, or VPN address ranges (and never `0.0.0.0/0` or `::/0`) into
+4. Set `TRUSTED_PROXIES` in `.env` to the exact comma-separated peer IP(s) seen
+   by `ops-dras`:
+   - **Proxy on the host, `ops-dras` in Compose:** use the Compose network
+     gateway IP from `docker network inspect <network>`
+     (`ops-dras-quickstart_default` for quick-start, `<project>_default` for a
+     source deployment).
+   - **Proxy in a container:** use the proxy container's IP on the shared Docker
+     network with `ops-dras`.
+   - **`127.0.0.1`:** use **only** when `ops-dras` itself runs directly on the
+     host without a container.
+   - **Re-check after network recreation:** the gateway or container IP can
+     change when the Docker network is recreated (for example, after
+     `docker compose down`), so re-check it after recreating the network.
+   - **Verify:** log in through the proxy and read **Source IP** in `/admin` —
+     with `TRUSTED_PROXIES` empty it shows the exact peer IP to list; once set
+     correctly it shows the real client IP.
+
+   Keep published port `8080` bound to `127.0.0.1` (or firewalled) when using a
+   reverse proxy so direct callers cannot bypass the proxy and forge
+   `X-Forwarded-For` through the gateway. Docker Compose bridge subnets vary by
+   host (including `192.168.0.0/16` pools), so **never** include broad RFC 1918,
+   client, LAN, or VPN address ranges (and never `0.0.0.0/0` or `::/0`) in
    `TRUSTED_PROXIES`. By default `TRUSTED_PROXIES` is empty, so ops-dras ignores
    `X-Forwarded-For` and rate-limits on the direct peer address only (behind a
    proxy, all logins share one bucket and lock out everyone after 5 failures).

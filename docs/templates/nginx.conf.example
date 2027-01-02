@@ -64,11 +64,11 @@ server {
         proxy_set_header Host ops-dras.example.internal;
         proxy_set_header X-Real-IP $remote_addr;
         # For a single-hop proxy, overwrite X-Forwarded-For with $remote_addr and
-        # set TRUSTED_PROXIES in .env to the exact peer IP(s) ops-dras sees
-        # (for example, 127.0.0.1 or the proxy container/gateway IP from
-        # `docker network inspect <network>`). Never include client, LAN, or VPN
-        # ranges. With multiple trusted hops in front of Nginx, use
-        # $proxy_add_x_forwarded_for and list every proxy IP in TRUSTED_PROXIES.
+        # set TRUSTED_PROXIES in .env to the exact peer IP ops-dras sees (see
+        # "HTTPS reverse proxy templates" in docs/deployment.md — do not use
+        # 127.0.0.1 for a host proxy forwarding to Compose). With multiple
+        # trusted hops in front of Nginx, use $proxy_add_x_forwarded_for and
+        # list every proxy IP in TRUSTED_PROXIES.
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-Host ops-dras.example.internal;
