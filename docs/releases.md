@@ -104,14 +104,15 @@ cross-cluster constraints, database requirements, or verification evidence:
   `docs/ROADMAP.md`, `docs/operations.md`, `docs/diagrams/`, and repository
   About text when release scope or direction changes.
 
-## v0.4.0 upgrade notes reference
+## v0.4.0 upgrade notes reference (from v0.3.0)
 
-The current release is `v0.4.0` (tag `v0.4.0`, commit `135653f`), with
-multi-arch GHCR images at `ghcr.io/sulaimantok/ops-dras:0.4.0` and
-`docker-compose.quickstart.yml` pinned to `0.4.0`.
+Historical upgrade notes for moving from `v0.3.0` to `v0.4.0` (tag `v0.4.0`,
+commit `135653f`). The current release is `v0.5.1` (tag `v0.5.1`, commit
+`dcad19f`), with multi-arch GHCR images at `ghcr.io/sulaimantok/ops-dras:0.5.1`
+and `docker-compose.quickstart.yml` pinned to `0.5.1`.
 
-Before upgrading to `v0.4.0`, review the mandatory upgrade notes in
-[Prepare for upgrade](deployment.md#prepare-for-upgrade):
+Before upgrading from `v0.3.0` to `v0.4.0` or later, review the mandatory
+upgrade notes in [Prepare for upgrade](deployment.md#prepare-for-upgrade):
 
 - **Final non-redirect URLs:** Keystone Auth URLs (in Clusters) and Cinder
   block storage endpoints in the service catalog must use final URLs because
@@ -135,10 +136,9 @@ Before upgrading to `v0.4.0`, review the mandatory upgrade notes in
   attribution). See [Prepare for upgrade](deployment.md#prepare-for-upgrade)
   for exact Compose commands.
 
-## v0.5.0 candidate release notes (unreleased, local diff)
+## v0.5.0 release notes (released)
 
-These notes cover the **unreleased** local `v0.5.0` candidate on branch
-`sulaimantok/feat/v050-ui-api` (not yet tagged or published):
+Released at tag `v0.5.0` (`abdd32d`, PR #44):
 
 - **Process-wide bounded isolated HTTP pooling:** `OpenStackClient` leases
   `requests.Session` instances from a process-wide pool enforcing an atomic
@@ -180,6 +180,18 @@ These notes cover the **unreleased** local `v0.5.0` candidate on branch
   fast poll on live Cinder `deleting`) separated from `Result unknown`.
 - **Deferred:** whole VM Recovery and timed DR boot drills are deferred to
   `v0.6.0`. No new Alembic migrations are introduced in `v0.5.0`.
+
+## v0.5.1 release notes (current release)
+
+Released at tag `v0.5.1` (`dcad19f`, PR #46 `2a40f04`), with multi-arch GHCR
+images at `ghcr.io/sulaimantok/ops-dras:0.5.1` and
+`docker-compose.quickstart.yml` pinned to `0.5.1`:
+
+- **Docker multi-arch build fix:** runs the `frontend-builder` stage on
+  `$BUILDPLATFORM` so frontend compilation executes natively on the build host.
+- **Database:** no new Alembic migrations beyond `20270102_5b_delete_intent`.
+  Rolling back to `v0.4.0` requires setting `OPS_DRAS_IMAGE_TAG=0.4.0` (no
+  schema downgrade required).
 
 See the [Contribution Guide](CONTRIBUTING.md)
 for the complete contributor and maintainer workflow.

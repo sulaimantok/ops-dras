@@ -41,7 +41,7 @@ sh scripts/init_env.sh
 `.env` with mode `0600`, refuses to overwrite an existing `.env` or symlink, and
 prints no secret values. It populates `SECRET_KEY`, `POSTGRES_PASSWORD`,
 `CLUSTER_CREDENTIALS_KEY`, `DEFAULT_ADMIN_PASSWORD`, and
-`OPS_DRAS_IMAGE_TAG=0.4.0`.
+`OPS_DRAS_IMAGE_TAG=0.5.1`.
 
 Start the stack:
 
@@ -49,7 +49,7 @@ Start the stack:
 docker compose -f docker-compose.quickstart.yml up -d
 ```
 
-The default image tag is pinned to `0.4.0` (a verified published tag on GHCR,
+The default image tag is pinned to `0.5.1` (a verified published tag on GHCR,
 not `latest`). Override the tag via `OPS_DRAS_IMAGE_TAG` in `.env` and
 optionally override the host port via `OPS_DRAS_PORT`. The published port binds
 to `127.0.0.1` only, and PostgreSQL exposes no host port.
@@ -59,8 +59,10 @@ Sign in at `http://localhost:8080` using `DEFAULT_ADMIN_USERNAME` (`admin`) and
 
 - Add OpenStack clusters from **Clusters**.
 - Use **Protection** to create backups or restore recovery points.
-- Use **Volumes** for inventory and native quick actions.
+- Use **Volumes** (or the React/TypeScript view at `/app/volumes`) for
+  all-cluster inventory and native quick actions.
 - Use **Tasks** to monitor operations.
+- Inspect the REST API contract at `/api/v1/openapi.json`.
 
 Check readiness and stop the stack:
 
@@ -99,8 +101,8 @@ docker compose -f docker-compose.quickstart.yml -f docker-compose.ca.yml up -d
    Tasks page for the operator monitoring the upgrade.
 2. Leave the old workers running until the Tasks page shows no queued or
    running tasks.
-3. For `v0.4.0`, first wait for pending deletion markers to clear (see the
-   upgrade notes below). Stop all old web and worker instances, including any
+3. When upgrading from `v0.3.0` to `v0.4.0` or later, first wait for pending deletion markers to clear (see the
+   `v0.4.0` upgrade notes below). Stop all old web and worker instances, including any
    replicas started outside Compose. For quick-start, run
    `docker compose -f docker-compose.quickstart.yml stop ops-dras worker` (add
    `--profile backup-policies` and `policy-worker` if that profile is enabled).
@@ -132,7 +134,20 @@ or `change-me`. Existing deployments that already have an admin account in the
 database keep starting even if `DEFAULT_ADMIN_PASSWORD` is empty or removed after
 initial bootstrap.
 
-#### v0.4.0 upgrade notes (mandatory)
+#### v0.5.0 and v0.5.1 upgrade notes
+
+- **No database migrations:** `v0.5.0` and `v0.5.1` introduce no new Alembic
+  revisions beyond `20270102_5b_delete_intent`.
+- **Static React UI and REST `/api/v1`:** compiled frontend assets are served
+  from `/app/app/static/dist` inside the existing image. No Node.js runtime
+  container or new Compose service is added. `v0.5.1` runs the Docker
+  `frontend-builder` stage on `$BUILDPLATFORM` for multi-arch image builds.
+- **Rolling back from `v0.5.x` to `v0.4.0`:** stop writers, set
+  `OPS_DRAS_IMAGE_TAG=0.4.0` (or check out `v0.4.0` and rebuild), and run
+  `up -d` with your normal `-f` and `--profile` options. No Alembic downgrade
+  is needed between `v0.4.0` and `v0.5.1`.
+
+#### v0.4.0 upgrade notes (mandatory when upgrading from v0.3.0)
 
 - **Keystone and Cinder final URLs (no HTTP `3xx` redirects):** `v0.4.0`
   enforces `allow_redirects=False` on Keystone authentication and all Cinder

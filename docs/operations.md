@@ -50,8 +50,8 @@ failed operations, and recent backup/restore activity.
 ## Volume inventory
 
 The Volumes page provides the native Cinder inventory and a quick backup action
-for each volume. By default in the unreleased `v0.5.0` candidate, inventory
-loads across all configured clusters in parallel using a single shared deadline,
+for each volume. By default, inventory loads across all configured clusters in
+parallel using a single shared deadline,
 with filters for search (name, UUID, cluster), cluster, state, backup coverage,
 bootable flag, and sorting. When one cluster fails, healthy clusters remain
 visible alongside sanitized per-cluster errors and **Retry cluster** / **Retry

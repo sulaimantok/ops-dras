@@ -13,7 +13,7 @@
 <p align="center">
   <b>ops-dras: Open-source Disaster Recovery &amp; Migration Platform</b><br>
   Open-source backup, disaster recovery, and workload migration orchestration.<br>
-  Available today in <code>v0.4.0</code>: scheduled OpenStack Cinder backups with incremental-aware retention, cross-cluster Backup Catalog and manual Delete Backup, cross-cluster restore guards, collapsible sidebar, Account Center, RBAC, redacted failure alerts, and proxy/redirect hardening. Full VM recovery, broader migration capabilities, multi-platform support, and a Linux agent are planned and not yet available.
+  Available today in <code>v0.5.1</code>: scheduled OpenStack Cinder backups with incremental-aware retention, cross-cluster Backup Catalog and manual Delete Backup, cross-cluster restore guards, all-cluster Volume Inventory with REST <code>/api/v1</code> (OpenAPI 3.1) and a React/TypeScript/Vite view at <code>/app/volumes</code>, credential- and CA-isolated HTTP session pooling, collapsible sidebar, Account Center, RBAC, redacted failure alerts, and proxy/redirect hardening. Full VM recovery, broader migration capabilities, multi-platform support, and a Linux agent are planned and not yet available.
 </p>
 
 <p align="center">
@@ -64,6 +64,22 @@ ops-dras does those steps from one page and keeps a record of each run:
   pending until confirmed absent (no time-based clear endpoint). Task history
   removal (`POST /tasks/<task_id>/delete`, with legacy alias
   `POST /backups/<task_id>/delete`) stays local only.
+- **Volume Inventory, REST API v1, and React UI:** `/volumes` and
+  `/app/volumes` query all configured clusters in parallel by default through a
+  bounded shared executor with a shared deadline, per-cluster partial-failure
+  isolation, and retry actions. Versioned REST endpoints under `/api/v1` expose
+  an OpenAPI 3.1 contract (`/api/v1/openapi.json`) with cookie session auth
+  (`401` before CSRF `400`), server-side RBAC, and `get_client_ip()` audit
+  logging. The static React, TypeScript, and Vite view at `/app/volumes` uses
+  Tailwind CSS (`preflight: false`) and shadcn/ui components bound to existing
+  `style.css` tokens, with no Node.js runtime container.
+- **Connection pooling and status clarity:** OpenStack calls reuse a
+  process-wide bounded, lease-based `requests.Session` pool isolated by
+  SHA-256 credential and CA bundle digests, with `trust_env=False`, cookie
+  rejection, and redirects disabled. Backup deletion separates live Cinder
+  `deleting` (`Deletion in progress`, 5s polling) from ambiguous timeouts
+  (`Result unknown`). Login uses neutral copy without OpenStack branding, and
+  Backup Policies uses a unified **Add channel** modal.
 - **Restores:** choose a recovery point and destination in the Protection
   workspace. The restore plan shows source, target, and preflight status before
   submission.
@@ -104,7 +120,7 @@ checks, and failure notifications, so long jobs never block the page.
 
 | Component | Responsibility |
 | --- | --- |
-| Web | Login, RBAC, CSRF, cluster configuration, inventory, policies UI, task creation, and monitoring |
+| Web | Login, RBAC, CSRF, cluster configuration, inventory, policies UI, REST `/api/v1`, task creation, and monitoring |
 | PostgreSQL | Persistent users, encrypted cluster configuration, task queue, backup policies, notification deliveries, and audit history |
 | Worker | Claims queued jobs, executes backup/restore stages concurrently, retries transient failures, and records results |
 | Policy Worker | Evaluates UTC backup schedules, enforces incremental-aware retention against Cinder, and sends redacted failure alerts |
@@ -145,7 +161,7 @@ You need Docker with Compose. This runs the published image on
    docker compose -f docker-compose.quickstart.yml up -d
    ```
 
-   The Compose file pins `ghcr.io/sulaimantok/ops-dras:0.4.0` by default via
+   The Compose file pins `ghcr.io/sulaimantok/ops-dras:0.5.1` by default via
    `OPS_DRAS_IMAGE_TAG` (not `latest`). Pass `--profile backup-policies` to run
    `policy-worker` alongside `worker`. Building from source with
    `docker-compose.yml` starts `postgres`, `ops-dras`, `worker`, and
@@ -225,20 +241,18 @@ Recommended sizes and network rules are in
   replication), and mature OSS tools (`export-diff`/`import-diff` for planned
   migration). A Rust + Tokio transfer engine is optional and considered only for
   measured gaps still unmet; planned integrations are not yet available.
-- **v0.5.0 (active target, not yet released):** Hybrid UI/API foundation
-  (`/api/v1` OpenAPI, gradual React/TS/Vite static UI), HTTP connection pooling,
-  and four findings (neutral login, all-cluster inventory, menu consistency, and
-  `pending` vs `unknown` state separation).
-  *Local candidate status (branch `sulaimantok/feat/v050-ui-api`, unreleased):*
-  implements a process-wide bounded lease-based credential- and CA-isolated
-  `requests.Session` pool with a bounded shared inventory executor, default
-  all-cluster Volume Inventory with shared deadline and partial-failure retry,
-  REST `/api/v1` with OpenAPI 3.1, static React/TS/Vite view at `/app/volumes`
-  using Tailwind CSS (`preflight: false`) and shadcn/ui components bound to
-  existing `style.css` tokens (non-root container user remains a follow-up),
-  neutral login, unified **Add channel** modal, `get_client_ip()` audit logging,
-  and `Deletion in progress` vs `Result unknown` separation. See
-  [v0.5.0 local candidate implementation](docs/high-level-design.md#hybrid-uiapi-foundation-v050-local-candidate-not-yet-released).
+- **v0.5.0 (released):** Hybrid UI/API foundation (#44) adding a process-wide
+  bounded lease-based credential- and CA-isolated `requests.Session` pool with a
+  bounded shared inventory executor, default all-cluster Volume Inventory with
+  shared deadline and partial-failure retry, REST `/api/v1` with OpenAPI 3.1,
+  static React/TS/Vite view at `/app/volumes` using Tailwind CSS
+  (`preflight: false`) and shadcn/ui components bound to existing `style.css`
+  tokens (non-root container user remains a follow-up), neutral login, unified
+  **Add channel** modal, `get_client_ip()` audit logging, and
+  `Deletion in progress` vs `Result unknown` separation. See the
+  [v0.5.0 foundation design](docs/high-level-design.md#hybrid-uiapi-foundation-v050-released).
+- **v0.5.1 (released, current):** builds the Docker `frontend-builder` stage
+  on `BUILDPLATFORM` for multi-arch image builds (#46).
 - **v0.6.0 (active target, not yet released):** whole OpenStack VM Recovery
   (automatic rebuild of a boot-from-volume VM with its root and data disks,
   ports, and security groups, left `SHUTOFF` with no floating IP) and approved,
