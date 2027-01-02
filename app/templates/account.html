@@ -1,0 +1,201 @@
+{% extends "base.html" %}
+{% import "macros/ui.html" as ui %}
+{% block title %}Account Center - ops-dras{% endblock %}
+{% block content %}
+{% set display_label = user.display_name or user.username %}
+{% set role_label = (user.role or 'viewer')|title %}
+{% set role_tone = 'info' if user.role == 'admin' else 'muted' %}
+<div class="page-header">
+  <div>
+    <h1>Account Center</h1>
+    <p class="muted">Manage your profile, avatar photo, password, and workspace preferences.</p>
+  </div>
+</div>
+
+<nav class="tabs account-tabs" aria-label="Account sections">
+  <a href="{{ url_for('account.index', tab='profile') }}"{% if active_tab == 'profile' %} aria-current="page"{% endif %}>Profile</a>
+  <a href="{{ url_for('account.index', tab='photo') }}"{% if active_tab == 'photo' %} aria-current="page"{% endif %}>Photo</a>
+  <a href="{{ url_for('account.index', tab='password') }}"{% if active_tab == 'password' %} aria-current="page"{% endif %}>Change Password</a>
+  <a href="{{ url_for('account.index', tab='preferences') }}"{% if active_tab == 'preferences' %} aria-current="page"{% endif %}>Preferences</a>
+</nav>
+
+<section class="panel-card account-card">
+  {% if active_tab == 'profile' %}
+    <div class="account-hero">
+      <span class="avatar avatar-lg avatar-tone-{{ user.avatar_tone }}" aria-hidden="true">
+        {%- if avatar_url %}<img src="{{ avatar_url }}" alt="" width="64" height="64">{% else %}{{ user.initials }}{% endif -%}
+      </span>
+      <div class="account-hero-meta">
+        <h2>{{ display_label }}</h2>
+        <p class="muted small">@{{ user.username }} &middot; {{ ui.status(role_label, tone=role_tone, pill=True) }}</p>
+      </div>
+    </div>
+
+    <form method="post" action="{{ url_for('account.update_profile') }}" class="account-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="field-row">
+        <div class="field">
+          <label class="f" for="display-name">Display name</label>
+          <input id="display-name" name="display_name" maxlength="80" value="{{ user.display_name or '' }}" placeholder="{{ user.username }}" autocomplete="name">
+          <span class="field-hint">Shown in the top bar, sidebar footer, and account menu (max 80 characters).</span>
+        </div>
+        <div class="field">
+          <label class="f" for="account-username">Username (read-only)</label>
+          <input id="account-username" value="{{ user.username }}" disabled readonly>
+        </div>
+      </div>
+
+      <fieldset class="swatch-fieldset">
+        <legend class="f">Avatar color</legend>
+        <p class="field-hint">Used behind your initials when no photo is uploaded.</p>
+        <div class="swatch-grid">
+          {% for hex_color in avatar_colors %}
+          {% set color_name = avatar_color_labels.get(hex_color, hex_color) %}
+          {% set color_slug = avatar_color_slugs.get(hex_color, 'cobalt') %}
+          <label class="swatch-option">
+            <input type="radio" name="avatar_color" value="{{ hex_color }}"{% if user.avatar_color == hex_color %} checked{% endif %}>
+            <span class="swatch-dot avatar-tone-{{ color_slug }}" aria-hidden="true"></span>
+            <span class="swatch-label">{{ color_name }}</span>
+          </label>
+          {% endfor %}
+        </div>
+      </fieldset>
+
+      <dl class="account-meta-grid">
+        <div>
+          <dt>Assigned role</dt>
+          <dd>{{ role_label }} (managed by Admin)</dd>
+        </div>
+        <div>
+          <dt>Account created (UTC)</dt>
+          <dd>{{ user.created_at|fmt_utc }}</dd>
+        </div>
+        <div>
+          <dt>Last login (UTC)</dt>
+          <dd>{{ user.last_login_at|fmt_utc if user.last_login_at else 'Current session' }}</dd>
+        </div>
+        <div>
+          <dt>Session version</dt>
+          <dd class="mono">v{{ user.session_version }}</dd>
+        </div>
+      </dl>
+
+      <div class="account-actions">
+        <button class="btn btn-primary" type="submit">Save profile</button>
+      </div>
+    </form>
+
+  {% elif active_tab == 'photo' %}
+    <div class="account-hero">
+      <span class="avatar avatar-lg avatar-tone-{{ user.avatar_tone }}" id="account-photo-preview" aria-hidden="true">
+        {%- if avatar_url %}<img src="{{ avatar_url }}" alt="" width="64" height="64">{% else %}{{ user.initials }}{% endif -%}
+      </span>
+      <div class="account-hero-meta">
+        <h2>Profile photo</h2>
+        <p class="muted small">Stored safely in the database as a re-encoded 256&times;256 WebP or PNG image (max 128 KiB after processing).</p>
+      </div>
+    </div>
+
+    <div class="notice notice-info account-notice">
+      <p>Accepted formats: <strong>PNG, JPEG, or WebP</strong> up to <strong>2 MiB</strong>. Images are center-cropped to 256&times;256 pixels and stripped of EXIF and other metadata. SVG, XML, HTML, GIF, and ICO files are rejected.</p>
+    </div>
+
+    <form method="post" action="{{ url_for('account.upload_avatar') }}" enctype="multipart/form-data" class="account-form" id="avatar-upload-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="field">
+        <label class="f" for="avatar-file">Choose image file</label>
+        <input id="avatar-file" type="file" name="avatar" accept="image/png,image/jpeg,image/webp" required>
+        <span class="field-hint" id="avatar-file-hint">Select a local PNG, JPEG, or WebP file (2 MiB max).</span>
+      </div>
+      <div class="account-actions">
+        <button class="btn btn-primary" type="submit">Upload photo</button>
+      </div>
+    </form>
+
+    {% if user.has_avatar %}
+    <div class="account-divider">
+      <form method="post" action="{{ url_for('account.delete_avatar') }}" data-confirm-message="Remove your profile photo and return to initials?">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn btn-secondary" type="submit">Remove photo</button>
+      </form>
+      <p class="muted small">Last updated {{ user.avatar_updated_at|fmt_utc if user.avatar_updated_at else 'recently' }} ({{ user.avatar_mime or 'image' }}).</p>
+    </div>
+    {% endif %}
+
+  {% elif active_tab == 'password' %}
+    <div class="account-hero-text">
+      <h2>Change Password</h2>
+      <p class="muted small">Rotate your sign-in password and immediately revoke sessions on other devices.</p>
+    </div>
+
+    <div class="notice notice-info account-notice">
+      <p>Changing your password increments your account session version. <strong>All other signed-in browsers and devices are signed out immediately</strong>, while this session remains active.</p>
+    </div>
+
+    <form method="post" action="{{ url_for('account.change_password') }}" class="account-form account-form-narrow" id="password-change-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="field">
+        <label class="f" for="current-password">Current password</label>
+        <input id="current-password" type="password" name="current_password" required autocomplete="current-password">
+      </div>
+      <div class="field">
+        <label class="f" for="new-password">New password</label>
+        <input id="new-password" type="password" name="new_password" required minlength="{{ min_password_length }}" autocomplete="new-password" placeholder="{{ min_password_length }}+ characters">
+        <span class="field-hint">Must be at least {{ min_password_length }} characters and different from your current password.</span>
+      </div>
+      <div class="field">
+        <label class="f" for="confirm-password">Confirm new password</label>
+        <input id="confirm-password" type="password" name="confirm_password" required minlength="{{ min_password_length }}" autocomplete="new-password">
+        <span class="field-hint is-error" id="password-match-hint" role="alert" hidden></span>
+      </div>
+      <div class="account-actions">
+        <button class="btn btn-primary" type="submit">Update password</button>
+      </div>
+    </form>
+
+  {% elif active_tab == 'preferences' %}
+    <div class="account-hero-text">
+      <h2>Workspace Preferences</h2>
+      <p class="muted small">Customize layout defaults for your account. Changes apply across your browser sessions.</p>
+    </div>
+
+    <form method="post" action="{{ url_for('account.update_preferences') }}" class="account-form account-form-narrow" id="preferences-form" data-sidebar-key="opsdras.prefs.v1.{{ user.id }}.sidebar_collapsed">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="sidebar_collapsed_present" value="1">
+
+      <label class="check-row" for="pref-sidebar-collapsed">
+        <input id="pref-sidebar-collapsed" type="checkbox" name="sidebar_collapsed" value="1"{% if prefs.sidebar_collapsed %} checked{% endif %}>
+        <span>
+          <strong>Collapse desktop sidebar by default</strong>
+          <span class="field-hint">Starts the navigation rail in compact 72px icon mode on viewports 1080px and wider.</span>
+        </span>
+      </label>
+
+      <div class="field">
+        <label class="f" for="pref-table-density">Table density</label>
+        <select id="pref-table-density" name="table_density">
+          <option value="comfortable"{% if prefs.table_density == 'comfortable' %} selected{% endif %}>Comfortable (default)</option>
+          <option value="compact"{% if prefs.table_density == 'compact' %} selected{% endif %}>Compact (tighter row spacing)</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label class="f" for="pref-timezone">Timezone</label>
+        <select id="pref-timezone" name="timezone">
+          {% for tz in allowed_timezones %}
+          <option value="{{ tz }}"{% if prefs.timezone == tz %} selected{% endif %}>{{ tz }} (recommended)</option>
+          {% endfor %}
+        </select>
+        <span class="field-hint">All operational timestamps, schedules, and recovery points are stored and displayed in UTC.</span>
+      </div>
+
+      <div class="account-actions">
+        <button class="btn btn-primary" type="submit">Save preferences</button>
+      </div>
+    </form>
+  {% endif %}
+</section>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/account.js') }}"></script>
+{% endblock %}

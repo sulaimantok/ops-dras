@@ -1,7 +1,7 @@
 """Database schema shared by the application and Alembic migrations."""
 from sqlalchemy import (
     Boolean, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer,
-    MetaData, String, Table, Text, UniqueConstraint, false, func,
+    LargeBinary, MetaData, String, Table, Text, UniqueConstraint, false, func,
 )
 
 metadata = MetaData()
@@ -13,6 +13,14 @@ users = Table(
     Column("password_hash", Text, nullable=False),
     Column("role", String(32), nullable=False, server_default="admin"),
     Column("created_at", DateTime, nullable=False, server_default=func.now()),
+    Column("display_name", String(80)),
+    Column("avatar_color", String(16)),
+    Column("avatar_blob", LargeBinary),
+    Column("avatar_mime", String(32)),
+    Column("avatar_updated_at", DateTime),
+    Column("preferences_json", Text),
+    Column("session_version", Integer, nullable=False, server_default="1"),
+    Column("last_login_at", DateTime),
 )
 
 clusters = Table(

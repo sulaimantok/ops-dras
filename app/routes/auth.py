@@ -35,7 +35,9 @@ def login():
         if user and check_password_hash(user["password_hash"], password):
             session.clear()
             session["user_id"] = user["id"]
+            session["sv"] = int(user.get("session_version") or 1)
             session.permanent = True
+            db.touch_user_last_login(user["id"])
             db.create_audit_log(username, "login.succeeded", "session", ip_address=client_ip)
             next_url = _safe_next_url(request.args.get("next")) or url_for("volumes.list_volumes")
             return redirect(next_url)

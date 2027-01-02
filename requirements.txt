@@ -8,3 +8,4 @@ SQLAlchemy==2.0.36
 alembic==1.14.0
 psycopg[binary]==3.2.10
 croniter==8.0.1
+Pillow==13.0.0

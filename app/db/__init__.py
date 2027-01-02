@@ -5,6 +5,7 @@ migration/local testing). Schema creation is owned by Alembic, not this file.
 """
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
+import json
 import logging
 import os
 from uuid import uuid4
@@ -190,23 +191,250 @@ def db_cursor():
         yield conn
 
 
+AVATAR_COLORS = ("#1d4ed8", "#0369a1", "#0f766e", "#334155", "#7c3aed", "#b45309")
+AVATAR_COLOR_SLUGS = {
+    "#1d4ed8": "cobalt",
+    "#0369a1": "ocean",
+    "#0f766e": "teal",
+    "#334155": "slate",
+    "#7c3aed": "violet",
+    "#b45309": "amber",
+}
+DEFAULT_AVATAR_COLOR = "#1d4ed8"
+TABLE_DENSITIES = ("comfortable", "compact")
+ALLOWED_TIMEZONES = ("UTC",)
+DEFAULT_USER_PREFERENCES = {
+    "sidebar_collapsed": False,
+    "table_density": "comfortable",
+    "timezone": "UTC",
+}
+_USER_COLUMNS = (
+    users.c.id,
+    users.c.username,
+    users.c.password_hash,
+    users.c.role,
+    users.c.created_at,
+    users.c.display_name,
+    users.c.avatar_color,
+    users.c.avatar_mime,
+    users.c.avatar_updated_at,
+    users.c.preferences_json,
+    users.c.session_version,
+    users.c.last_login_at,
+    users.c.avatar_blob.is_not(None).label("has_avatar"),
+)
+
+
+def parse_user_preferences(raw_json):
+    prefs = dict(DEFAULT_USER_PREFERENCES)
+    if not raw_json:
+        return prefs
+    try:
+        parsed = json.loads(raw_json)
+    except (TypeError, ValueError):
+        return prefs
+    if not isinstance(parsed, dict):
+        return prefs
+    if isinstance(parsed.get("sidebar_collapsed"), bool):
+        prefs["sidebar_collapsed"] = parsed["sidebar_collapsed"]
+    if parsed.get("table_density") in TABLE_DENSITIES:
+        prefs["table_density"] = parsed["table_density"]
+    if parsed.get("timezone") in ALLOWED_TIMEZONES:
+        prefs["timezone"] = parsed["timezone"]
+    return prefs
+
+
+def normalize_display_name(value):
+    if value is None:
+        return None
+    cleaned = "".join(ch for ch in str(value) if ord(ch) >= 32 and ord(ch) != 127).strip()
+    if len(cleaned) > 80:
+        raise ValueError("Display name must be 80 characters or fewer")
+    return cleaned or None
+
+
+def user_initials(user):
+    if not user:
+        return "??"
+    source = (user.get("display_name") or user.get("username") or "").strip()
+    parts = [part for part in source.split() if part]
+    if len(parts) >= 2:
+        return (parts[0][0] + parts[1][0]).upper()
+    if parts:
+        return parts[0][:2].upper()
+    return "??"
+
+
+def has_saved_sidebar_preference(raw_json):
+    if not raw_json:
+        return False
+    try:
+        parsed = json.loads(raw_json)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(parsed, dict) and isinstance(parsed.get("sidebar_collapsed"), bool)
+
+
+def _row_to_user(row):
+    data = dict(row)
+    data["has_avatar"] = bool(data.get("has_avatar"))
+    data["session_version"] = int(data.get("session_version") or 1)
+    color = data.get("avatar_color")
+    data["avatar_color"] = color if color in AVATAR_COLORS else DEFAULT_AVATAR_COLOR
+    data["avatar_tone"] = AVATAR_COLOR_SLUGS[data["avatar_color"]]
+    data["preferences"] = parse_user_preferences(data.get("preferences_json"))
+    data["has_saved_sidebar_pref"] = has_saved_sidebar_preference(data.get("preferences_json"))
+    data["initials"] = user_initials(data)
+    return data
+
+
 def get_user_by_id(user_id):
     if isinstance(user_id, bool) or not isinstance(user_id, int):
         return None
     with db_cursor() as conn:
-        row = conn.execute(select(users).where(users.c.id == user_id)).mappings().first()
-        return dict(row) if row else None
+        row = conn.execute(select(*_USER_COLUMNS).where(users.c.id == user_id)).mappings().first()
+        return _row_to_user(row) if row else None
 
 
 def get_user_by_username(username):
     with db_cursor() as conn:
-        row = conn.execute(select(users).where(users.c.username == username)).mappings().first()
-        return dict(row) if row else None
+        row = conn.execute(select(*_USER_COLUMNS).where(users.c.username == username)).mappings().first()
+        return _row_to_user(row) if row else None
 
 
 def list_users():
     with db_cursor() as conn:
-        return [dict(row) for row in conn.execute(select(users).order_by(users.c.username)).mappings()]
+        rows = conn.execute(select(*_USER_COLUMNS).order_by(users.c.username)).mappings()
+        return [_row_to_user(row) for row in rows]
+
+
+def update_user_profile(user_id, *, display_name, avatar_color):
+    normalized_name = normalize_display_name(display_name)
+    color = (avatar_color or "").strip().lower()
+    if not color:
+        color = DEFAULT_AVATAR_COLOR
+    if color not in AVATAR_COLORS:
+        raise ValueError("Invalid avatar color")
+    with db_cursor() as conn:
+        result = conn.execute(
+            update(users)
+            .where(users.c.id == user_id)
+            .values(display_name=normalized_name, avatar_color=color)
+        )
+        return result.rowcount == 1
+
+
+def get_user_avatar(user_id):
+    if isinstance(user_id, bool) or not isinstance(user_id, int):
+        return None
+    with db_cursor() as conn:
+        row = conn.execute(
+            select(users.c.avatar_blob, users.c.avatar_mime, users.c.avatar_updated_at)
+            .where(users.c.id == user_id)
+        ).mappings().first()
+        return dict(row) if row else None
+
+
+def set_user_avatar(user_id, *, blob, mime):
+    if mime not in {"image/webp", "image/png"}:
+        raise ValueError("Unsupported avatar MIME type")
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    with db_cursor() as conn:
+        result = conn.execute(
+            update(users)
+            .where(users.c.id == user_id)
+            .values(avatar_blob=blob, avatar_mime=mime, avatar_updated_at=now)
+        )
+        return result.rowcount == 1
+
+
+def clear_user_avatar(user_id):
+    with db_cursor() as conn:
+        result = conn.execute(
+            update(users)
+            .where(users.c.id == user_id)
+            .values(avatar_blob=None, avatar_mime=None, avatar_updated_at=None)
+        )
+        return result.rowcount == 1
+
+
+def update_user_password(
+    user_id,
+    *,
+    new_password,
+    expected_session_version=None,
+    audit_actor=None,
+    audit_ip=None,
+):
+    if not isinstance(new_password, str) or not new_password.strip() or len(new_password) < 12:
+        raise ValueError("Password must be at least 12 non-whitespace characters")
+    if new_password.strip().lower() in INSECURE_ADMIN_PASSWORDS:
+        raise ValueError("Password cannot use a common or example placeholder value")
+    password_hash = generate_password_hash(new_password)
+    where_clauses = [users.c.id == user_id]
+    if expected_session_version is not None:
+        where_clauses.append(func.coalesce(users.c.session_version, 1) == int(expected_session_version))
+    with db_cursor() as conn:
+        result = conn.execute(
+            update(users)
+            .where(*where_clauses)
+            .values(
+                password_hash=password_hash,
+                session_version=func.coalesce(users.c.session_version, 1) + 1,
+            )
+        )
+        if result.rowcount != 1:
+            return None
+        new_sv = conn.execute(
+            select(users.c.session_version).where(users.c.id == user_id)
+        ).scalar_one()
+        if audit_actor is not None:
+            conn.execute(audit_logs.insert().values(
+                actor=audit_actor or "system",
+                action="user.password_changed",
+                resource_type="user",
+                resource_id=str(user_id),
+                details="session_version rotated",
+                ip_address=audit_ip,
+            ))
+        return int(new_sv)
+
+
+def update_user_preferences(user_id, updates):
+    if not isinstance(updates, dict):
+        raise ValueError("Preferences payload must be an object")
+    with db_cursor() as conn:
+        raw = conn.execute(
+            select(users.c.preferences_json).where(users.c.id == user_id)
+        ).scalar_one_or_none()
+        prefs = parse_user_preferences(raw)
+        if "sidebar_collapsed" in updates:
+            val = updates["sidebar_collapsed"]
+            if not isinstance(val, bool):
+                raise ValueError("sidebar_collapsed must be a boolean")
+            prefs["sidebar_collapsed"] = val
+        if "table_density" in updates:
+            val = updates["table_density"]
+            if val not in TABLE_DENSITIES:
+                raise ValueError("table_density must be 'comfortable' or 'compact'")
+            prefs["table_density"] = val
+        if "timezone" in updates:
+            val = updates["timezone"]
+            if val not in ALLOWED_TIMEZONES:
+                raise ValueError("timezone must be 'UTC'")
+            prefs["timezone"] = val
+        conn.execute(
+            update(users)
+            .where(users.c.id == user_id)
+            .values(preferences_json=json.dumps(prefs, sort_keys=True))
+        )
+        return prefs
+
+
+def touch_user_last_login(user_id):
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    with db_cursor() as conn:
+        conn.execute(update(users).where(users.c.id == user_id).values(last_login_at=now))
 
 
 def create_user(username, password, role="viewer"):
@@ -1203,6 +1431,18 @@ def count_recent_login_failures(ip_address, window_seconds):
             select(audit_logs.c.id).where(
                 audit_logs.c.action == "login.failed",
                 audit_logs.c.ip_address == ip_address,
+                audit_logs.c.created_at >= cutoff,
+            )
+        ).all())
+
+
+def count_recent_password_change_failures(actor, window_seconds):
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=window_seconds)
+    with db_cursor() as conn:
+        return len(conn.execute(
+            select(audit_logs.c.id).where(
+                audit_logs.c.action == "user.password_change_failed",
+                audit_logs.c.actor == actor,
                 audit_logs.c.created_at >= cutoff,
             )
         ).all())

@@ -20,6 +20,21 @@ def get_current_user():
         session.clear()
         g._current_user = None
         return None
+    db_sv = int(user.get("session_version") or 1)
+    raw_sv = session.get("sv")
+    if raw_sv is None:
+        # Pre-4B cookies (and test fixtures setting only session["user_id"]) remain
+        # valid at initial version 1, and are invalidated once password changes bump sv >= 2.
+        cookie_sv = 1
+    else:
+        try:
+            cookie_sv = int(raw_sv)
+        except (TypeError, ValueError):
+            cookie_sv = 0
+    if cookie_sv != db_sv:
+        session.clear()
+        g._current_user = None
+        return None
     g._current_user = user
     return user
 

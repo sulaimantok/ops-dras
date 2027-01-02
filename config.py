@@ -99,3 +99,4 @@ class Config:
     REQUIRE_HTTPS_AUTH_URL = os.environ.get("REQUIRE_HTTPS_AUTH_URL", "0").lower() not in {"0", "false", "no"}
     # Optional PEM bundle path used by OpenStackClient when verifying TLS.
     REQUESTS_CA_BUNDLE = os.environ.get("REQUESTS_CA_BUNDLE", "").strip()
+    MAX_CONTENT_LENGTH = int(os.environ.get("MAX_CONTENT_LENGTH", str(3 * 1024 * 1024)))
