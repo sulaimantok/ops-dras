@@ -82,6 +82,8 @@ docker compose -f docker-compose.quickstart.yml pull
 docker compose -f docker-compose.quickstart.yml up -d
 ```
 
+If you use backup policies, add `--profile backup-policies` to both commands.
+
 If you use a private CA bundle, include `-f docker-compose.ca.yml` on every
 Compose command that recreates containers (otherwise `ops-dras`, `worker`, and
 `policy-worker` lose the CA mount and `REQUESTS_CA_BUNDLE`):
@@ -97,8 +99,9 @@ docker compose -f docker-compose.quickstart.yml -f docker-compose.ca.yml up -d
    Tasks page for the operator monitoring the upgrade.
 2. Leave the old workers running until the Tasks page shows no queued or
    running tasks.
-3. Stop all old web and worker instances, including any replicas started
-   outside Compose. For quick-start, run
+3. For `v0.4.0`, first wait for pending deletion markers to clear (see the
+   upgrade notes below). Stop all old web and worker instances, including any
+   replicas started outside Compose. For quick-start, run
    `docker compose -f docker-compose.quickstart.yml stop ops-dras worker` (add
    `--profile backup-policies` and `policy-worker` if that profile is enabled).
    For a source deployment, run
@@ -129,14 +132,74 @@ or `change-me`. Existing deployments that already have an admin account in the
 database keep starting even if `DEFAULT_ADMIN_PASSWORD` is empty or removed after
 initial bootstrap.
 
-Starting in `v0.4.0`, deployments behind Nginx, Caddy, or another reverse proxy
-**must** set `TRUSTED_PROXIES` in `.env` before restarting the web container.
-Because `TRUSTED_PROXIES` defaults to empty (fail-closed), leaving it unset
-behind a proxy causes ops-dras to ignore `X-Forwarded-For` and bucket every
-user under the proxy peer IP, so 5 failed logins (`LOGIN_RATE_LIMIT_ATTEMPTS`)
-lock out **all** users for `LOGIN_RATE_LIMIT_WINDOW` seconds. See
-[HTTPS reverse proxy templates](#https-reverse-proxy-templates) for how to
-identify the exact proxy peer IP(s).
+#### v0.4.0 upgrade notes (mandatory)
+
+- **Keystone and Cinder final URLs (no HTTP `3xx` redirects):** `v0.4.0`
+  enforces `allow_redirects=False` on Keystone authentication and all Cinder
+  requests so credentials and tokens are never forwarded to redirect targets.
+  Verify that every **Keystone Auth URL** (in **Clusters**) and every **Cinder
+  block storage endpoint** in the OpenStack service catalog uses its final URL
+  (scheme, hostname, port, and path) without HTTP-to-HTTPS or trailing-slash
+  redirects before upgrading.
+- **Reverse-proxy `TRUSTED_PROXIES`:** deployments behind Nginx, Caddy, or
+  another reverse proxy **must** set `TRUSTED_PROXIES` in `.env` before
+  recreating the web container (`docker compose up -d`). Because
+  `TRUSTED_PROXIES` defaults to empty (fail-closed), leaving it unset behind a
+  proxy causes ops-dras to ignore `X-Forwarded-For` and bucket every user under
+  the proxy peer IP, so 5 failed logins (`LOGIN_RATE_LIMIT_ATTEMPTS`) lock out
+  all users for `LOGIN_RATE_LIMIT_WINDOW` seconds. See
+  [HTTPS reverse proxy templates](#https-reverse-proxy-templates) for how to
+  identify the exact proxy peer IP(s).
+- **Alembic migrations and pending deletions:** upgrading from `v0.3.0`
+  (`20270101_08`) applies `20270102_4b_user_account_center` followed by
+  `20270102_5b_delete_intent`. While still on `v0.3.0`, set
+  `RETENTION_DELETE_ENABLED=0` and recreate `policy-worker` with `up -d`. Keep
+  it running until
+  `SELECT COUNT(*) FROM retention_deletions WHERE deleted_at IS NULL;` returns
+  `0`. Then stop all writers, back up the database, and upgrade. After the
+  upgrade is healthy, restore your previous `RETENTION_DELETE_ENABLED` value
+  and run `up -d` again. See
+  [Upgrade and recovery for legacy `NULL`-scope retention markers](operations.md#upgrade-and-recovery-for-legacy-null-scope-retention-markers).
+
+**Back up the database first.** After stopping the writers and before pulling
+or building the new version, run the command below, confirm the file is not
+empty and ends with `PostgreSQL database dump complete`, and keep it together
+with a copy of `.env`.
+
+```bash
+mkdir -p backups && chmod 700 backups
+# Quick start
+docker compose -f docker-compose.quickstart.yml exec -T postgres pg_dump -U ops_dras ops_dras > backups/ops-dras-before-v0.4.0.sql
+# Source
+docker compose exec -T postgres pg_dump -U ops_dras ops_dras > backups/ops-dras-before-v0.4.0.sql
+```
+
+To restore the dump, load it with `psql` into an empty database. Do not load it
+over an existing one:
+
+```bash
+# Quick start
+docker compose -f docker-compose.quickstart.yml exec -T postgres psql -U ops_dras -d <empty_db> < backups/ops-dras-before-v0.4.0.sql
+# Source
+docker compose exec -T postgres psql -U ops_dras -d <empty_db> < backups/ops-dras-before-v0.4.0.sql
+```
+
+**Roll back to v0.3.0.** Changing the image tag alone is not enough: `v0.3.0`
+cannot start on a `v0.4.0` database. Stop the writers, then run the downgrade
+while still on `v0.4.0` (use the same `-f` and `--profile` options as your
+normal deployment):
+
+```bash
+# Quick start
+docker compose -f docker-compose.quickstart.yml run --rm --entrypoint alembic ops-dras downgrade 20270101_08
+# Source
+docker compose run --rm --entrypoint alembic ops-dras downgrade 20270101_08
+```
+
+Then set `OPS_DRAS_IMAGE_TAG=0.3.0` (or check out `v0.3.0` and rebuild) and run
+`up -d` with the same `-f` and `--profile` options. The downgrade is refused
+while a manual deletion is pending. It removes Account Center profiles, avatars,
+preferences, and deletion attribution.
 
 #### Replace a legacy admin password
 
@@ -196,7 +259,8 @@ To deploy behind either template:
    the commented `Strict-Transport-Security` header only after HTTPS works
    end-to-end.
 4. Set `TRUSTED_PROXIES` in `.env` to the exact comma-separated peer IP(s) seen
-   by `ops-dras`:
+   by `ops-dras` (apply `.env` changes by recreating containers with
+   `docker compose up -d`, not `docker compose restart`):
    - **Proxy on the host, `ops-dras` in Compose:** use the Compose network
      gateway IP from `docker network inspect <network>`
      (`ops-dras-quickstart_default` for quick-start, `<project>_default` for a
@@ -208,13 +272,14 @@ To deploy behind either template:
    - **Re-check after network recreation:** the gateway or container IP can
      change when the Docker network is recreated (for example, after
      `docker compose down`), so re-check it after recreating the network.
-   - **Verify:** log in through the proxy and read **Source IP** in `/admin` —
-     with `TRUSTED_PROXIES` empty it shows the exact peer IP to list; once set
-     correctly it shows the real client IP.
+   - **Verify:** log in through the proxy and inspect `login.succeeded` audit
+     rows and **Source IP** in `/admin`. With `TRUSTED_PROXIES` empty it shows
+     the exact peer IP to list; once set correctly it shows the real client IP.
 
-   Keep published port `8080` bound to `127.0.0.1` (or firewalled) when using a
-   reverse proxy so direct callers cannot bypass the proxy and forge
-   `X-Forwarded-For` through the gateway. Docker Compose bridge subnets vary by
+   Keep published port `8080` bound to `"127.0.0.1:8080:8080"` (or firewalled)
+   when using a reverse proxy so direct callers cannot bypass the proxy and
+   forge `X-Forwarded-For` through the gateway. Docker published ports bypass
+   `ufw` by default unless bound to loopback (`127.0.0.1`). Docker Compose bridge subnets vary by
    host (including `192.168.0.0/16` pools), so **never** include broad RFC 1918,
    client, LAN, or VPN address ranges (and never `0.0.0.0/0` or `::/0`) in
    `TRUSTED_PROXIES`. By default `TRUSTED_PROXIES` is empty, so ops-dras ignores
@@ -307,7 +372,7 @@ secrets use the existing `CLUSTER_CREDENTIALS_KEY`.
 > (`project_id` or `project_name`), or `region` while any row in
 > `retention_deletions` has `deleted_at IS NULL`, regardless of
 > `RETENTION_DELETE_ENABLED`. See
-> [Editing cluster endpoints during retention](operations.md#editing-cluster-endpoints-during-retention)
+> [Editing cluster endpoints during pending deletions](operations.md#editing-cluster-endpoints-during-pending-deletions)
 > for the SQL check query and impact details.
 
 ## Health checks
@@ -382,12 +447,10 @@ disabling TLS verification.
 
 `docker-compose.ca.yml` sets `create_host_path: false`, so Docker refuses to
 start instead of creating an empty directory if the host file is missing.
-On source builds and releases after `0.2.4`, `OpenStackClient` also validates
-that `REQUESTS_CA_BUNDLE` points to a readable file before making HTTPS calls
-and reports `tls_ca_bundle_invalid` or `tls_verification_failed` without
-retrying. The currently published `0.2.4` image does not yet include that
-explicit preflight validation and relies on `requests`' default
-`REQUESTS_CA_BUNDLE` handling.
+Starting in `0.3.0`, `OpenStackClient` also validates that
+`REQUESTS_CA_BUNDLE` points to a readable file before making HTTPS calls and
+reports `tls_ca_bundle_invalid` or `tls_verification_failed` without retrying.
+(Earlier images relied on `requests`' default `REQUESTS_CA_BUNDLE` handling.)
 
 Verify against your own Keystone URL (replace with your endpoint):
 

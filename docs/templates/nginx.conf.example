@@ -65,7 +65,7 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         # For a single-hop proxy, overwrite X-Forwarded-For with $remote_addr and
         # set TRUSTED_PROXIES in .env to the exact peer IP ops-dras sees (see
-        # "HTTPS reverse proxy templates" in docs/deployment.md — do not use
+        # "HTTPS reverse proxy templates" in docs/deployment.md: do not use
         # 127.0.0.1 for a host proxy forwarding to Compose). With multiple
         # trusted hops in front of Nginx, use $proxy_add_x_forwarded_for and
         # list every proxy IP in TRUSTED_PROXIES.

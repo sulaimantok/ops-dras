@@ -25,7 +25,7 @@ ops-dras.example.internal {
 	# Single-hop default: {remote_host} overwrites any client-supplied
 	# X-Forwarded-For header. Set TRUSTED_PROXIES in .env to the exact peer
 	# IP ops-dras sees (see "HTTPS reverse proxy templates" in
-	# docs/deployment.md — do not use 127.0.0.1 for a host proxy forwarding
+	# docs/deployment.md: do not use 127.0.0.1 for a host proxy forwarding
 	# to Compose). Behind another trusted load balancer, configure Caddy's
 	# trusted_proxies globally and remove the X-Forwarded-For override below
 	# so Caddy appends cleanly and ops-dras peels trusted hops right-to-left.
