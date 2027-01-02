@@ -129,14 +129,29 @@ or `change-me`. Existing deployments that already have an admin account in the
 database keep starting even if `DEFAULT_ADMIN_PASSWORD` is empty or removed after
 initial bootstrap.
 
-Starting in `v0.4.0`, deployments behind Nginx, Caddy, or another reverse proxy
-**must** set `TRUSTED_PROXIES` in `.env` before restarting the web container.
-Because `TRUSTED_PROXIES` defaults to empty (fail-closed), leaving it unset
-behind a proxy causes ops-dras to ignore `X-Forwarded-For` and bucket every
-user under the proxy peer IP, so 5 failed logins (`LOGIN_RATE_LIMIT_ATTEMPTS`)
-lock out **all** users for `LOGIN_RATE_LIMIT_WINDOW` seconds. See
-[HTTPS reverse proxy templates](#https-reverse-proxy-templates) for how to
-identify the exact proxy peer IP(s).
+#### v0.4.0 upgrade notes (mandatory)
+
+- **Keystone and Cinder final URLs (no HTTP `3xx` redirects):** `v0.4.0`
+  enforces `allow_redirects=False` on Keystone authentication and all Cinder
+  requests so credentials and tokens are never forwarded to redirect targets.
+  Verify that every **Keystone Auth URL** (in **Clusters**) and every **Cinder
+  block storage endpoint** in the OpenStack service catalog uses its final URL
+  (scheme, hostname, port, and path) without HTTP-to-HTTPS or trailing-slash
+  redirects before upgrading.
+- **Reverse-proxy `TRUSTED_PROXIES`:** deployments behind Nginx, Caddy, or
+  another reverse proxy **must** set `TRUSTED_PROXIES` in `.env` before
+  recreating the web container (`docker compose up -d`). Because
+  `TRUSTED_PROXIES` defaults to empty (fail-closed), leaving it unset behind a
+  proxy causes ops-dras to ignore `X-Forwarded-For` and bucket every user under
+  the proxy peer IP, so 5 failed logins (`LOGIN_RATE_LIMIT_ATTEMPTS`) lock out
+  all users for `LOGIN_RATE_LIMIT_WINDOW` seconds. See
+  [HTTPS reverse proxy templates](#https-reverse-proxy-templates) for how to
+  identify the exact proxy peer IP(s).
+- **Alembic migrations and pending deletions:** upgrading from `v0.3.0`
+  (`20270101_08`) applies `20270102_4b_user_account_center` followed by
+  `20270102_5b_delete_intent`. Stop writers, set `RETENTION_DELETE_ENABLED=0`,
+  and check pending deletion markers before migrating (see
+  [Upgrade and recovery for legacy `NULL`-scope retention markers](operations.md#upgrade-and-recovery-for-legacy-null-scope-retention-markers)).
 
 #### Replace a legacy admin password
 
@@ -196,7 +211,8 @@ To deploy behind either template:
    the commented `Strict-Transport-Security` header only after HTTPS works
    end-to-end.
 4. Set `TRUSTED_PROXIES` in `.env` to the exact comma-separated peer IP(s) seen
-   by `ops-dras`:
+   by `ops-dras` (apply `.env` changes by recreating containers with
+   `docker compose up -d`, not `docker compose restart`):
    - **Proxy on the host, `ops-dras` in Compose:** use the Compose network
      gateway IP from `docker network inspect <network>`
      (`ops-dras-quickstart_default` for quick-start, `<project>_default` for a
@@ -208,13 +224,14 @@ To deploy behind either template:
    - **Re-check after network recreation:** the gateway or container IP can
      change when the Docker network is recreated (for example, after
      `docker compose down`), so re-check it after recreating the network.
-   - **Verify:** log in through the proxy and read **Source IP** in `/admin` —
-     with `TRUSTED_PROXIES` empty it shows the exact peer IP to list; once set
-     correctly it shows the real client IP.
+   - **Verify:** log in through the proxy and inspect `login.succeeded` audit
+     rows and **Source IP** in `/admin`. With `TRUSTED_PROXIES` empty it shows
+     the exact peer IP to list; once set correctly it shows the real client IP.
 
-   Keep published port `8080` bound to `127.0.0.1` (or firewalled) when using a
-   reverse proxy so direct callers cannot bypass the proxy and forge
-   `X-Forwarded-For` through the gateway. Docker Compose bridge subnets vary by
+   Keep published port `8080` bound to `"127.0.0.1:8080:8080"` (or firewalled)
+   when using a reverse proxy so direct callers cannot bypass the proxy and
+   forge `X-Forwarded-For` through the gateway. Docker published ports bypass
+   `ufw` by default unless bound to loopback (`127.0.0.1`). Docker Compose bridge subnets vary by
    host (including `192.168.0.0/16` pools), so **never** include broad RFC 1918,
    client, LAN, or VPN address ranges (and never `0.0.0.0/0` or `::/0`) in
    `TRUSTED_PROXIES`. By default `TRUSTED_PROXIES` is empty, so ops-dras ignores
@@ -307,7 +324,7 @@ secrets use the existing `CLUSTER_CREDENTIALS_KEY`.
 > (`project_id` or `project_name`), or `region` while any row in
 > `retention_deletions` has `deleted_at IS NULL`, regardless of
 > `RETENTION_DELETE_ENABLED`. See
-> [Editing cluster endpoints during retention](operations.md#editing-cluster-endpoints-during-retention)
+> [Editing cluster endpoints during pending deletions](operations.md#editing-cluster-endpoints-during-pending-deletions)
 > for the SQL check query and impact details.
 
 ## Health checks

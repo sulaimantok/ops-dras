@@ -4,7 +4,7 @@
 
 Open-source backup, disaster recovery, and workload migration orchestration.
 
-Today (`v0.3.0` released baseline), `ops-dras` backs up and restores OpenStack Cinder volumes with Python 3.12, Flask, Gunicorn, SQLAlchemy, Alembic, PostgreSQL 16, and a persistent queue worker. Phase 4A to 5B are targeted for `v0.4.0` (not yet released; only the Phase 5B manual delete backend API is implemented for review). Whole VM recovery and timed DR drills are targeted for `v0.5.0` (not yet released). Broader migration capabilities and other platforms are planned under [long-term direction](#long-term-direction) and are not yet available. Versions after `v0.5.0` are undecided.
+Today (`v0.3.0` released baseline, tag `32f5f7a`), `ops-dras` backs up and restores OpenStack Cinder volumes with Python 3.12, Flask, Gunicorn, SQLAlchemy, Alembic, PostgreSQL 16, and a persistent queue worker. All `v0.4.0` scope (collapsible desktop sidebar, Account Center, cross-cluster Backup Catalog and `/tasks` split, manual Delete Backup UI modal and fail-closed backend, `TRUSTED_PROXIES` rate-limit hardening, and HTTP `3xx` redirect rejection) is merged on `main` through `e55b943` and ready for the `v0.4.0` release. Whole VM recovery and timed DR drills are targeted for `v0.5.0` (not yet released). Post-`v0.5.0` tracks cover multi-platform expansion and migration capabilities under [Post-v0.5.0 public roadmap](#post-v050-public-roadmap).
 
 ## MVP Goal and Validation Target
 
@@ -13,9 +13,9 @@ Today (`v0.3.0` released baseline), `ops-dras` backs up and restores OpenStack C
 
 ## Current Baseline
 
-Version `v0.2.4` supports multi-cluster OpenStack configuration (password or Application Credential authentication), Full/Incremental/Automatic Cinder volume backups, same-cluster and cross-cluster volume restores (`export_record -> import_record -> restore` over a shared or compatible backup backend), encrypted cluster secrets, RBAC, CSRF protection, audit logging, retry backoff, and duplicate protection for active tasks.
+Released version `v0.3.0` (`32f5f7a`) supports multi-cluster OpenStack configuration (password or Application Credential authentication), Full/Incremental/Automatic Cinder volume backups, same-cluster and cross-cluster volume restores (`export_record -> import_record -> restore` over a shared or compatible backup backend), UTC cron backup schedules, incremental-aware retention, redacted failure notifications (webhook, Slack, email), overwrite guards, DR Topology, incident monitoring, permanent private CA mounting, Caddy and Nginx HTTPS templates, encrypted cluster secrets, RBAC, CSRF protection, audit logging, retry backoff, and duplicate protection for active tasks.
 
-Added from `v0.2.2` to `v0.2.4`:
+Historical notes from `v0.2.2` to `v0.2.4`:
 
 - Mocked `_run_restore` integration tests for same-cluster and cross-cluster restore paths (`tests/integration/test_restore_worker.py`, commit `74e8441`).
 - CI pytest coverage reporting via `pytest-cov` (`.github/workflows/ci.yml`, commit `74e8441`).
@@ -34,20 +34,21 @@ Solid arrows show functionality that exists today. Dashed arrows show planned Op
 
 | Stage | Target | Focus |
 | --- | :---: | --- |
-| Now | Pre-`v0.3.0` | Restore worker reliability and a real Cinder backup/restore demo |
-| Automated backups and basics | `v0.3.0` (released) | Backup schedules, retention policies, failure notifications, permanent private CA support, and an HTTPS deployment template |
-| Workspace, Account Center, and safe delete | `v0.4.0` (not yet released) | Phase 4A to 5B: collapsible desktop sidebar, Account Center, Backup Catalog split with async live status, and manual Delete Backup (Phase 5B backend API implemented for review; UI pending) |
-| OpenStack MVP | `v0.5.0` (not yet released) | Automatic rebuild of a whole boot-from-volume VM (root and data disks, ports, security groups) and approved, time-limited boot drills |
-| Hardening and polish | Not scheduled | Operator polish and hardening after validation with 3 OpenStack operators (version undecided) |
-| Long-term direction | Not scheduled | DR and migration between OpenStack sites, VMware to OpenStack, Proxmox VE, and an agent per VM |
+| Automated backups and basics | `v0.3.0` (released) | Backup schedules, retention policies, failure notifications, permanent private CA support, and HTTPS deployment templates |
+| Workspace, Account Center, Catalog, safe delete, and security hardening | `v0.4.0` (merged on `main`, pending release) | Collapsible desktop sidebar, Account Center, cross-cluster Backup Catalog and `/tasks` split with async live status, manual Delete Backup UI modal and fail-closed backend, `TRUSTED_PROXIES` rate-limit validation, and Keystone/Cinder HTTP `3xx` redirect rejection |
+| OpenStack MVP | `v0.5.0` (planned) | Full VM Recovery (boot-from-volume rebuilds) and approved, time-limited DR boot drills |
+| Proxmox VE & PBS + migration track | `v0.6.x` (planned) | Proxmox VE and Proxmox Backup Server support, alongside a parallel cross-cluster migration track |
+| Linux Agent + cross-platform migration | `v0.7.x` (planned) | Optional in-guest Linux agent and cross-platform migration workflows |
+| Harvester | `v0.8.x` (planned) | Harvester HCI backup and recovery support |
+| CloudStack | `v0.9.x` (planned) | Apache CloudStack backup and recovery support |
+| Production Readiness | `v1.0.0` (planned) | Operational hardening, stability, and production readiness milestones |
 | Deferred | Demand-driven | `3-2-1-1-0` scorecard and `app/providers/` refactor |
 
 ### Now
 
-- Restore worker hardening: the worker fences Cinder restore submission, recovers abandoned PostgreSQL claims, and keeps the backup queue moving during restore monitoring.
-- Record an end-to-end Cinder backup and restore demo in an isolated OpenStack
-  lab. Use a disposable source volume with known test data, verify the restored
-  volume contents, and record elapsed time and cleanup.
+- Cut `v0.4.0` from `main` (through `e55b943`), publish container images, and bump the quick-start image tag from `0.3.0` to `0.4.0` after publication.
+- Record an end-to-end Cinder backup, restore, and manual deletion check in an isolated OpenStack lab. Use a disposable source volume with known test data, verify the restored volume contents, and record elapsed time and cleanup.
+- Begin `v0.5.0` Full VM Recovery and timed DR drill planning and design.
 
 ### v0.3.0: Scheduled Backups, Retention, Alerts, Private CA, and HTTPS
 
@@ -65,20 +66,17 @@ Solid arrows show functionality that exists today. Dashed arrows show planned Op
 - Permanent private CA support (`docker-compose.ca.yml` read-only mount and `REQUESTS_CA_BUNDLE` validation in `OpenStackClient`) that survives container rebuilds without disabling TLS verification.
 - HTTPS reverse-proxy deployment templates (`docs/templates/Caddyfile.example` and `docs/templates/nginx.conf.example`) with `SESSION_COOKIE_SECURE=1`.
 
-### v0.4.0 (planned, not yet released): Phase 4A to 5B
+### v0.4.0 (merged on `main`, pending release)
 
-- Phase 4A: collapsible desktop sidebar and tooltip rail (merged on `main` via #32).
-- Phase 4B: Account Center profile, avatar, password change, and session invalidation (merged on `main` via #34).
-- Phase 5A: Backup Catalog split from Tasks with server-side filters and async live status (merged on `main` via #35).
-- Phase 5B: manual Delete Backup (`POST /backups/<cluster_id>/<backup_id>/delete`,
-  migration `20270102_5b_delete_intent` from `20270102_4b_user_account_center`).
-  The backend API is implemented for review with shared
-  `OpenStackClient.delete_backup()`, persisted `(cinder_endpoint, project_id)`
-  scope binding, strict `backups_links`/`backup_links` inventory verification,
-  live sibling proof, shared advisory locking across policy/cluster mutations,
-  single-transaction intent commit, `session_version` re-check, downgrade guard,
-  and absence-verified reconciliation (no time-based clear endpoint). The
-  Phase 5B Delete Backup UI modal remains pending.
+All `v0.4.0` features and security fixes are merged on `main` through `e55b943`:
+
+- Collapsible desktop sidebar and tooltip rail with per-user preference (PR #32, polished in PR #34).
+- Account Center with profile management, avatar upload, password change, and `session_version` invalidation (PR #34, migration `20270102_4b_user_account_center`).
+- Cross-cluster Backup Catalog (`/backups`) split from `/tasks` with server-side filters, created-date sorting, and async live status checks with failure cooldowns (PR #35, follow-ups in PR #38).
+- `TRUSTED_PROXIES` right-to-left `X-Forwarded-For` validation for login and account rate limits (PR #36).
+- Manual Delete Backup fail-closed backend (PR #37, migration `20270102_5b_delete_intent` from `20270102_4b_user_account_center`): shared `OpenStackClient.delete_backup()`, persisted `(cinder_endpoint, project_id)` scope binding, strict `backups_links`/`backup_links` inventory verification, live sibling proof, shared advisory locking across policy/cluster mutations, single-transaction intent commit, `session_version` re-check, downgrade guard, and absence-verified reconciliation (no time-based clear endpoint).
+- Manual Delete Backup admin-only UI modal in the `/backups` catalog detail panel with exact UUID confirmation and side-by-side comparison against `Remove from history`, plus PR #35 catalog follow-ups (PR #38).
+- HTTP `3xx` redirect rejection (`allow_redirects=False`) across Keystone authentication and all Cinder requests so credentials and tokens are never forwarded to redirect targets (PR #39).
 
 ### v0.5.0 (planned, not yet released): OpenStack VM Recovery and Timed DR Drills
 
@@ -103,14 +101,15 @@ Considered after 3 OpenStack operators validate the `v0.5.0` workflow in lab env
 - Encrypted configuration snapshot (`config.json`) to rebuild `ops-dras` at a DR site.
 - Scheduled recurring DR drills.
 
-### Long-Term Direction
+### Post-v0.5.0 Public Roadmap
 
-The goal is to protect, move, and recover workloads between sites, and to show proof that recovery works. These are directions, not commitments. They have no release number or date, and the order depends on lab results and user demand.
+After `v0.5.0` (Full VM Recovery and timed DR drills), development follows two parallel tracks: platform coverage and workload migration. These targets reflect current direction and may adjust based on lab validation and operator demand.
 
-- **OpenStack to OpenStack:** disaster recovery and planned migration between sites. Switching production over needs operator approval, a verified final copy, and proof that the source can no longer write.
-- **VMware to OpenStack:** migration with resource mapping and guest changes made only on a working copy, so the original copy stays intact.
-- **Proxmox VE:** backup and VM recovery between clusters, with mapping for nodes, storage, and networks.
-- **Agent per VM:** an optional agent inside the guest for file recovery and application-consistent backups.
+- **`v0.6.x`: Proxmox VE & PBS + parallel migration track:** backup and VM recovery across Proxmox VE clusters and Proxmox Backup Server (PBS) with node, storage, and network mapping, paired with a parallel cross-cluster migration track.
+- **`v0.7.x`: Linux Agent + cross-platform migration:** optional in-guest Linux agent for file-level recovery and application-consistent backups, plus cross-platform migration workflows built on the `v0.6.x` migration track.
+- **`v0.8.x`: Harvester:** Harvester HCI backup and recovery support.
+- **`v0.9.x`: CloudStack:** Apache CloudStack backup and recovery support.
+- **`v1.0.0`: Production Readiness:** operational hardening, long-running stability validation, and production readiness milestones.
 
 ### Deferred Until There Is User Demand
 

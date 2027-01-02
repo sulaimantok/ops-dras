@@ -4,19 +4,19 @@
 
 Open-source backup, disaster recovery, and workload migration orchestration.
 
-This page separates the available `v0.3.0` baseline, work in progress for
-`v0.4.0` (Phase 4A to 5B, not yet released), and the planned `v0.5.0` VM
-recovery target (not yet released). Broader migration capabilities are not yet
-available. See the [roadmap](ROADMAP.md) for release scope.
+This page separates the available `v0.3.0` baseline, the `v0.4.0` changes
+merged on `main` through `e55b943` (not yet released), and the planned `v0.5.0`
+VM recovery target (not yet released). Broader migration capabilities are not
+yet available. See the [roadmap](ROADMAP.md) for release scope.
 
-| | Available in `v0.3.0` | Planned for `v0.4.0` (Phase 4A to 5B) | Planned for `v0.5.0` |
+| | Available in `v0.3.0` | Merged on `main` for `v0.4.0` | Planned for `v0.5.0` |
 | --- | --- | --- | --- |
 | Navigation & account | Fixed sidebar, login/logout | Collapsible desktop sidebar and Account Center | Same |
-| Backup | Cinder volumes, manual and scheduled (UTC cron, retention) | Backup Catalog with async live status; manual Delete Backup (backend API implemented for review, UI pending) | Whole boot-from-volume VM recovery |
+| Backup | Cinder volumes, manual and scheduled (UTC cron, retention) | Cross-cluster Backup Catalog with async live status; manual Delete Backup UI modal and fail-closed backend | Whole boot-from-volume VM recovery |
 | Recovery | One volume at a time, to the same cluster or another one | Same volume restore flows separated from `/tasks` | A whole boot-from-volume VM with its root and data disks, ports, and security groups |
 | Proof of recovery | Cinder reports the restored volume and the backup as available | Same | A boot drill on an isolated network, with recorded durations |
 | Failure reporting | Tasks page plus redacted webhook, Slack, or email alerts | Same | Boot drill pass/fail and timing report |
-| TLS | Permanent private CA mount (`docker-compose.ca.yml`) and Caddy/Nginx HTTPS templates | Same | Same |
+| Security & TLS | Permanent private CA mount (`docker-compose.ca.yml`) and Caddy/Nginx HTTPS templates | Same, plus `TRUSTED_PROXIES` rate-limit hardening and HTTP `3xx` redirect rejection on Keystone and Cinder requests | Same |
 
 ## Components today
 
@@ -96,16 +96,22 @@ The dedicated policy diagram below shows the `v0.3.0` implementation.
   task ID, operation, resource name, and UTC timestamp. An interrupted send can
   be delivered again after its lease expires.
 
-### Manual delete backup backend (v0.4.0 target, API only)
+### Manual delete backup (v0.4.0, merged on main)
 
+- Keystone authentication and all Cinder requests enforce
+  `allow_redirects=False` and reject HTTP `3xx` redirects so credentials,
+  `X-Auth-Token` headers, and mutating bodies are never forwarded to redirect
+  targets. Standard Keystone and Cinder requests raise redirect errors
+  (`keystone_redirect` / `cinder_redirect`); `delete_backup()` and
+  `restore_backup()` treat `3xx` responses as ambiguous/unknown rather than
+  retrying or following them.
 - `OpenStackClient.delete_backup()` provides a single streaming, non-redirected,
   non-retried `DELETE /backups/<uuid>` call bounded to 5 seconds, shared by
   automated retention and manual deletion. `OpenStackClient.get_backup()` and
-  `OpenStackClient.list_backups_strict()` disable HTTP redirects
-  (`allow_redirects=False`) and reject `3xx` responses so redirected `404` or
-  empty list payloads cannot prove absence. `list_backups_strict()` requires an
-  explicit `backups` array, rejects explicit `null` or pagination links
-  (`rel: next`) and invalid metadata in both `backups_links` and
+  `OpenStackClient.list_backups_strict()` reject `3xx` responses so redirected
+  `404` or empty list payloads cannot prove absence. `list_backups_strict()`
+  requires an explicit `backups` array, rejects explicit `null` or pagination
+  links (`rel: next`) and invalid metadata in both `backups_links` and
   `backup_links`, rejects explicit `null`, non-integer, or truncated `count`,
   and validates every entry's `id` and `volume_id`.
 - `app/services/backup_safety.py` shares `CLUSTER_OPERATIONS_LOCK`,
@@ -149,8 +155,9 @@ The dedicated policy diagram below shows the `v0.3.0` implementation.
 - Scheduler scans exclude clusters with pending manual intents before
   `LIMIT 50`, and existing retention intents no longer block unrelated manual
   backup admission.
-- The backend endpoint is ready for review and testing. No manual Delete Backup
-  UI modal or catalog button ships in this change. `Remove from history`
+- The admin-only **Delete Backup** modal is available from the `/backups`
+  catalog detail panel and submits to `POST /backups/<cluster_id>/<backup_id>/delete`
+  after exact UUID confirmation. `Remove from history`
   (`POST /tasks/<task_id>/delete`, with legacy alias
   `POST /backups/<task_id>/delete`) remains a local database operation.
 
@@ -193,5 +200,5 @@ asks the operator to check instead of creating a second VM.
 Ephemeral disks, moving floating IPs, switching production traffic, and automatic
 failover are not included. Backups of attached volumes do not pause applications.
 
-See [Long-term direction](ROADMAP.md#long-term-direction) for ideas beyond
-`v0.5.0`. Versions after `v0.5.0` are not yet decided.
+See [Post-v0.5.0 public roadmap](ROADMAP.md#post-v050-public-roadmap) for
+planned tracks beyond `v0.5.0`.

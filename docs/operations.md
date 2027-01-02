@@ -171,11 +171,14 @@ recorded scope, and legacy retention intents with `NULL` scope.
      logs or change records).
    - Confirm the terminal backup state in OpenStack Cinder on that original
      scope, and confirm no `DELETE` request is in flight or queued at the
-     gateway or proxy.
+     gateway or proxy. If Cinder reports `error_deleting`, leave the marker in
+     place until OpenStack resolves the backup state.
    - Never resend `DELETE` automatically while a marker is pending.
-4. **Update exactly one row inside a transaction.** Replace the placeholders
-   with values from step 2 and verify `UPDATE 1` or `DELETE 1` before
-   committing; run `ROLLBACK;` if the row count is anything else.
+4. **Update exactly one row inside a transaction.** Replace `<task_id>`,
+   `<cluster_id>`, and `<backup_id>` with values from step 2 (quote
+   `backup_id` as a lowercase UUID string). Run the statement without
+   `COMMIT;` first and verify `UPDATE 1` or `DELETE 1`; run `ROLLBACK;` if
+   the row count is anything else.
 
    If the backup is proven permanently absent on the original scope:
 
@@ -183,10 +186,16 @@ recorded scope, and legacy retention intents with `NULL` scope.
    BEGIN;
    UPDATE retention_deletions
    SET deleted_at = NOW()
-   WHERE task_id = :task_id
-     AND cluster_id = :cluster_id
-     AND backup_id = :backup_id
+   WHERE task_id = <task_id>
+     AND cluster_id = <cluster_id>
+     AND backup_id = '<backup_id>'
      AND deleted_at IS NULL;
+   -- Verify the output is UPDATE 1 before committing; otherwise run ROLLBACK;
+   ```
+
+   Then commit:
+
+   ```sql
    COMMIT;
    ```
 
@@ -197,17 +206,28 @@ recorded scope, and legacy retention intents with `NULL` scope.
    ```sql
    BEGIN;
    DELETE FROM retention_deletions
-   WHERE task_id = :task_id
-     AND cluster_id = :cluster_id
-     AND backup_id = :backup_id
+   WHERE task_id = <task_id>
+     AND cluster_id = <cluster_id>
+     AND backup_id = '<backup_id>'
      AND deleted_at IS NULL;
+   -- Verify the output is DELETE 1 before committing; otherwise run ROLLBACK;
+   ```
+
+   Then commit:
+
+   ```sql
    COMMIT;
    ```
 
-5. **Record the intervention before restarting writers.** Log the ticket or
+   If the backup should be kept, set `RETENTION_DELETE_ENABLED=0` or disable
+   or detach its retention policy before restarting `policy-worker`.
+
+5. **Record the intervention before restarting writers.** Record the ticket or
    incident ID, operator name, supporting OpenStack evidence, timestamp, and
-   exact SQL executed with row count. Then restart writers and confirm normal
-   reconciliation.
+   exact SQL executed with row count in your operator audit records (and in
+   `audit_logs` where policy requires). If the backup should be kept, confirm
+   `RETENTION_DELETE_ENABLED=0` or the retention policy is disabled/detached,
+   then restart writers and confirm normal reconciliation.
 
 ### Upgrade and recovery for legacy `NULL`-scope retention markers
 
@@ -230,10 +250,12 @@ Pre-release development databases already stamped with an earlier draft of
 `20270102_5b_delete_intent` are unsupported. Supported upgrades start from
 released `v0.3.0` or `4B`.
 
-### Manual Delete Backup API (backend only)
+### Manual Delete Backup (UI modal and API)
 
-No UI control calls this endpoint yet. It is distinct from
-`Remove from history` (`POST /tasks/<task_id>/delete`, with legacy alias
+The admin-only **Delete Backup** button and confirmation modal are available
+from the `/backups` catalog detail panel (`app/templates/backup_catalog.html`
+and `app/templates/partials/backup_catalog_detail.html`). They are distinct
+from `Remove from history` (`POST /tasks/<task_id>/delete`, with legacy alias
 `POST /backups/<task_id>/delete`), which deletes only local task rows.
 
 - **Route:** `POST /backups/<int:cluster_id>/<backup_id>/delete`

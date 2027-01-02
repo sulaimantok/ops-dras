@@ -188,7 +188,11 @@ git diff --stat
 git diff
 ```
 
-Confirm that no secrets or runtime files are staged.
+Confirm that no secrets or runtime files are staged. If the change affects
+supported platforms, storage assumptions, backup or restore behavior, agent
+requirements, cross-cluster constraints, or verification evidence, update
+[Support Matrix](support-matrix.md) and review the
+[Support Matrix update checklist](releases.md#support-matrix-update-checklist).
 
 ## Conventional Commits
 
