@@ -5,6 +5,7 @@ from werkzeug.security import check_password_hash
 
 from app import db
 from app.security.auth import get_current_user
+from app.security.network import get_client_ip
 
 bp = Blueprint("auth", __name__)
 
@@ -23,7 +24,7 @@ def login():
         return redirect(url_for("volumes.list_volumes"))
 
     if request.method == "POST":
-        client_ip = request.headers.get("X-Forwarded-For", request.remote_addr or "").split(",")[0].strip()
+        client_ip = get_client_ip()
         if db.count_recent_login_failures(client_ip, current_app.config["LOGIN_RATE_LIMIT_WINDOW"]) >= current_app.config["LOGIN_RATE_LIMIT_ATTEMPTS"]:
             db.create_audit_log(request.form.get("username", ""), "login.blocked", "session", ip_address=client_ip)
             flash("Too many failed login attempts. Try again later.", "error")

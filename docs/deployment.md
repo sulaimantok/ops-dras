@@ -186,10 +186,16 @@ To deploy behind either template:
    `ops-dras.example.internal` and certificate paths with your own, and enable
    the commented `Strict-Transport-Security` header only after HTTPS works
    end-to-end.
-4. For a single-hop proxy, overwrite `X-Forwarded-For` with the peer address
-   (as shown in the templates) because login rate limiting reads the first
-   entry. If another load balancer sits in front of the proxy, configure
-   trusted proxy handling on the proxy before forwarding.
+4. Set `TRUSTED_PROXIES` in `.env` to the comma-separated IPs or CIDR ranges of
+   your reverse proxies (for example, `TRUSTED_PROXIES=172.16.0.0/12,127.0.0.1`).
+   By default `TRUSTED_PROXIES` is empty, so ops-dras ignores `X-Forwarded-For`
+   and rate-limits on the direct peer address only. When `TRUSTED_PROXIES` is
+   set and the peer address is inside that allowlist, ops-dras peels trusted
+   hops from `X-Forwarded-For` right-to-left and uses the first untrusted valid
+   IP (ignoring spoofed leftmost values). For a single-hop proxy, overwrite
+   `X-Forwarded-For` with the peer address (as shown in the templates); behind
+   multiple trusted proxies, append `X-Forwarded-For` and include every proxy
+   hop in `TRUSTED_PROXIES`.
 
 Note: `app/__init__.py` does not currently wrap the WSGI app in Werkzeug
 `ProxyFix`, so `request.scheme` inside Flask reflects `http` behind a plain

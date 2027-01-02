@@ -96,6 +96,10 @@ class Config:
     NOTIFICATION_SMTP_HOSTS = os.environ.get("NOTIFICATION_SMTP_HOSTS", "")
     LOGIN_RATE_LIMIT_ATTEMPTS = int(os.environ.get("LOGIN_RATE_LIMIT_ATTEMPTS", "5"))
     LOGIN_RATE_LIMIT_WINDOW = int(os.environ.get("LOGIN_RATE_LIMIT_WINDOW", "300"))
+    # Comma-separated reverse-proxy IPs or CIDR ranges trusted to supply
+    # X-Forwarded-For. Empty (default) ignores X-Forwarded-For and uses
+    # request.remote_addr only.
+    TRUSTED_PROXIES = os.environ.get("TRUSTED_PROXIES", "")
     REQUIRE_HTTPS_AUTH_URL = os.environ.get("REQUIRE_HTTPS_AUTH_URL", "0").lower() not in {"0", "false", "no"}
     # Optional PEM bundle path used by OpenStackClient when verifying TLS.
     REQUESTS_CA_BUNDLE = os.environ.get("REQUESTS_CA_BUNDLE", "").strip()

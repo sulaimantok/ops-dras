@@ -63,9 +63,11 @@ server {
 
         proxy_set_header Host ops-dras.example.internal;
         proxy_set_header X-Real-IP $remote_addr;
-        # Overwrite X-Forwarded-For on a single-hop proxy because login rate
-        # limiting reads the first entry. If behind an upstream load balancer,
-        # configure set_real_ip_from/real_ip_header before forwarding.
+        # For a single-hop proxy, overwrite X-Forwarded-For with $remote_addr and
+        # set TRUSTED_PROXIES in .env to this proxy's IP/CIDR (for example,
+        # 127.0.0.1,172.16.0.0/12). With multiple trusted hops in front of Nginx,
+        # use $proxy_add_x_forwarded_for and list every proxy IP/CIDR in
+        # TRUSTED_PROXIES so ops-dras peels trusted hops right-to-left.
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-Host ops-dras.example.internal;
