@@ -500,7 +500,7 @@ def _check_cluster_backups(cluster, rows, recovery_timeout, fresh):
             continue
 
         raw_status = (backup.get("status") or "unknown").strip().lower()
-        label = raw_status.replace("_", " ").capitalize()
+        label = "Deletion in progress" if raw_status == "deleting" else raw_status.replace("_", " ").capitalize()
         has_deps = backup.get("has_dependent_backups")
         entry = {
             "task_id": task_id,
@@ -515,7 +515,14 @@ def _check_cluster_backups(cluster, rows, recovery_timeout, fresh):
             "has_dependent_backups": has_deps if isinstance(has_deps, bool) else None,
             "checked_at_utc": checked_iso,
             "cached": False,
-            "note": "" if raw_status == "available" else f"Cinder reports status '{raw_status}'.",
+            "note": (
+                "" if raw_status == "available"
+                else (
+                    "Cinder reports deletion in progress. Checking again shortly."
+                    if raw_status == "deleting"
+                    else f"Cinder reports status '{raw_status}'."
+                )
+            ),
         }
         if not _has_failure_since(cluster_id, check_started_at):
             _cache_set((cluster_id, backup_id), entry, time.monotonic())

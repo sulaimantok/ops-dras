@@ -51,11 +51,9 @@ def test_openstack_errors_exclude_raw_responses_and_exception_chains(operation, 
     client._token = "fixture-token"
     reply = Mock(status_code=401 if operation == "authenticate" else 500, text=SECRET)
     reply.json.side_effect = ValueError(SECRET)
-    with patch("app.services.openstack.requests.post", return_value=reply) as auth, patch(
-        "app.services.openstack.requests.request", return_value=reply,
-    ) as request:
+    with patch("requests.Session.request", return_value=reply) as req:
         if delivery == "exception":
-            auth.side_effect = request.side_effect = requests.ConnectionError(SECRET)
+            req.side_effect = requests.ConnectionError(SECRET)
         with pytest.raises(OpenStackError) as raised:
             if operation == "json":
                 client._json(reply, f"https://admin:{SECRET}@cinder.example")
@@ -96,7 +94,7 @@ def test_auth_response_secret_does_not_reach_connection_ui_or_logs(app, caplog):
     with client.session_transaction() as session:
         session.update(user_id=1, role="admin", username="admin", csrf_token="test-token")
     reply = Mock(status_code=401, text=SECRET)
-    with patch("app.services.openstack.requests.post", return_value=reply):
+    with patch("requests.Session.request", return_value=reply):
         result = client.post(f"/clusters/{cluster_id}/test", data={"csrf_token": "test-token"})
     assert result.status_code == 302
     result = client.get("/clusters")

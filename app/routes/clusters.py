@@ -5,6 +5,7 @@ from werkzeug.exceptions import Conflict
 
 from app import db
 from app.security.auth import get_current_user, login_required, roles_required
+from app.security.network import get_client_ip
 from app.services.openstack import OpenStackClient, OpenStackError
 
 bp = Blueprint("clusters", __name__)
@@ -88,7 +89,7 @@ def create_cluster():
         flash(str(exc), "error")
         return redirect(url_for("clusters.list_clusters"))
     flash(f"Cluster '{fields['name']}' added", "success")
-    db.create_audit_log(get_current_user()["username"], "cluster.created", "cluster", cluster_id, fields["name"], request.remote_addr)
+    db.create_audit_log(get_current_user()["username"], "cluster.created", "cluster", cluster_id, fields["name"], get_client_ip())
     return redirect(url_for("clusters.list_clusters", _anchor=f"cluster-{cluster_id}"))
 
 
@@ -114,10 +115,10 @@ def update_cluster(cluster_id):
         return redirect(url_for("clusters.list_clusters", _anchor=f"cluster-{cluster_id}"))
     except Conflict as exc:
         flash(exc.description, "error")
-        db.create_audit_log(get_current_user()["username"], "cluster.update_blocked", "cluster", cluster_id, "deletion_pending", request.remote_addr)
+        db.create_audit_log(get_current_user()["username"], "cluster.update_blocked", "cluster", cluster_id, "deletion_pending", get_client_ip())
         return redirect(url_for("clusters.list_clusters", _anchor=f"cluster-{cluster_id}"))
     flash(f"Cluster '{fields.get('name', existing['name'])}' saved", "success")
-    db.create_audit_log(get_current_user()["username"], "cluster.updated", "cluster", cluster_id, fields.get("name"), request.remote_addr)
+    db.create_audit_log(get_current_user()["username"], "cluster.updated", "cluster", cluster_id, fields.get("name"), get_client_ip())
     return redirect(url_for("clusters.list_clusters", _anchor=f"cluster-{cluster_id}"))
 
 
@@ -133,12 +134,12 @@ def delete_cluster(cluster_id):
             db.delete_cluster(cluster_id)
         except Conflict as exc:
             flash(exc.description, "error")
-            db.create_audit_log(get_current_user()["username"], "cluster.delete_blocked", "cluster", cluster_id, "deletion_pending", request.remote_addr)
+            db.create_audit_log(get_current_user()["username"], "cluster.delete_blocked", "cluster", cluster_id, "deletion_pending", get_client_ip())
             return redirect(url_for("clusters.list_clusters"))
         test_results = session.get("cluster_test_results", {})
         test_results.pop(str(cluster_id), None)
         session["cluster_test_results"] = test_results
-        db.create_audit_log(get_current_user()["username"], "cluster.deleted", "cluster", cluster_id, existing["name"], request.remote_addr)
+        db.create_audit_log(get_current_user()["username"], "cluster.deleted", "cluster", cluster_id, existing["name"], get_client_ip())
         flash(f"Cluster '{existing['name']}' deleted", "success")
     return redirect(url_for("clusters.list_clusters"))
 
@@ -159,7 +160,7 @@ def test_connection(cluster_id):
         session["cluster_test_results"] = test_results
         session.modified = True
         flash(f"Connection to {cfg['name']} succeeded ({result['latency_ms']}ms)", "success")
-        db.create_audit_log(get_current_user()["username"], "cluster.tested", "cluster", cluster_id, f"Success ({result['latency_ms']}ms)", request.remote_addr)
+        db.create_audit_log(get_current_user()["username"], "cluster.tested", "cluster", cluster_id, f"Success ({result['latency_ms']}ms)", get_client_ip())
     except OpenStackError as exc:
         test_results[str(cluster_id)] = {
             "ok": False,
@@ -170,6 +171,6 @@ def test_connection(cluster_id):
         session["cluster_test_results"] = test_results
         session.modified = True
         flash(f"Connection to {cfg['name']} failed: {exc}", "error")
-        db.create_audit_log(get_current_user()["username"], "cluster.tested", "cluster", cluster_id, f"Failed: {exc}", request.remote_addr)
+        db.create_audit_log(get_current_user()["username"], "cluster.tested", "cluster", cluster_id, f"Failed: {exc}", get_client_ip())
 
     return redirect(url_for("clusters.list_clusters", _anchor=f"cluster-{cluster_id}"))

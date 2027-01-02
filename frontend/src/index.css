@@ -1,0 +1,12 @@
+/* Omit @tailwind base because app/static/css/style.css provides the shared reset and tokens. */
+@tailwind components;
+@tailwind utilities;
+
+.ui-icon {
+  flex-shrink: 0;
+}
+
+.vol-ui-control:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}

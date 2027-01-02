@@ -5,7 +5,8 @@ import secrets
 from flask import abort, jsonify, request, session
 
 from app import db
-from app.security.auth import MANUAL_DELETE_ENDPOINTS, get_current_user, safe_backup_resource_id
+from app.security.auth import MANUAL_DELETE_ENDPOINTS, get_current_user, is_json_api_request, safe_backup_resource_id
+from app.security.network import get_client_ip
 
 
 def token():
@@ -23,9 +24,11 @@ def _reject_csrf():
         user = get_current_user()
         db.create_audit_log(
             user["username"] if user else "anonymous", "backup.delete.blocked", "backup",
-            safe_backup_resource_id(request.view_args), "invalid_csrf", request.remote_addr,
+            safe_backup_resource_id(request.view_args), "invalid_csrf", get_client_ip(),
         )
         return jsonify({"status": "blocked", "reason": "invalid_csrf"}), 400
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "invalid_csrf"}), 400
     abort(400, "Invalid or missing CSRF token")
 
 
@@ -33,8 +36,8 @@ def protect():
     """Reject unsafe requests missing a matching form field or X-CSRF-Token header."""
     if request.method in {"GET", "HEAD", "OPTIONS", "TRACE"}:
         return
-    # Return JSON 401 before CSRF for expired sessions on manual delete JSON APIs.
-    if request.endpoint in MANUAL_DELETE_ENDPOINTS and not get_current_user():
+    # Return JSON 401 before CSRF for expired sessions on protected JSON APIs.
+    if is_json_api_request() and not get_current_user():
         return jsonify({"error": "session_expired"}), 401
     form_token = request.form.get("csrf_token")
     header_values = request.headers.getlist("X-CSRF-Token")

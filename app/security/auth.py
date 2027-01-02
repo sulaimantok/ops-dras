@@ -4,9 +4,22 @@ from uuid import UUID
 from flask import abort, g, jsonify, redirect, request, session, url_for
 
 from app import db
+from app.security.network import get_client_ip
 
 _UNLOADED = object()
 MANUAL_DELETE_ENDPOINTS = frozenset({"backups.delete_backup"})
+
+
+def is_json_api_request():
+    endpoint = request.endpoint or ""
+    return (
+        request.path.startswith("/api/")
+        or endpoint.startswith("api.")
+        or endpoint.startswith("api_v1.")
+        or endpoint in MANUAL_DELETE_ENDPOINTS
+        or endpoint in {"backups.list_backups_fragment", "backups.list_backups_fragment_legacy"}
+        or request.path in {"/tasks/fragment", "/backups/fragment"}
+    )
 
 
 def safe_backup_resource_id(view_args):
@@ -54,13 +67,7 @@ def get_current_user():
 
 
 def _unauthenticated_response():
-    endpoint = request.endpoint or ""
-    if (
-        request.path.startswith("/api/")
-        or endpoint in {"backups.list_backups_fragment", "backups.list_backups_fragment_legacy"}
-        or endpoint in MANUAL_DELETE_ENDPOINTS
-        or request.path in {"/tasks/fragment", "/backups/fragment"}
-    ):
+    if is_json_api_request():
         return jsonify({"error": "session_expired"}), 401
     return redirect(url_for("auth.login", next=request.path))
 
@@ -85,9 +92,11 @@ def roles_required(*roles):
                 if request.endpoint in MANUAL_DELETE_ENDPOINTS:
                     db.create_audit_log(
                         user["username"], "backup.delete.blocked", "backup",
-                        safe_backup_resource_id(request.view_args), "admin_required", request.remote_addr,
+                        safe_backup_resource_id(request.view_args), "admin_required", get_client_ip(),
                     )
                     return jsonify({"status": "blocked", "reason": "admin_required"}), 403
+                if request.path.startswith("/api/"):
+                    return jsonify({"error": "forbidden", "required_roles": list(roles)}), 403
                 abort(403)
             return view(*args, **kwargs)
         return wrapped

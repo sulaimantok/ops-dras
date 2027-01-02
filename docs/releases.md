@@ -135,5 +135,51 @@ Before upgrading to `v0.4.0`, review the mandatory upgrade notes in
   attribution). See [Prepare for upgrade](deployment.md#prepare-for-upgrade)
   for exact Compose commands.
 
+## v0.5.0 candidate release notes (unreleased, local diff)
+
+These notes cover the **unreleased** local `v0.5.0` candidate on branch
+`sulaimantok/feat/v050-ui-api` (not yet tagged or published):
+
+- **Process-wide bounded isolated HTTP pooling:** `OpenStackClient` leases
+  `requests.Session` instances from a process-wide pool enforcing an atomic
+  **active + creating + idle** cap (max `24` total, max `6` idle per
+  credential/CA key, idle TTL `300s`, fork-safe reset, non-blocking `release()`,
+  `HTTPAdapter(pool_connections=4, pool_maxsize=8, max_retries=0,
+  pool_block=True)`), isolated by SHA-256 digest of credentials,
+  project/region, `verify_ssl`, CA bundle path, and CA file stat signature.
+  Waiters respect the remaining deadline or raise sanitized `pool_exhausted`;
+  sessions are never shared concurrently across threads, disable `trust_env`,
+  reject cookies, enforce `allow_redirects=False`, never close active leases
+  during eviction/clear, release streaming responses on `_LeasedResponse.close()`,
+  and evict on TLS/CA/timeout/connection errors.
+- **Cross-cluster Volume Inventory & bounded executor:** `/volumes` and
+  `GET /api/v1/volumes` default to all configured clusters with full filters
+  (`q`, `cluster_id`, `state`, `coverage`, `bootable`, `sort`), partial-failure
+  isolation, per-cluster retry, sanitized non-`OpenStackError` handling, a
+  lazily initialized fork-safe shared executor
+  (`VOLUME_FETCH_EXECUTOR_MAX_WORKERS=12`, `VOLUME_FETCH_MAX_QUEUED=12`,
+  `VOLUME_FETCH_MAX_INFLIGHT=24` reserved before `executor.submit()` with
+  bounded per-request dispatch), and a single shared inventory deadline across
+  auth and Cinder.
+- **REST API v1 & OpenAPI 3.1:** adds `/api/v1/openapi.json`, `/api/v1/session`,
+  `/api/v1/clusters`, `/api/v1/volumes`,
+  `/api/v1/volumes/<cluster_id>/<volume_id>/detail`,
+  `POST /api/v1/volumes/backup`, `/api/v1/admin/users`, and
+  `/api/v1/admin/audit-logs` with auth-before-CSRF (`401` before `400`) and
+  server-side RBAC.
+- **Progressive Hybrid UI (`/app/volumes`):** React + TypeScript + Vite source
+  under `frontend/` using Tailwind CSS (`corePlugins.preflight: false`),
+  reusable shadcn/ui components (`Button`, `Badge`, `Card`, `Alert`, `Input`,
+  `Select`), and `lucide-react` icons pinned by `frontend/package-lock.json`,
+  compiled in a multi-stage Docker build (`npm ci`) to `/app/app/static/dist`
+  (no Node runtime container, no external CDN).
+- **UI consistency & safety polish:** neutral login subtitle without OpenStack
+  branding, unified **Add channel** `<dialog>` modal in Backup Policies (with
+  `<noscript>` fallback), consistent spacing across Clusters/Admin/Policies,
+  consistent `get_client_ip()` audit logging, and `Deletion in progress` (5s
+  fast poll on live Cinder `deleting`) separated from `Result unknown`.
+- **Deferred:** whole VM Recovery and timed DR boot drills are deferred to
+  `v0.6.0`. No new Alembic migrations are introduced in `v0.5.0`.
+
 See the [Contribution Guide](CONTRIBUTING.md)
 for the complete contributor and maintainer workflow.

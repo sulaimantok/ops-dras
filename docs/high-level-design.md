@@ -286,6 +286,52 @@ already shipped in `v0.3.0` and `v0.4.0`.
   (`POST /tasks/<task_id>/delete`, with legacy alias
   `POST /backups/<task_id>/delete`) remains a local database operation.
 
+### Hybrid UI/API foundation (v0.5.0 local candidate, not yet released)
+
+<img src="diagrams/hybrid-v050-foundation.svg" alt="Hybrid v0.5.0 candidate foundation: Flask serves both Jinja2 SSR views and static React TypeScript Vite Tailwind shadcn/ui assets from /app/app/static/dist alongside versioned REST /api/v1 OpenAPI 3.1 endpoints. Shared volume_inventory fans out across all configured clusters through a bounded shared executor under a single shared deadline, using a process-wide bounded lease-based requests.Session pool isolated by credential and CA SHA-256 digest with redirects disabled and cookies rejected.">
+
+- **Progressive UI (`strangler fig`):** Jinja2 routes remain active alongside
+  the compiled React + TypeScript + Vite view served at `/app/volumes` from
+  `/app/app/static/dist` (multi-stage Docker build using locked `npm ci`, zero
+  Node runtime container). Uses Tailwind CSS (`corePlugins.preflight: false` so
+  `/static/css/style.css` remains the sole reset without affecting Jinja2 pages)
+  and reusable shadcn/ui components (`Button`, `Badge`, `Card`, `Alert`,
+  `Input`, `Select`) plus `lucide-react` icons mapped to existing Cobalt &
+  Steel Slate tokens.
+- **Versioned REST API (`/api/v1` + OpenAPI 3.1):** cookie session auth
+  (`401 session_expired` returned before CSRF `400`), server-side RBAC (`viewer`
+  read-only, `operator` backup/restore/schedules, `admin` system and delete
+  operations; no per-user cluster ACL table), and consistent `get_client_ip()`
+  audit logging. Explicit `cluster_id` filters return `404 cluster_not_found`
+  without upstream calls even when zero clusters are registered.
+- **Shared cross-cluster inventory (`app/services/volume_inventory.py`):** both
+  `/volumes` and `/api/v1/volumes` call `_fetch_one_cluster(...)` through a
+  lazily initialized, fork-safe, bounded shared `ThreadPoolExecutor`
+  (`VOLUME_FETCH_EXECUTOR_MAX_WORKERS=12`, `VOLUME_FETCH_MAX_QUEUED=12`,
+  `VOLUME_FETCH_MAX_INFLIGHT=24` reserved before `executor.submit()`, bounded
+  per-request dispatch, `atexit` shutdown) with one shared
+  `inventory_deadline` covering auth and Cinder, isolating `OpenStackError` and
+  unexpected exceptions per cluster with sanitized errors, keeping slots held
+  until running tasks exit, cancelling only unstarted futures on timeout, and
+  exposing **Retry cluster** / **Retry all** actions.
+- **Process-wide bounded isolated connection pooling (`app/services/openstack.py`):**
+  exclusive checkout/checkin (lease) pool enforcing an atomic process-wide
+  **total (active + creating + idle)** cap (`MAX_POOL_SESSIONS_TOTAL=24`,
+  `MAX_IDLE_SESSIONS_PER_KEY=6`, `SESSION_IDLE_TTL_SECONDS=300`,
+  `pool_connections=4`, `pool_maxsize=8`, `pool_block=True`, `max_retries=0`),
+  keyed by SHA-256 digest of credential, scope, `verify_ssl`, CA bundle path,
+  and CA `os.stat` signature; waits within remaining deadline or raises
+  sanitized `pool_exhausted`, `trust_env=False`, cookie rejection policy,
+  `allow_redirects=False`, fork-safe reset, non-blocking `release()`,
+  non-disruptive clear/eviction (never closes active in-use leases),
+  `_LeasedResponse` streaming release-and-evict on `close()`, and eviction on
+  TLS/CA/timeout/connection failures.
+- **Status clarity & legacy consistency:** neutral login subtitle (no OpenStack
+  branding), unified **Add channel** `<dialog>` modal in Backup Policies, and
+  live Cinder `deleting` (`Deletion in progress`, 5s fast poll) separated from
+  ambiguous network/timeout outcomes (`Result unknown`). Non-root container user
+  remains a pending hardening item.
+
 ### Rebuild the VM (v0.6.0, active target, not yet released)
 
 1. **Pick** a recovery point that covers the root disk and every data disk. Each

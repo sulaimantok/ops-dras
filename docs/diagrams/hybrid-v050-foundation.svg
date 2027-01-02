@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 340" width="920" height="340" role="img" aria-labelledby="title desc">
+  <title id="title">ops-dras Hybrid v0.5.0 Candidate Foundation</title>
+  <desc id="desc">Browser loads Jinja2 SSR pages or static React TypeScript Vite Tailwind shadcn/ui assets from Flask. Flask serves /api/v1 OpenAPI 3.1 endpoints, shares volume_inventory through a bounded executor with a single shared deadline, and calls OpenStack Keystone and Cinder through a process-wide bounded lease-based credential- and CA-isolated requests.Session pool with redirects disabled.</desc>
+  <style>
+    .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
+    .box { fill: #ffffff; stroke: #334155; stroke-width: 1.6; rx: 8; }
+    .accent { fill: #eff6ff; stroke: #1d4ed8; stroke-width: 1.8; rx: 8; }
+    .pool { fill: #ecfdf5; stroke: #047857; stroke-width: 1.6; rx: 8; }
+    .ext { fill: #fffbeb; stroke: #b45309; stroke-width: 1.6; rx: 8; }
+    .t { font: 600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #0f172a; }
+    .s { font: 400 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #475569; }
+    .cap { font: 600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #1e40af; }
+    .arr { stroke: #334155; stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #0f172a; stroke: #334155; }
+      .box { fill: #1e293b; stroke: #94a3b8; }
+      .accent { fill: #172554; stroke: #60a5fa; }
+      .pool { fill: #064e3b; stroke: #34d399; }
+      .ext { fill: #451a03; stroke: #fbbf24; }
+      .t { fill: #f8fafc; }
+      .s { fill: #cbd5e1; }
+      .cap { fill: #93c5fd; }
+      .arr { stroke: #cbd5e1; }
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <rect class="bg" x="10" y="10" width="900" height="320" rx="12"/>
+  <text class="t" x="32" y="42">ops-dras v0.5.0 Candidate (Unreleased Local Diff) - Hybrid UI / API Foundation</text>
+  <text class="s" x="32" y="60">No Node runtime container in Compose. Both Jinja2 SSR and static React/TS/Vite share session cookie, CSRF, and PostgreSQL.</text>
+
+  <rect class="box" x="32" y="96" width="160" height="108"/>
+  <text class="t" x="50" y="126">Operator Browser</text>
+  <text class="s" x="50" y="148">Jinja2 SSR (/volumes,</text>
+  <text class="s" x="50" y="164">/backup-policies, /admin)</text>
+  <text class="s" x="50" y="182">React/TW/shadcn (/app/volumes)</text>
+
+  <rect class="accent" x="242" y="84" width="210" height="132"/>
+  <text class="t" x="260" y="112">Flask Control Plane</text>
+  <text class="cap" x="260" y="132">/api/v1 + OpenAPI 3.1</text>
+  <text class="s" x="260" y="152">Auth-before-CSRF (401 -> 400)</text>
+  <text class="s" x="260" y="168">RBAC + get_client_ip() audit</text>
+  <text class="s" x="260" y="186">Static dist: /app/app/static/dist</text>
+  <text class="s" x="260" y="202">Add channel modal &amp; neutral login</text>
+
+  <rect class="box" x="242" y="244" width="210" height="62"/>
+  <text class="t" x="260" y="272">PostgreSQL 16</text>
+  <text class="s" x="260" y="290">users, clusters, tasks, policies, audit</text>
+
+  <rect class="pool" x="502" y="84" width="210" height="132"/>
+  <text class="t" x="520" y="112">volume_inventory.py</text>
+  <text class="s" x="520" y="132">Executor (12 run + 12 queue)</text>
+  <text class="s" x="520" y="148">Shared deadline &amp; cancel</text>
+  <text class="s" x="520" y="164">Partial failure + retry per cluster</text>
+  <text class="s" x="520" y="184">Lease pool (24 total, TTL 300s)</text>
+  <text class="s" x="520" y="200">SHA-256 cred+CA key, no redirects</text>
+
+  <rect class="ext" x="756" y="84" width="132" height="132"/>
+  <text class="t" x="772" y="116">OpenStack</text>
+  <text class="s" x="772" y="138">Keystone v3</text>
+  <text class="s" x="772" y="156">Cinder v3</text>
+  <text class="s" x="772" y="178">TLS CA verified</text>
+  <text class="s" x="772" y="196">Cookies rejected</text>
+
+  <rect class="box" x="502" y="244" width="386" height="62"/>
+  <text class="t" x="520" y="272">Delete Backup Live Status Separation</text>
+  <text class="s" x="520" y="290">Cinder deleting -> Deletion in progress (5s poll) | Timeout/5xx -> Result unknown (30s hold)</text>
+
+  <line class="arr" x1="192" y1="150" x2="240" y2="150"/>
+  <line class="arr" x1="347" y1="216" x2="347" y2="242"/>
+  <line class="arr" x1="452" y1="150" x2="500" y2="150"/>
+  <line class="arr" x1="712" y1="150" x2="754" y2="150"/>
+</svg>

@@ -5,6 +5,7 @@ from flask import Blueprint, jsonify, current_app, request
 from app import db
 from app.formatting import format_utc
 from app.security.auth import get_current_user, login_required, roles_required
+from app.security.network import get_client_ip
 from app.services.openstack import OpenStackClient, OpenStackError, friendly_cluster_error, parse_size_gib
 from app.version import __version__
 
@@ -54,7 +55,7 @@ def user_role(username):
         return jsonify({"error": str(exc)}), 400
     if not changed:
         return jsonify({"error": "user not found"}), 404
-    db.create_audit_log(current_user["username"], "user.role_updated", "user", username, role, request.remote_addr)
+    db.create_audit_log(current_user["username"], "user.role_updated", "user", username, role, get_client_ip())
     return jsonify({"username": username, "role": role})
 
 

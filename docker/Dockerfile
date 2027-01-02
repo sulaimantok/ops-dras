@@ -1,3 +1,11 @@
+FROM node:20-alpine AS frontend-builder
+
+WORKDIR /frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
+
 FROM python:3.12-slim
 
 LABEL org.opencontainers.image.source="https://github.com/sulaimantok/ops-dras" \
@@ -14,9 +22,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY LICENSE NOTICE THIRD_PARTY_NOTICES ./
 COPY third_party_licenses ./third_party_licenses
 COPY . .
+COPY --from=frontend-builder /app/static/dist /app/app/static/dist
 
-RUN mkdir -p /app/data
-RUN chmod +x /app/docker/entrypoint.sh
+RUN mkdir -p /app/data \
+    && rm -rf /app/frontend \
+    && chmod +x /app/docker/entrypoint.sh
 
 EXPOSE 8080
 

@@ -11,6 +11,7 @@ from app import db
 from app.db.schema import audit_logs, backup_schedules, clusters, notification_channels, notification_deliveries
 from app.db.schema import retention_policies
 from app.security.auth import get_current_user, login_required, roles_required
+from app.security.network import get_client_ip
 from app.services.backup_safety import lock_cluster_operations, pending_manual_deletion_for_volume
 from app.services.backup_scheduler import cron_expression, next_run, utcnow
 from app.services.failure_notifications import validate_channel
@@ -51,7 +52,7 @@ def _audit(conn, action, table, identifier):
         action=action,
         resource_type=table.name,
         resource_id=str(identifier),
-        ip_address=request.remote_addr,
+        ip_address=get_client_ip(),
     ))
 
 

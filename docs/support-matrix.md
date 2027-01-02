@@ -57,6 +57,23 @@ The following are not available in `v0.4.0`:
 
 See [Roadmap](ROADMAP.md) for planned work and deferred directions.
 
+## Unreleased local v0.5.0 candidate (not in v0.4.0 support table)
+
+The current working branch (`sulaimantok/feat/v050-ui-api`) adds an
+**unreleased** local `v0.5.0` candidate covering bounded credential- and
+CA-isolated HTTP session pooling, default all-cluster Volume Inventory with
+shared deadline and partial-failure retry, REST `/api/v1` with OpenAPI 3.1, a
+progressive static React/TypeScript/Vite view at `/app/volumes` (no Node
+runtime container), neutral login copy, a unified **Add channel** modal in
+Backup Policies, consistent `get_client_ip()` audit logging, and `Deletion in
+progress` vs `Result unknown` separation. These items remain excluded from
+the `v0.4.0` support table above until reviewed, merged, and released.
+
+Cluster authorization note: `ops-dras` does not implement per-user or
+per-tenant cluster ACL tables; all authenticated users can read registered
+clusters and inventory, while RBAC restricts write actions (`viewer`,
+`operator`, `admin`).
+
 ## Source evidence per claim
 
 | Claim | Repository source |

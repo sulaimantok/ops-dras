@@ -50,7 +50,7 @@ def test_is_leaf_fails_closed(payload, expected):
     assert backup_safety.is_leaf(payload, "vol-1") is expected
 
 
-@patch("app.services.openstack.requests.request")
+@patch("requests.Session.request")
 def test_delete_backup_streams_without_redirects_or_401_retry(request):
     response = Mock(status_code=202)
     response.__enter__ = Mock(return_value=response)
@@ -82,7 +82,7 @@ def test_delete_backup_streams_without_redirects_or_401_retry(request):
     request.assert_called_once()
 
 
-@patch("app.services.openstack.requests.request")
+@patch("requests.Session.request")
 def test_delete_backup_respects_stricter_caller_deadline_and_restores_it(request):
     response = Mock(status_code=204)
     response.__enter__ = Mock(return_value=response)
@@ -108,7 +108,7 @@ def test_delete_backup_respects_stricter_caller_deadline_and_restores_it(request
     (401, "cinder_http"),
     (500, "cinder_http"),
 ])
-@patch("app.services.openstack.requests.request")
+@patch("requests.Session.request")
 def test_delete_backup_does_not_retry_or_follow_redirects(request, status_code, expected_code):
     response = Mock(status_code=status_code, text="")
     response.__enter__ = Mock(return_value=response)
@@ -126,7 +126,7 @@ def test_delete_backup_does_not_retry_or_follow_redirects(request, status_code, 
     assert client._deadline is None
 
 
-@patch("app.services.openstack.requests.request")
+@patch("requests.Session.request")
 def test_delete_backup_rejects_invalid_uuid_before_network(request):
     client = _authenticated_client()
     with pytest.raises(ValueError):
@@ -156,7 +156,7 @@ def test_delete_backup_rejects_invalid_uuid_before_network(request):
     ({"backups": [{"id": None, "volume_id": "vol-1"}]}, "invalid_inventory"),
     ({"backups": [{"id": "   ", "volume_id": "vol-1"}]}, "invalid_inventory"),
 ])
-@patch("app.services.openstack.requests.request")
+@patch("requests.Session.request")
 def test_list_backups_strict_rejects_incomplete_or_malformed_payloads(request, payload, expected_code):
     response = Mock(status_code=200, url="https://cinder.example/v3/project-id/backups/detail")
     response.json.return_value = payload
@@ -168,7 +168,7 @@ def test_list_backups_strict_rejects_incomplete_or_malformed_payloads(request, p
     assert error.value.code == expected_code
 
 
-@patch("app.services.openstack.requests.request")
+@patch("requests.Session.request")
 def test_list_backups_strict_accepts_complete_array_and_previous_link(request):
     backup_id = str(uuid4())
     response = Mock(status_code=200, url="https://cinder.example/v3/project-id/backups/detail")
@@ -185,7 +185,7 @@ def test_list_backups_strict_accepts_complete_array_and_previous_link(request):
     assert client.get_scope() == ("https://cinder.example/v3/project-id", "project-id")
 
 
-@patch("app.services.openstack.requests.request")
+@patch("requests.Session.request")
 def test_list_backups_strict_accepts_absent_pagination_metadata(request):
     response = Mock(status_code=200, url="https://cinder.example/v3/project-id/backups/detail")
     response.json.return_value = {"backups": []}
@@ -197,7 +197,7 @@ def test_list_backups_strict_accepts_absent_pagination_metadata(request):
 
 
 @pytest.mark.parametrize("status_code", [302, 307])
-@patch("app.services.openstack.requests.request")
+@patch("requests.Session.request")
 def test_evidential_gets_disable_redirects_and_never_prove_absence(request, status_code):
     backup_id = str(uuid4())
     volume_id = str(uuid4())

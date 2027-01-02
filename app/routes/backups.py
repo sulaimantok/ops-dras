@@ -8,6 +8,7 @@ from app import db
 from app.db.schema import tasks as tasks_table
 from app.formatting import format_duration
 from app.security.auth import get_current_user, login_required, roles_required
+from app.security.network import get_client_ip
 from app.services.backup_deletion import delete_backup as manual_delete_backup
 from app.services.backup_safety import normalize_backup_id
 from app.services.openstack import OpenStackClient, OpenStackError, parse_size_gib
@@ -525,7 +526,7 @@ def restore_backup(task_id):
         idempotency_key=f"restore:{canonical_backup_id}:{dest_cluster_id}:{dest_volume_id or 'new'}",
         max_attempts=current_app.config["TASK_MAX_ATTEMPTS"],
         confirmed_retry_task_id=confirmed_retry_task_id,
-        restore_audit={"ip_address": request.remote_addr},
+        restore_audit={"ip_address": get_client_ip()},
     )
     if created:
         flash(f"Restore to {dest_cluster['name']} queued (task #{restore_task_id})", "success")
@@ -564,7 +565,7 @@ def _parse_confirm_backup_id(cluster_id):
             db.create_audit_log(
                 user["username"] if user else "anonymous",
                 "backup.delete.blocked", "backup", f"{cluster_id}/invalid",
-                "invalid_json", request.remote_addr,
+                "invalid_json", get_client_ip(),
             )
             return None, (jsonify({"status": "blocked", "reason": "invalid_json"}), 400)
         return payload.get("confirm_backup_id"), None
@@ -584,7 +585,7 @@ def delete_backup(cluster_id, backup_id):
         confirm_backup_id,
         actor_id=current_user["id"],
         expected_session_version=int(current_user.get("session_version") or 1),
-        ip_address=request.remote_addr,
+        ip_address=get_client_ip(),
     )
     if result.http_status == 401:
         return jsonify({"error": "session_expired"}), 401
@@ -628,7 +629,7 @@ def delete_task(task_id):
             flash("Task not found", "error")
         return redirect(target)
 
-    db.create_audit_log(get_current_user()["username"], "task.deleted", "task", task_id, ip_address=request.remote_addr)
+    db.create_audit_log(get_current_user()["username"], "task.deleted", "task", task_id, ip_address=get_client_ip())
     flash(f"Task #{task_id} removed from history", "success")
     return redirect(target)
 
@@ -654,7 +655,7 @@ def cancel_task(task_id):
         else:
             flash("Only queued tasks can be cancelled", "error")
     else:
-        db.create_audit_log(get_current_user()["username"], "task.cancelled", "task", task_id, ip_address=request.remote_addr)
+        db.create_audit_log(get_current_user()["username"], "task.cancelled", "task", task_id, ip_address=get_client_ip())
         flash(f"Task #{task_id} cancelled", "success")
     return redirect(target)
 

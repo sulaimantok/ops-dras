@@ -28,7 +28,7 @@ def config():
     }
 
 
-@patch("app.services.openstack.requests.post")
+@patch("requests.Session.request")
 def test_keystone_network_error_is_retryable(post):
     post.side_effect = requests.Timeout("timed out")
     with pytest.raises(OpenStackError) as error:
@@ -37,7 +37,7 @@ def test_keystone_network_error_is_retryable(post):
     assert error.value.retryable is True
 
 
-@patch("app.services.openstack.requests.request")
+@patch("requests.Session.request")
 def test_cinder_503_is_structured_and_retryable(request):
     response = Mock(status_code=503, text="unavailable")
     request.return_value = response
@@ -51,7 +51,7 @@ def test_cinder_503_is_structured_and_retryable(request):
     assert error.value.retryable is True
 
 
-@patch("app.services.openstack.requests.request")
+@patch("requests.Session.request")
 def test_create_incremental_backup_sends_incremental_flag(request):
     response = Mock(status_code=202, text="")
     response.json.return_value = {"backup": {"id": "backup-1"}}
@@ -68,7 +68,7 @@ def test_create_incremental_backup_sends_incremental_flag(request):
 
 
 @pytest.mark.parametrize(("status", "error_code"), [(307, "restore_submission_unknown"), (401, "cinder_http")])
-@patch("app.services.openstack.requests.request")
+@patch("requests.Session.request")
 def test_restore_client_does_not_replay_post(request, status, error_code):
     request.return_value = Mock(status_code=status, text="")
     client = OpenStackClient(config())
@@ -83,9 +83,8 @@ def test_restore_client_does_not_replay_post(request, status, error_code):
     assert request.call_args.kwargs["allow_redirects"] is False
 
 
-@patch("app.services.openstack.requests.request")
-@patch("app.services.openstack.requests.post")
-def test_inspect_connection_returns_detailed_metadata(post, request):
+@patch("requests.Session.request")
+def test_inspect_connection_returns_detailed_metadata(session_request):
     auth_resp = Mock(status_code=201)
     auth_resp.headers = {"X-Subject-Token": "test-token"}
     auth_resp.json.return_value = {
@@ -102,12 +101,11 @@ def test_inspect_connection_returns_detailed_metadata(post, request):
         }
     }
     auth_resp.url = "https://keystone.example/v3/auth/tokens"
-    post.return_value = auth_resp
 
     cinder_resp = Mock(status_code=200)
     cinder_resp.json.return_value = {"volumes": []}
     cinder_resp.url = "https://cinder.example/v3/proj-123/volumes?limit=1"
-    request.return_value = cinder_resp
+    session_request.side_effect = [auth_resp, cinder_resp]
 
     client = OpenStackClient(config())
     details = client.inspect_connection()
@@ -632,38 +630,38 @@ def test_wait_for_restore_status_backup_deleting_or_deleted_when_volume_availabl
 
 
 @patch("app.services.openstack.time.monotonic")
-@patch("app.services.openstack.requests.request")
-@patch("app.services.openstack.requests.post")
-def test_client_deadline_splits_connect_and_read_timeouts(post, request, monotonic):
+@patch("requests.Session.request")
+def test_client_deadline_splits_connect_and_read_timeouts(session_request, monotonic):
     now = [100.0]
     monotonic.side_effect = lambda: now[0]
 
-    def fake_post(*args, **kwargs):
-        now[0] += 1.5
-        return _auth_ok_resp("tok-1")
+    def fake_send(method, url, **kwargs):
+        if method == "POST":
+            now[0] += 1.5
+            return _auth_ok_resp("tok-1")
+        return _http_resp(
+            200,
+            "https://cinder.example/v3/project-id/backups/bkp-1",
+            payload={"backup": {"id": "bkp-1", "status": "available"}},
+        )
 
-    post.side_effect = fake_post
-    request.return_value = _http_resp(
-        200,
-        "https://cinder.example/v3/project-id/backups/bkp-1",
-        payload={"backup": {"id": "bkp-1", "status": "available"}},
-    )
+    session_request.side_effect = fake_send
 
     client = OpenStackClient(config(), timeout=5, deadline=105.0, retry_on_401=False)
     backup = client.get_backup("bkp-1")
 
     assert backup["status"] == "available"
-    auth_timeout = post.call_args.kwargs["timeout"]
+    auth_timeout = session_request.call_args_list[0].kwargs["timeout"]
     assert isinstance(auth_timeout, tuple) and len(auth_timeout) == 2
     assert sum(auth_timeout) <= 5.001
 
-    cinder_timeout = request.call_args.kwargs["timeout"]
+    cinder_timeout = session_request.call_args_list[1].kwargs["timeout"]
     assert isinstance(cinder_timeout, tuple) and len(cinder_timeout) == 2
     assert sum(cinder_timeout) <= 3.501
 
 
 @patch("app.services.openstack.time.monotonic")
-@patch("app.services.openstack.requests.post")
+@patch("requests.Session.request")
 def test_client_deadline_expired_raises_without_http_call(post, monotonic):
     monotonic.return_value = 200.0
     client = OpenStackClient(config(), timeout=5, deadline=199.0, retry_on_401=False)
@@ -675,54 +673,54 @@ def test_client_deadline_expired_raises_without_http_call(post, monotonic):
     post.assert_not_called()
 
 
-@patch("app.services.openstack.requests.request")
-@patch("app.services.openstack.requests.post")
-def test_client_retry_on_401_false_does_not_reauthenticate(post, request):
-    post.return_value = _auth_ok_resp("tok-1")
-    request.return_value = _http_resp(401, "https://cinder.example/v3/project-id/backups/bkp-1", text="expired")
+@patch("requests.Session.request")
+def test_client_retry_on_401_false_does_not_reauthenticate(session_request):
+    session_request.side_effect = [
+        _auth_ok_resp("tok-1"),
+        _http_resp(401, "https://cinder.example/v3/project-id/backups/bkp-1", text="expired"),
+    ]
 
     client = OpenStackClient(config(), timeout=5, retry_on_401=False)
     with pytest.raises(OpenStackError) as error:
         client.get_backup("bkp-1")
 
     assert error.value.http_status == 401
-    assert post.call_count == 1
-    assert request.call_count == 1
+    assert session_request.call_count == 2
 
 
 @patch("app.services.openstack.time.monotonic")
-@patch("app.services.openstack.requests.request")
-@patch("app.services.openstack.requests.post")
-def test_client_auth_timeout_caps_keystone_separately_from_volume_deadline(post, request, monotonic):
+@patch("requests.Session.request")
+def test_client_auth_timeout_caps_keystone_separately_from_volume_deadline(session_request, monotonic):
     now = [100.0]
     monotonic.side_effect = lambda: now[0]
 
-    def fake_post(*args, **kwargs):
-        now[0] += 0.5
-        return _auth_ok_resp("tok-1")
+    def fake_send(method, url, **kwargs):
+        if method == "POST":
+            now[0] += 0.5
+            return _auth_ok_resp("tok-1")
+        return _http_resp(
+            200,
+            "https://cinder.example/v3/project-id/volumes/detail",
+            payload={"volumes": []},
+        )
 
-    post.side_effect = fake_post
-    request.return_value = _http_resp(
-        200,
-        "https://cinder.example/v3/project-id/volumes/detail",
-        payload={"volumes": []},
-    )
+    session_request.side_effect = fake_send
 
     client = OpenStackClient(config(), timeout=12, deadline=112.0, auth_timeout=5, retry_on_401=False)
     assert client.list_volumes() == []
 
-    auth_timeout = post.call_args.kwargs["timeout"]
+    auth_timeout = session_request.call_args_list[0].kwargs["timeout"]
     assert isinstance(auth_timeout, tuple) and len(auth_timeout) == 2
     assert auth_timeout[0] <= 2.0
     assert sum(auth_timeout) <= 5.001
 
-    cinder_timeout = request.call_args.kwargs["timeout"]
+    cinder_timeout = session_request.call_args_list[1].kwargs["timeout"]
     assert isinstance(cinder_timeout, tuple) and len(cinder_timeout) == 2
     assert sum(cinder_timeout) > 11.0
     assert sum(cinder_timeout) <= 11.501
 
 
-@patch("app.services.openstack.requests.post")
+@patch("requests.Session.request")
 def test_client_auth_timeout_without_deadline_applies_to_authenticate(post):
     post.return_value = _auth_ok_resp("tok-1")
 
@@ -941,32 +939,32 @@ def test_resolve_ca_bundle_rejects_unreadable_file(tmp_path):
         ca_file.chmod(0o644)
 
 
-@patch("app.services.openstack.requests.request")
-@patch("app.services.openstack.requests.post")
-def test_openstack_client_never_passes_verify_false_when_ssl_enabled(post, request, tmp_path, monkeypatch):
+@patch("requests.Session.request")
+def test_openstack_client_never_passes_verify_false_when_ssl_enabled(session_request, tmp_path, monkeypatch):
     ca_file = tmp_path / "ca.pem"
     ca_file.write_text("dummy", encoding="utf-8")
 
-    post.return_value = _auth_ok_resp("tok-1")
-    request.return_value = _http_resp(
-        200, "https://cinder.example/v3/project-id/volumes/detail", payload={"volumes": []}
-    )
+    session_request.side_effect = [
+        _auth_ok_resp("tok-1"),
+        _http_resp(200, "https://cinder.example/v3/project-id/volumes/detail", payload={"volumes": []}),
+        _auth_ok_resp("tok-1"),
+        _http_resp(200, "https://cinder.example/v3/project-id/volumes/detail", payload={"volumes": []}),
+    ]
 
     monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
     OpenStackClient(config(), timeout=5, retry_on_401=False).list_volumes()
-    assert post.call_args.kwargs["verify"] is True
-    assert request.call_args.kwargs["verify"] is True
+    assert session_request.call_args_list[0].kwargs["verify"] is True
+    assert session_request.call_args_list[1].kwargs["verify"] is True
 
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(ca_file))
     OpenStackClient(config(), timeout=5, retry_on_401=False).list_volumes()
-    assert post.call_args.kwargs["verify"] == str(ca_file)
-    assert request.call_args.kwargs["verify"] == str(ca_file)
+    assert session_request.call_args_list[2].kwargs["verify"] == str(ca_file)
+    assert session_request.call_args_list[3].kwargs["verify"] == str(ca_file)
 
 
-@patch("app.services.openstack.requests.request")
-@patch("app.services.openstack.requests.post")
-def test_ssl_error_on_keystone_and_cinder_is_non_retryable(post, request):
-    post.side_effect = requests.exceptions.SSLError("certificate verify failed")
+@patch("requests.Session.request")
+def test_ssl_error_on_keystone_and_cinder_is_non_retryable(session_request):
+    session_request.side_effect = requests.exceptions.SSLError("certificate verify failed")
     with pytest.raises(OpenStackError) as auth_err:
         OpenStackClient(config(), timeout=5, retry_on_401=False).authenticate()
     assert auth_err.value.code == "tls_verification_failed"
@@ -975,21 +973,20 @@ def test_ssl_error_on_keystone_and_cinder_is_non_retryable(post, request):
     client = OpenStackClient(config(), timeout=5, retry_on_401=False)
     client._token = "tok-1"
     client._cinder_endpoint = "https://cinder.example/v3/project-id"
-    request.side_effect = requests.exceptions.SSLError("certificate verify failed")
+    session_request.side_effect = requests.exceptions.SSLError("certificate verify failed")
     with pytest.raises(OpenStackError) as cinder_err:
         client.list_volumes()
     assert cinder_err.value.code == "tls_verification_failed"
     assert cinder_err.value.retryable is False
 
 
-@patch("app.services.openstack.requests.request")
-@patch("app.services.openstack.requests.post")
-def test_ca_bundle_oserror_during_request_is_non_retryable(post, request, tmp_path, monkeypatch):
+@patch("requests.Session.request")
+def test_ca_bundle_oserror_during_request_is_non_retryable(session_request, tmp_path, monkeypatch):
     ca_file = tmp_path / "ca.pem"
     ca_file.write_text("dummy", encoding="utf-8")
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(ca_file))
 
-    post.side_effect = PermissionError("permission denied")
+    session_request.side_effect = PermissionError("permission denied")
     with pytest.raises(OpenStackError) as auth_err:
         OpenStackClient(config(), timeout=5, retry_on_401=False).authenticate()
     assert auth_err.value.code == "tls_ca_bundle_invalid"
@@ -998,7 +995,7 @@ def test_ca_bundle_oserror_during_request_is_non_retryable(post, request, tmp_pa
     client = OpenStackClient(config(), timeout=5, retry_on_401=False)
     client._token = "tok-1"
     client._cinder_endpoint = "https://cinder.example/v3/project-id"
-    request.side_effect = PermissionError("permission denied")
+    session_request.side_effect = PermissionError("permission denied")
     with pytest.raises(OpenStackError) as cinder_err:
         client.list_volumes()
     assert cinder_err.value.code == "tls_ca_bundle_invalid"
