@@ -231,10 +231,12 @@ recorded scope, and legacy retention intents with `NULL` scope.
 
    If the backup should be kept, set `RETENTION_DELETE_ENABLED=0` in `.env` and
    recreate the containers with `docker compose up -d` (`restart` and `start`
-   do not reload `.env`). To keep automatic deletion enabled for other
-   schedules, start only the web app, set the schedule's retention policy to
-   **No policy** in **Policies**, then start `policy-worker`. Pausing the
-   schedule does not stop retention.
+   do not reload `.env`). For quick-start, use
+   `docker compose -f docker-compose.quickstart.yml --profile backup-policies up -d`.
+   To start only the web app, add `ops-dras` at the end of the command. To keep
+   automatic deletion enabled for other schedules, start only the web app, set
+   the schedule's retention policy to **No policy** in **Policies**, then start
+   `policy-worker`. Pausing the schedule does not stop retention.
 
 5. **Record the intervention before restarting writers.** Record the ticket or
    incident ID, operator name, supporting OpenStack evidence, timestamp, and
@@ -254,7 +256,12 @@ Before upgrading from `v0.3.0` (`20270101_08`) or `4B`
    quick-start) to stop new retention deletion attempts.
 2. Keep `policy-worker` running until
    `SELECT COUNT(*) FROM retention_deletions WHERE deleted_at IS NULL;` returns
-   `0` before stopping all writers, backing up the database, and upgrading.
+   `0` before stopping all writers, backing up the database, and upgrading. If
+   a marker does not clear (for example, when Cinder reports `error_deleting`),
+   resolve the backup state in OpenStack first. The runbook query in step 2
+   above requires the `v0.4.0` schema (the `origin` column does not exist in
+   `v0.3.0`). After the upgrade is healthy, restore your previous
+   `RETENTION_DELETE_ENABLED` value and run `up -d` again.
 3. Legacy rows migrated to `20270102_5b_delete_intent` keep `cinder_endpoint`
    and `project_id` as `NULL` because their original resolved scope was not
    recorded. Do not retroactively backfill scope from current cluster settings

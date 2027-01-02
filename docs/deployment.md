@@ -99,8 +99,9 @@ docker compose -f docker-compose.quickstart.yml -f docker-compose.ca.yml up -d
    Tasks page for the operator monitoring the upgrade.
 2. Leave the old workers running until the Tasks page shows no queued or
    running tasks.
-3. Stop all old web and worker instances, including any replicas started
-   outside Compose. For quick-start, run
+3. For `v0.4.0`, first wait for pending deletion markers to clear (see the
+   upgrade notes below). Stop all old web and worker instances, including any
+   replicas started outside Compose. For quick-start, run
    `docker compose -f docker-compose.quickstart.yml stop ops-dras worker` (add
    `--profile backup-policies` and `policy-worker` if that profile is enabled).
    For a source deployment, run
@@ -155,23 +156,38 @@ initial bootstrap.
   `RETENTION_DELETE_ENABLED=0` and recreate `policy-worker` with `up -d`. Keep
   it running until
   `SELECT COUNT(*) FROM retention_deletions WHERE deleted_at IS NULL;` returns
-  `0`. Then stop all writers, back up the database, and upgrade. See
+  `0`. Then stop all writers, back up the database, and upgrade. After the
+  upgrade is healthy, restore your previous `RETENTION_DELETE_ENABLED` value
+  and run `up -d` again. See
   [Upgrade and recovery for legacy `NULL`-scope retention markers](operations.md#upgrade-and-recovery-for-legacy-null-scope-retention-markers).
 
 **Back up the database first.** After stopping the writers and before pulling
 or building the new version, run the command below, confirm the file is not
-empty, and keep it together with a copy of `.env`.
+empty and ends with `PostgreSQL database dump complete`, and keep it together
+with a copy of `.env`.
+
+```bash
+mkdir -p backups && chmod 700 backups
+# Quick start
+docker compose -f docker-compose.quickstart.yml exec -T postgres pg_dump -U ops_dras ops_dras > backups/ops-dras-before-v0.4.0.sql
+# Source
+docker compose exec -T postgres pg_dump -U ops_dras ops_dras > backups/ops-dras-before-v0.4.0.sql
+```
+
+To restore the dump, load it with `psql` into an empty database. Do not load it
+over an existing one:
 
 ```bash
 # Quick start
-docker compose -f docker-compose.quickstart.yml exec -T postgres pg_dump -U ops_dras ops_dras > ops-dras-before-v0.4.0.sql
+docker compose -f docker-compose.quickstart.yml exec -T postgres psql -U ops_dras -d <empty_db> < backups/ops-dras-before-v0.4.0.sql
 # Source
-docker compose exec -T postgres pg_dump -U ops_dras ops_dras > ops-dras-before-v0.4.0.sql
+docker compose exec -T postgres psql -U ops_dras -d <empty_db> < backups/ops-dras-before-v0.4.0.sql
 ```
 
 **Roll back to v0.3.0.** Changing the image tag alone is not enough: `v0.3.0`
 cannot start on a `v0.4.0` database. Stop the writers, then run the downgrade
-while still on `v0.4.0`:
+while still on `v0.4.0` (use the same `-f` and `--profile` options as your
+normal deployment):
 
 ```bash
 # Quick start
@@ -181,8 +197,9 @@ docker compose run --rm --entrypoint alembic ops-dras downgrade 20270101_08
 ```
 
 Then set `OPS_DRAS_IMAGE_TAG=0.3.0` (or check out `v0.3.0` and rebuild) and run
-`up -d`. The downgrade is refused while a manual deletion is pending. It
-removes Account Center profiles, avatars, preferences, and deletion attribution.
+`up -d` with the same `-f` and `--profile` options. The downgrade is refused
+while a manual deletion is pending. It removes Account Center profiles, avatars,
+preferences, and deletion attribution.
 
 #### Replace a legacy admin password
 
