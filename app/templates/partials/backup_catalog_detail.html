@@ -16,6 +16,7 @@
     class="panel-card catalog-detail"
     id="catalog-detail-panel"
     data-detail-task-id="{{ d.id }}"
+    data-live-eligible="{{ '1' if (d.status == 'succeeded' and d.source_backup_id and d.source_cluster_id and not d.retention_state) else '0' }}"
     data-recorded-label="{{ 'Recorded (DB)' if d.db_status == 'recorded' else d.db_status_label }}"
     data-recorded-tone="{{ d.db_status_tone }}"
     data-deletion-state="{{ d.retention_state or '' }}"
@@ -177,7 +178,7 @@
 
     <div class="catalog-detail-actions">
       {% if d.status == 'succeeded' and d.source_backup_id and not d.retention_state %}
-        <a class="btn btn-primary" href="{{ url_for('protection.index', tab='restore', recovery_q=d.source_backup_id) }}">Restore backup</a>
+        <a class="btn btn-primary" data-detail-restore-link="{{ d.id }}" href="{{ url_for('protection.index', tab='restore', recovery_q=d.source_backup_id) }}">Restore backup</a>
       {% endif %}
       <a class="btn btn-secondary" href="{{ url_for('backups.list_backups', tab='attention' if d.status == 'failed' else ('in_progress' if d.status in ('queued', 'running') else 'finished'), task=d.id) }}">Inspect in Tasks</a>
     </div>

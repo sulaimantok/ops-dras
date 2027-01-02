@@ -994,11 +994,10 @@ def _backup_catalog_filters(
     start_date = _normalize_utc_date(date_from)
     end_date = _normalize_utc_date(date_to)
     if start_date is not None or end_date is not None:
-        ts_expr = func.coalesce(tasks.c.finished_at, tasks.c.updated_at, tasks.c.created_at)
         query = query.where(
             _utc_date_range_filter(
                 conn,
-                ts_expr,
+                tasks.c.created_at,
                 start_date if start_date is not None else date.min,
                 end_date if end_date is not None else date.max,
             )
@@ -1196,7 +1195,6 @@ def list_backup_catalog(
     date_from=None,
     date_to=None,
 ):
-    ts_expr = func.coalesce(tasks.c.finished_at, tasks.c.updated_at, tasks.c.created_at)
     with db_cursor() as conn:
         query = _backup_catalog_filters(
             _backup_catalog_base_select(),
@@ -1209,7 +1207,7 @@ def list_backup_catalog(
             date_to=date_to,
         )
         rows = conn.execute(
-            query.order_by(ts_expr.desc(), tasks.c.id.desc()).limit(limit).offset(offset)
+            query.order_by(tasks.c.created_at.desc(), tasks.c.id.desc()).limit(limit).offset(offset)
         ).mappings()
         return [_enrich_catalog_row(row) for row in rows]
 
@@ -1306,6 +1304,7 @@ def list_backup_catalog_by_ids(task_ids):
     if not unique_ids:
         return []
     source = clusters.alias("source_cluster")
+    rd = retention_deletions.alias("rd")
     with db_cursor() as conn:
         rows = conn.execute(
             select(
@@ -1315,8 +1314,21 @@ def list_backup_catalog_by_ids(task_ids):
                 tasks.c.status,
                 tasks.c.stage,
                 source.c.name.label("source_cluster_name"),
+                rd.c.requested_at.label("deletion_requested_at"),
+                rd.c.attempted_at.label("deletion_attempted_at"),
+                rd.c.deleted_at.label("deletion_deleted_at"),
             )
-            .select_from(tasks.outerjoin(source, source.c.id == tasks.c.source_cluster_id))
+            .select_from(
+                tasks
+                .outerjoin(source, source.c.id == tasks.c.source_cluster_id)
+                .outerjoin(
+                    rd,
+                    and_(
+                        rd.c.cluster_id == tasks.c.source_cluster_id,
+                        rd.c.backup_id == tasks.c.source_backup_id,
+                    ),
+                )
+            )
             .where(tasks.c.task_type == "backup", tasks.c.id.in_(unique_ids))
         ).mappings()
         return [dict(r) for r in rows]

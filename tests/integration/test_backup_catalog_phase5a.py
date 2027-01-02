@@ -118,6 +118,7 @@ def test_cross_cluster_catalog_filters_dates_and_pagination(app, client):
             backup_mode="full",
             is_incremental=False,
             schedule_id=sched_id,
+            created_at=datetime(2026, 12, 30, 1, 50),
             finished_at=datetime(2026, 12, 30, 2, 0),
         )
         inc_id = _create_backup(
@@ -129,6 +130,7 @@ def test_cross_cluster_catalog_filters_dates_and_pagination(app, client):
             is_incremental=True,
             parent_backup_id="bkp-1001",
             schedule_id=sched_id,
+            created_at=datetime(2026, 12, 31, 1, 50),
             finished_at=datetime(2026, 12, 31, 2, 0),
         )
         _create_backup(
@@ -138,6 +140,7 @@ def test_cross_cluster_catalog_filters_dates_and_pagination(app, client):
             backup_id="bkp-2001",
             backup_mode="full",
             is_incremental=False,
+            created_at=datetime(2026, 12, 20, 3, 50),
             finished_at=datetime(2026, 12, 20, 4, 0),
         )
         _create_backup(
@@ -157,6 +160,7 @@ def test_cross_cluster_catalog_filters_dates_and_pagination(app, client):
             backup_id=None,
             status="failed",
             stage="failed",
+            created_at=datetime(2026, 12, 28, 2, 50),
             finished_at=datetime(2026, 12, 28, 3, 0),
             message="quota exceeded",
         )
@@ -167,6 +171,7 @@ def test_cross_cluster_catalog_filters_dates_and_pagination(app, client):
             backup_id=None,
             status="failed",
             stage="unverified",
+            created_at=datetime(2026, 12, 29, 2, 50),
             finished_at=datetime(2026, 12, 29, 3, 0),
             message="timeout",
         )
@@ -657,27 +662,127 @@ def test_child_counts_exclude_failed_cancelled_deleted_and_created_column_uses_c
         assert "restored destination volume" not in t_html
 
 
+def test_midnight_created_at_filter_sort_fresh_deletion_markers_and_failure_cooldown(app, client):
+    _login(client)
+    with app.app_context():
+        east = _create_cluster("east-prod")
+        auth_bad = _create_cluster("auth-outage")
+        # Created 2026-12-01 23:50, finished 2026-12-02 00:10 -> MUST match 2026-12-01, NOT 2026-12-02!
+        mid_id = _create_backup(
+            east, "midnight-db", backup_id="bkp-mid-1",
+            created_at=datetime(2026, 12, 1, 23, 50),
+            finished_at=datetime(2026, 12, 2, 0, 10),
+        )
+        # Newer created_at but earlier finished_at -> MUST sort BEFORE mid_id!
+        newer_created_id = _create_backup(
+            east, "newer-created", backup_id="bkp-mid-2",
+            created_at=datetime(2026, 12, 2, 0, 5),
+            finished_at=datetime(2026, 12, 2, 0, 6),
+        )
+        t_pend = _create_backup(east, "pend-del", backup_id="bkp-pend-del", status="succeeded")
+        t_att = _create_backup(east, "att-del", backup_id="bkp-att-del", status="succeeded")
+        t_bad = _create_backup(auth_bad, "outage-vol", backup_id="bkp-out-1", status="succeeded")
+
+    assert [i["id"] for i in client.get("/api/backups?from=2026-12-01&to=2026-12-01").get_json()["items"]] == [mid_id]
+    assert [i["id"] for i in client.get("/api/backups?from=2026-12-02&to=2026-12-02").get_json()["items"]] == [newer_created_id]
+    # Ordering is created_at DESC (newer_created_id first)
+    all_mid = [i["id"] for i in client.get("/api/backups?from=2026-12-01&to=2026-12-02").get_json()["items"]]
+    assert all_mid == [newer_created_id, mid_id]
+
+    calls = {"east-prod": 0, "auth-outage": 0}
+
+    class FakeClient:
+        def __init__(self, cluster, **_kwargs):
+            self.cluster = cluster
+
+        def get_backup(self, bid):
+            name = self.cluster["name"]
+            calls[name] += 1
+            if name == "auth-outage":
+                raise OpenStackError("auth failed", code="keystone_auth", http_status=401)
+            return {"id": bid, "status": "available", "size": 50, "has_dependent_backups": False}
+
+    with patch("app.routes.backup_catalog.OpenStackClient", side_effect=FakeClient):
+        # Warm TTL cache for t_pend & t_att as available
+        warm = client.get(f"/api/backups/live-status?ids={t_pend},{t_att}").get_json()
+        assert warm["statuses"][str(t_pend)]["live_status"] == "available"
+        assert warm["statuses"][str(t_att)]["live_status"] == "available"
+        assert calls["east-prod"] == 2
+
+        # Add fresh DB deletion markers while TTL cache still holds "available"
+        with app.app_context(), db.db_cursor() as conn:
+            conn.execute(retention_deletions.insert().values(
+                cluster_id=east, backup_id="bkp-pend-del", task_id=t_pend,
+                requested_at=datetime(2027, 1, 2, 1, 0),
+            ))
+            conn.execute(retention_deletions.insert().values(
+                cluster_id=east, backup_id="bkp-att-del", task_id=t_att,
+                requested_at=datetime(2027, 1, 2, 1, 0),
+                attempted_at=datetime(2027, 1, 2, 1, 1),
+            ))
+
+        fresh_chk = client.get(f"/api/backups/live-status?ids={t_pend},{t_att}").get_json()
+        assert fresh_chk["statuses"][str(t_pend)]["deletion_status"] == "pending_delete"
+        assert fresh_chk["statuses"][str(t_pend)]["live_status"] == "deleting"
+        assert fresh_chk["statuses"][str(t_pend)]["live_label"] == "Pending deletion"
+        assert fresh_chk["statuses"][str(t_att)]["deletion_status"] == "deleting"
+        assert fresh_chk["statuses"][str(t_att)]["live_label"] == "Deletion attempted"
+        assert calls["east-prod"] == 2  # Never consulted Cinder for deletion-marked rows
+
+        # Failed cluster fresh=1 cooldown: second immediate fresh=1 must NOT hit Keystone again
+        r1 = client.get(f"/api/backups/live-status?ids={t_bad}&fresh=1").get_json()
+        assert r1["statuses"][str(t_bad)]["live_status"] == "not_checked"
+        assert calls["auth-outage"] == 1
+        r2 = client.get(f"/api/backups/live-status?ids={t_bad}&fresh=1").get_json()
+        assert r2["statuses"][str(t_bad)]["live_status"] == "not_checked"
+        assert calls["auth-outage"] == 1
+        assert len(r2["cluster_errors"]) == 1
+
+
 def test_backup_catalog_postgres_parity(pg_app):
     with pg_app.app_context():
         east = _create_cluster("pg-east")
         west = _create_cluster("pg-west")
         parent_id = _create_backup(
             east, "inv_db%01", vol_id="vol-pg-1", backup_id="bkp-pg-p1",
-            is_incremental=False, finished_at=datetime(2026, 12, 20, 10, 0),
+            is_incremental=False,
+            created_at=datetime(2026, 12, 1, 23, 50),
+            finished_at=datetime(2026, 12, 2, 0, 10),
         )
-        _create_backup(
+        child_ok = _create_backup(
             east, "inv_db%01", vol_id="vol-pg-1", backup_id="bkp-pg-c1",
             is_incremental=True, parent_backup_id="bkp-pg-p1",
+            created_at=datetime(2026, 12, 21, 9, 50),
             finished_at=datetime(2026, 12, 21, 10, 0),
         )
         _create_backup(
             east, "inv_db%01", vol_id="vol-pg-1", backup_id=None,
             is_incremental=True, parent_backup_id="bkp-pg-p1",
             status="failed", stage="failed",
+            created_at=datetime(2026, 12, 21, 11, 0),
+        )
+        # Decoy volume proving '_' and '%' are escaped literally in PostgreSQL ILIKE
+        decoy_id = _create_backup(
+            east, "invXdbZ01", vol_id="vol-pg-decoy", backup_id="bkp-pg-decoy",
+            is_incremental=False,
+            created_at=datetime(2026, 12, 18, 9, 0),
+            finished_at=datetime(2026, 12, 18, 9, 5),
         )
         del_id = _create_backup(
             west, "old-west", vol_id="vol-pg-2", backup_id="bkp-pg-del",
-            is_incremental=False, finished_at=datetime(2026, 12, 19, 10, 0),
+            is_incremental=False,
+            created_at=datetime(2026, 12, 19, 9, 50),
+            finished_at=datetime(2026, 12, 19, 10, 0),
+        )
+        pend_id = _create_backup(
+            west, "pend-west", vol_id="vol-pg-3", backup_id="bkp-pg-pend",
+            is_incremental=False,
+            created_at=datetime(2026, 12, 22, 8, 0),
+        )
+        att_id = _create_backup(
+            west, "att-west", vol_id="vol-pg-4", backup_id="bkp-pg-att",
+            is_incremental=False,
+            created_at=datetime(2026, 12, 22, 9, 0),
         )
         with db.db_cursor() as conn:
             conn.execute(
@@ -689,12 +794,41 @@ def test_backup_catalog_postgres_parity(pg_app):
                     deleted_at=datetime(2026, 12, 22, 0, 5),
                 )
             )
+            conn.execute(
+                retention_deletions.insert().values(
+                    cluster_id=west,
+                    backup_id="bkp-pg-pend",
+                    task_id=pend_id,
+                    requested_at=datetime(2026, 12, 22, 8, 10),
+                )
+            )
+            conn.execute(
+                retention_deletions.insert().values(
+                    cluster_id=west,
+                    backup_id="bkp-pg-att",
+                    task_id=att_id,
+                    requested_at=datetime(2026, 12, 22, 9, 10),
+                    attempted_at=datetime(2026, 12, 22, 9, 15),
+                )
+            )
 
-        assert db.count_backup_catalog() == 4
+        assert db.count_backup_catalog() == 7
+        # Literal LIKE matching must NOT match invXdbZ01 decoy
         assert db.count_backup_catalog(search="inv_db%01") == 3
-        assert db.count_backup_catalog(search="invXdb%01") == 0
-        assert db.count_backup_catalog(date_from="0001-01-01", date_to="9999-12-31") == 4
-        assert db.count_backup_catalog(task_status="available") == 2
+        assert db.count_backup_catalog(search="invXdbZ01") == 1
+        assert db.count_backup_catalog(date_from="0001-01-01", date_to="9999-12-31") == 7
+        # Midnight-crossing created_at filter: matches 2026-12-01, NOT 2026-12-02
+        assert [r["id"] for r in db.list_backup_catalog(date_from="2026-12-01", date_to="2026-12-01")] == [parent_id]
+        assert db.count_backup_catalog(date_from="2026-12-02", date_to="2026-12-02") == 0
+        # Surviving available excludes deleted, pending_delete, and deleting rows
+        assert db.count_backup_catalog(task_status="available") == 3
+        assert {r["id"] for r in db.list_backup_catalog(task_status="available")} == {parent_id, child_ok, decoy_id}
         assert db.get_backup_catalog_detail(parent_id)["child_count"] == 1
+        assert db.get_backup_catalog_detail(pend_id)["retention_state"] == "pending_delete"
+        assert db.get_backup_catalog_detail(att_id)["retention_state"] == "deleting"
+        assert db.get_backup_catalog_detail(del_id)["retention_state"] == "deleted"
         assert db.get_backup_catalog_detail(9999999999999) is None
-        assert db.list_backup_catalog_by_ids([9999999999999, parent_id])[0]["id"] == parent_id
+        by_ids = {r["id"]: r for r in db.list_backup_catalog_by_ids([9999999999999, parent_id, pend_id, att_id, del_id])}
+        assert by_ids[pend_id]["deletion_requested_at"] is not None
+        assert by_ids[att_id]["deletion_attempted_at"] is not None
+        assert by_ids[del_id]["deletion_deleted_at"] is not None

@@ -33,6 +33,7 @@ LIVE_STATUS_MAX_CONCURRENT_BATCHES = 4
 _cache_lock = threading.Lock()
 _live_status_cache = {}
 _cluster_last_fresh = {}
+_cluster_recent_failure = {}
 _live_check_semaphore = threading.BoundedSemaphore(value=LIVE_STATUS_MAX_CONCURRENT_BATCHES)
 
 
@@ -41,20 +42,52 @@ def clear_live_status_cache():
     with _cache_lock:
         _live_status_cache.clear()
         _cluster_last_fresh.clear()
+        _cluster_recent_failure.clear()
+
+
+def _prune_bounded_map(mapping, now_mono, ttl):
+    if len(mapping) >= LIVE_STATUS_CACHE_MAX_ENTRIES:
+        cutoff = now_mono - ttl
+        stale = [k for k, v in mapping.items() if (v[0] if isinstance(v, tuple) else v) <= cutoff]
+        for k in stale:
+            mapping.pop(k, None)
+        while len(mapping) >= LIVE_STATUS_CACHE_MAX_ENTRIES:
+            mapping.pop(next(iter(mapping)), None)
 
 
 def _allow_fresh_for_cluster(cluster_id, now_mono):
     with _cache_lock:
-        if len(_cluster_last_fresh) > LIVE_STATUS_CACHE_MAX_ENTRIES:
-            cutoff = now_mono - FRESH_REFRESH_COOLDOWN
-            stale = [cid for cid, ts in _cluster_last_fresh.items() if ts <= cutoff]
-            for cid in stale:
-                _cluster_last_fresh.pop(cid, None)
         last = _cluster_last_fresh.get(cluster_id)
         if last is not None and (now_mono - last) < FRESH_REFRESH_COOLDOWN:
             return False
+        _prune_bounded_map(_cluster_last_fresh, now_mono, FRESH_REFRESH_COOLDOWN)
         _cluster_last_fresh[cluster_id] = now_mono
         return True
+
+
+def _record_cluster_failure_cooldown(cluster_id, summary, now_mono):
+    with _cache_lock:
+        _prune_bounded_map(_cluster_recent_failure, now_mono, FRESH_REFRESH_COOLDOWN)
+        _cluster_recent_failure[cluster_id] = (now_mono, summary)
+        _prune_bounded_map(_cluster_last_fresh, now_mono, FRESH_REFRESH_COOLDOWN)
+        _cluster_last_fresh[cluster_id] = now_mono
+
+
+def _get_recent_cluster_failure(cluster_id, now_mono):
+    with _cache_lock:
+        entry = _cluster_recent_failure.get(cluster_id)
+        if not entry:
+            return None
+        ts, summary = entry
+        if (now_mono - ts) >= FRESH_REFRESH_COOLDOWN:
+            _cluster_recent_failure.pop(cluster_id, None)
+            return None
+        return summary
+
+
+def _clear_cluster_failure_cooldown(cluster_id):
+    with _cache_lock:
+        _cluster_recent_failure.pop(cluster_id, None)
 
 
 def _parse_pg_int(raw):
@@ -314,6 +347,7 @@ def _check_cluster_backups(cluster, rows, recovery_timeout, fresh):
     checked_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     use_fresh = fresh and _allow_fresh_for_cluster(cluster_id, now_mono)
+    recent_failure = _get_recent_cluster_failure(cluster_id, now_mono) if (fresh and not use_fresh) else None
     pending = []
     for row in rows:
         backup_id = row["source_backup_id"]
@@ -324,9 +358,31 @@ def _check_cluster_backups(cluster, rows, recovery_timeout, fresh):
                 cached["cached"] = True
                 results[str(row["id"])] = cached
                 continue
+            if recent_failure is not None:
+                results[str(row["id"])] = {
+                    "task_id": row["id"],
+                    "backup_id": backup_id,
+                    "cluster_id": cluster_id,
+                    "cluster_name": cluster_name,
+                    "live_status": "not_checked",
+                    "live_label": "Not checked",
+                    "size_gib": None,
+                    "has_dependent_backups": None,
+                    "checked_at_utc": checked_iso,
+                    "cached": False,
+                    "note": f"Not checked: {recent_failure}",
+                }
+                continue
         pending.append(row)
 
     if not pending:
+        if recent_failure is not None:
+            return results, {
+                "cluster_id": cluster_id,
+                "cluster_name": cluster_name,
+                "error": recent_failure,
+                "count": sum(1 for v in results.values() if v.get("live_status") == "not_checked"),
+            }, False
         return results, None, True
 
     client = OpenStackClient(
@@ -419,12 +475,15 @@ def _check_cluster_backups(cluster, rows, recovery_timeout, fresh):
         results[str(task_id)] = entry
 
     if failed_summary is not None:
+        _record_cluster_failure_cooldown(cluster_id, failed_summary, time.monotonic())
         cluster_error = {
             "cluster_id": cluster_id,
             "cluster_name": cluster_name,
             "error": failed_summary,
             "count": failed_count,
         }
+    elif responded:
+        _clear_cluster_failure_cooldown(cluster_id)
     return results, cluster_error, responded
 
 
@@ -471,6 +530,54 @@ def live_status():
             task_id = row["id"]
             backup_id = row.get("source_backup_id")
             cluster_id = row.get("source_cluster_id")
+            if row.get("deletion_deleted_at") is not None:
+                statuses[str(task_id)] = {
+                    "task_id": task_id,
+                    "backup_id": backup_id,
+                    "cluster_id": cluster_id,
+                    "cluster_name": row.get("source_cluster_name") or "",
+                    "deletion_status": "deleted",
+                    "live_status": "deleted",
+                    "live_label": "Deleted",
+                    "size_gib": None,
+                    "has_dependent_backups": None,
+                    "checked_at_utc": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "cached": False,
+                    "note": "Backup has a recorded deletion marker.",
+                }
+                continue
+            if row.get("deletion_attempted_at") is not None:
+                statuses[str(task_id)] = {
+                    "task_id": task_id,
+                    "backup_id": backup_id,
+                    "cluster_id": cluster_id,
+                    "cluster_name": row.get("source_cluster_name") or "",
+                    "deletion_status": "deleting",
+                    "live_status": "deleting",
+                    "live_label": "Deletion attempted",
+                    "size_gib": None,
+                    "has_dependent_backups": None,
+                    "checked_at_utc": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "cached": False,
+                    "note": "Deletion was attempted for this backup.",
+                }
+                continue
+            if row.get("deletion_requested_at") is not None:
+                statuses[str(task_id)] = {
+                    "task_id": task_id,
+                    "backup_id": backup_id,
+                    "cluster_id": cluster_id,
+                    "cluster_name": row.get("source_cluster_name") or "",
+                    "deletion_status": "pending_delete",
+                    "live_status": "deleting",
+                    "live_label": "Pending deletion",
+                    "size_gib": None,
+                    "has_dependent_backups": None,
+                    "checked_at_utc": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "cached": False,
+                    "note": "Backup is queued for deletion.",
+                }
+                continue
             if row.get("status") != "succeeded" or not backup_id:
                 continue
             if cluster_id in decrypt_errors:

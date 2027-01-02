@@ -44,17 +44,23 @@
 
   function statusToneFor(liveStatus) {
     if (liveStatus === "available") return "ok";
-    if (liveStatus === "not_checked") return "wait";
+    if (liveStatus === "not_checked" || liveStatus === "deleting") return "wait";
     if (liveStatus === "error" || liveStatus === "error_deleting" || liveStatus === "not_found") return "bad";
-    if (liveStatus === "creating" || liveStatus === "restoring" || liveStatus === "deleting") return "info";
+    if (liveStatus === "creating" || liveStatus === "restoring") return "info";
     return "muted";
   }
 
   function applyLiveEntryToRow(taskId, entry) {
     const row = document.querySelector(`.catalog-row[data-task-id="${CSS.escape(taskId)}"]`);
-    if (row && (row.dataset.deletionState || "").trim() !== "") {
+    const isDeletionUpdate = Boolean(entry.deletion_status || entry.live_status === "deleted" || entry.live_status === "deleting");
+    if (row && (row.dataset.deletionState || "").trim() !== "" && !isDeletionUpdate) {
       // Never let live Cinder status override a recorded deletion marker.
       return;
+    }
+    if (row && isDeletionUpdate) {
+      row.dataset.deletionState = entry.deletion_status || entry.live_status;
+      row.dataset.recordedLabel = entry.live_label || "Deleted";
+      row.dataset.recordedTone = statusToneFor(entry.live_status);
     }
     const statusSlot = document.querySelector(`[data-status-slot="${CSS.escape(taskId)}"]`);
     if (statusSlot) {
@@ -76,27 +82,33 @@
 
   function applyLiveEntryToDetail(taskId, entry) {
     const panel = document.getElementById("catalog-detail-panel");
-    if (
-      panel &&
-      String(panel.dataset.detailTaskId) === String(taskId) &&
-      (panel.dataset.deletionState || "").trim() !== ""
-    ) {
+    const matchesPanel = panel && String(panel.dataset.detailTaskId) === String(taskId);
+    const isDeletionUpdate = Boolean(entry.deletion_status || entry.live_status === "deleted" || entry.live_status === "deleting");
+    if (matchesPanel && (panel.dataset.deletionState || "").trim() !== "" && !isDeletionUpdate) {
       // Never let live Cinder status override a recorded deletion marker.
       return;
+    }
+    if (matchesPanel && isDeletionUpdate) {
+      panel.dataset.deletionState = entry.deletion_status || entry.live_status;
+      panel.dataset.liveEligible = "0";
+      panel.dataset.recordedLabel = entry.live_label || "Deleted";
+      panel.dataset.recordedTone = statusToneFor(entry.live_status);
+      const restoreLink = panel.querySelector(`[data-detail-restore-link="${CSS.escape(taskId)}"]`);
+      if (restoreLink) restoreLink.remove();
     }
     const liveSlot = document.querySelector(`[data-detail-live-slot="${CSS.escape(taskId)}"]`);
     if (liveSlot) {
       liveSlot.replaceChildren(makeStatusPill(entry.live_label || entry.live_status, statusToneFor(entry.live_status)));
     }
     const sizeSlot = document.querySelector(`[data-detail-size-slot="${CSS.escape(taskId)}"]`);
-    if (sizeSlot && typeof entry.size_gib === "number") {
-      sizeSlot.textContent = `${entry.size_gib} GiB`;
+    if (sizeSlot) {
+      sizeSlot.textContent = typeof entry.size_gib === "number" ? `${entry.size_gib} GiB` : "—";
     }
     const checkedSlot = document.querySelector(`[data-detail-checked-slot="${CSS.escape(taskId)}"]`);
     if (checkedSlot) {
       const checkedNote = entry.checked_at_utc ? ` (checked ${entry.checked_at_utc})` : "";
-      if (entry.live_status === "not_checked") {
-        checkedSlot.textContent = `${entry.note || "Not checked"}${checkedNote}`;
+      if (entry.live_status === "not_checked" || isDeletionUpdate) {
+        checkedSlot.textContent = `${entry.note || entry.live_label || "Not checked"}${checkedNote}`;
       } else {
         checkedSlot.textContent = `${entry.live_label || entry.live_status}${checkedNote}`;
       }
@@ -230,17 +242,46 @@
     renderBanner(payload);
   }
 
+  function getLiveIds() {
+    if (!liveBar) return "";
+    const base = (liveBar.dataset.liveIds || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const seen = new Set(base);
+    const panel = document.getElementById("catalog-detail-panel");
+    if (
+      panel &&
+      panel.dataset.liveEligible === "1" &&
+      (panel.dataset.deletionState || "").trim() === ""
+    ) {
+      const detailId = (panel.dataset.detailTaskId || "").trim();
+      if (detailId && !seen.has(detailId)) {
+        if (base.length >= 100) base.pop();
+        base.push(detailId);
+        seen.add(detailId);
+      }
+    }
+    return base.slice(0, 100).join(",");
+  }
+
+  function syncRefreshButtonState() {
+    if (!refreshBtn) return;
+    if (!activeController) {
+      refreshBtn.disabled = !getLiveIds();
+    }
+  }
+
   function scheduleRefresh() {
     window.clearTimeout(refreshTimer);
     if (stopped || document.hidden || !liveBar) return;
-    const ids = (liveBar.dataset.liveIds || "").trim();
-    if (!ids) return;
+    if (!getLiveIds()) return;
     refreshTimer = window.setTimeout(() => fetchLiveStatus(false), REFRESH_INTERVAL_MS);
   }
 
   async function fetchLiveStatus(fresh) {
     if (stopped || !liveBar) return;
-    const ids = (liveBar.dataset.liveIds || "").trim();
+    const ids = getLiveIds();
     if (!ids) return;
     if (document.hidden && !fresh) return;
 
@@ -292,8 +333,8 @@
     } finally {
       if (activeController === reqController) {
         activeController = null;
-        if (refreshBtn && ids) {
-          refreshBtn.disabled = false;
+        if (refreshBtn) {
+          refreshBtn.disabled = !getLiveIds();
           refreshBtn.textContent = "Refresh status";
         }
         scheduleRefresh();
@@ -365,6 +406,7 @@
       if (lastPayload && lastPayload.statuses && lastPayload.statuses[String(taskId)]) {
         applyLiveEntryToDetail(String(taskId), lastPayload.statuses[String(taskId)]);
       }
+      syncRefreshButtonState();
       const panel = document.getElementById("catalog-detail-panel");
       if (panel) {
         const heading = panel.querySelector("#catalog-detail-title") || panel.querySelector("[data-catalog-close]");
@@ -407,6 +449,7 @@
       }
     }
     lastDetailTaskId = null;
+    syncRefreshButtonState();
   }
 
   if (refreshBtn) {
@@ -432,11 +475,16 @@
   });
 
   document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || event.defaultPrevented) return;
     const panel = document.getElementById("catalog-detail-panel");
     if (!panel && !detailController) return;
     const closeLink = panel ? panel.querySelector("[data-catalog-close]") : null;
-    const fallbackHref = closeLink ? closeLink.getAttribute("href") : window.location.pathname;
+    let fallbackHref = closeLink ? closeLink.getAttribute("href") : "";
+    if (!fallbackHref) {
+      const currentUrl = new URL(window.location.href);
+      currentUrl.searchParams.delete("detail");
+      fallbackHref = `${currentUrl.pathname}${currentUrl.search}`;
+    }
     event.preventDefault();
     closeDetail(fallbackHref, true);
   });
@@ -503,7 +551,7 @@
     else markFailed();
   });
 
-  if (liveBar && (liveBar.dataset.liveIds || "").trim()) {
+  if (getLiveIds()) {
     fetchLiveStatus(false);
   }
 })();
